@@ -491,10 +491,8 @@ export async function exportWorkloadExcel({
     cell.font = { name: FONT_NAME, size: 15, bold: idx === 3 };
     cell.alignment = { horizontal: 'center', vertical: 'middle' };
     cell.numFmt = '#,##0';
+    cell.fill = FILLS.formulaYellow;
     cell.border = { top: THIN_BLACK, left: THIN_BLACK, bottom: THIN_BLACK, right: THIN_BLACK };
-    if (idx === 0 || idx === 1 || idx === 3) {
-      cell.fill = FILLS.formulaYellow;
-    }
   });
 
   // Row 27: -ขาด/+เกิน

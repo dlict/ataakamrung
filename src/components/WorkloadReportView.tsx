@@ -1330,7 +1330,7 @@ export function WorkloadReportView({
                       {formatNumber(staffing.criteriaDeputy)}
                     </span>
                   </td>
-                  <td className="border border-black p-0 align-middle">
+                  <td className="border border-black bg-[#FFFF00] p-0 align-middle">
                     <input
                       type="number"
                       min={0}
@@ -1341,7 +1341,7 @@ export function WorkloadReportView({
                       onChange={(e) =>
                         handleStaffingChange('criteriaTeacher', e.target.value)
                       }
-                      className="no-spinner h-full w-full bg-transparent px-2 py-0 text-center tabular-nums leading-none focus:bg-[#EFF6FF] focus:outline-none print:hidden"
+                      className="no-spinner h-full w-full bg-transparent px-2 py-0 text-center tabular-nums leading-none focus:bg-[#FEF08A] focus:outline-none print:hidden"
                     />
                     <span className="hidden tabular-nums print:inline">
                       {formatNumber(staffing.criteriaTeacher)}
