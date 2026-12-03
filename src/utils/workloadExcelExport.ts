@@ -82,61 +82,66 @@ export async function exportWorkloadExcel({
     sheet.getColumn(idx + 1).width = w;
   });
 
+  const baseFontSize = Math.min(22, Math.max(12, Math.round(meta.fontSize || 16)));
+  const titleFontSize = baseFontSize + 2;
+  const rowHeight = Math.max(22, Math.round(baseFontSize * 1.55));
+  const headerRowHeight = Math.max(38, Math.round(baseFontSize * 2.5));
+
   const totals = computeWorkloadTotals(grades);
 
   // Row 2: Light Blue Title Banner
   sheet.getRow(1).height = 8;
-  sheet.getRow(2).height = 30;
+  sheet.getRow(2).height = Math.max(30, Math.round(titleFontSize * 1.7));
   sheet.mergeCells('B2:J2');
   const titleCell = sheet.getCell('B2');
   titleCell.value = 'แบบรายงานปริมาณงานของสถานศึกษา';
-  titleCell.font = { name: FONT_NAME, size: 18, bold: true, color: { argb: 'FF000000' } };
+  titleCell.font = { name: FONT_NAME, size: titleFontSize, bold: true, color: { argb: 'FF000000' } };
   titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
   titleCell.fill = FILLS.headerBlue;
 
   // Row 4-5: School Identity
   sheet.getRow(3).height = 8;
-  sheet.getRow(4).height = 24;
-  sheet.getRow(5).height = 24;
+  sheet.getRow(4).height = rowHeight;
+  sheet.getRow(5).height = rowHeight;
   sheet.getRow(6).height = 8;
 
   sheet.getCell('B4').value = '1.';
-  sheet.getCell('B4').font = { name: FONT_NAME, size: 16 };
+  sheet.getCell('B4').font = { name: FONT_NAME, size: baseFontSize };
   sheet.getCell('B4').alignment = { horizontal: 'right', vertical: 'middle' };
 
   sheet.getCell('C4').value = formatSchoolFullName(school.school_name);
-  sheet.getCell('C4').font = { name: FONT_NAME, size: 16, bold: false };
+  sheet.getCell('C4').font = { name: FONT_NAME, size: baseFontSize, bold: false };
   sheet.getCell('C4').alignment = { horizontal: 'left', vertical: 'middle' };
 
   sheet.mergeCells('E4:F4');
   sheet.getCell('E4').value = `ตำบล${school.subdistrict || '-'}`;
-  sheet.getCell('E4').font = { name: FONT_NAME, size: 16 };
+  sheet.getCell('E4').font = { name: FONT_NAME, size: baseFontSize };
   sheet.getCell('E4').alignment = { horizontal: 'left', vertical: 'middle' };
 
   sheet.mergeCells('H4:J4');
   sheet.getCell('H4').value = `อำเภอ${school.district || '-'}`;
-  sheet.getCell('H4').font = { name: FONT_NAME, size: 16 };
+  sheet.getCell('H4').font = { name: FONT_NAME, size: baseFontSize };
   sheet.getCell('H4').alignment = { horizontal: 'left', vertical: 'middle' };
 
   sheet.getCell('C5').value = `จังหวัด${school.province || 'แม่ฮ่องสอน'}`;
-  sheet.getCell('C5').font = { name: FONT_NAME, size: 16 };
+  sheet.getCell('C5').font = { name: FONT_NAME, size: baseFontSize };
   sheet.getCell('C5').alignment = { horizontal: 'left', vertical: 'middle' };
 
   sheet.mergeCells('E5:J5');
   sheet.getCell('E5').value = 'สำนักงานเขตพื้นที่การศึกษาประถมศึกษาแม่ฮ่องสอน เขต 1';
-  sheet.getCell('E5').font = { name: FONT_NAME, size: 16 };
+  sheet.getCell('E5').font = { name: FONT_NAME, size: baseFontSize };
   sheet.getCell('E5').alignment = { horizontal: 'left', vertical: 'middle' };
 
   // Row 7: Section 2 Header
-  sheet.getRow(7).height = 24;
+  sheet.getRow(7).height = rowHeight;
   sheet.mergeCells('B7:J7');
   sheet.getCell('B7').value = '2. รายละเอียดเกี่ยวกับห้องเรียนและนักเรียน';
-  sheet.getCell('B7').font = { name: FONT_NAME, size: 16 };
+  sheet.getCell('B7').font = { name: FONT_NAME, size: baseFontSize };
   sheet.getCell('B7').alignment = { horizontal: 'left', vertical: 'middle' };
   sheet.getRow(8).height = 6;
 
   // Row 9: Side-by-side Table Headers
-  sheet.getRow(9).height = 40;
+  sheet.getRow(9).height = headerRowHeight;
   sheet.getCell('C9').value = 'ชั้นเรียน';
   sheet.getCell('D9').value = 'จำนวน\nนักเรียน';
   sheet.getCell('E9').value = 'จำนวน\nห้องเรียน';
@@ -148,7 +153,7 @@ export async function exportWorkloadExcel({
 
   for (const col of [3, 4, 5, 7, 8, 9, 10]) {
     const cell = sheet.getCell(9, col);
-    cell.font = { name: FONT_NAME, size: 15, bold: true, color: { argb: 'FF000000' } };
+    cell.font = { name: FONT_NAME, size: baseFontSize, bold: true, color: { argb: 'FF000000' } };
     cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
     cell.border = { top: THIN_BLACK, left: THIN_BLACK, bottom: THIN_BLACK, right: THIN_BLACK };
   }
@@ -223,7 +228,7 @@ export async function exportWorkloadExcel({
   ];
 
   for (const item of leftRows) {
-    sheet.getRow(item.rowNum).height = 22;
+    sheet.getRow(item.rowNum).height = rowHeight;
     const cLabel = sheet.getCell(item.rowNum, 3);
     const cStu = sheet.getCell(item.rowNum, 4);
     const cRoom = sheet.getCell(item.rowNum, 5);
@@ -248,7 +253,7 @@ export async function exportWorkloadExcel({
       const bottomBorder = item.isLast ? THIN_BLACK : DOTTED_BLACK;
 
       [cLabel, cStu, cRoom].forEach((cell) => {
-        cell.font = { name: FONT_NAME, size: 15 };
+        cell.font = { name: FONT_NAME, size: baseFontSize };
         cell.alignment = { horizontal: 'center', vertical: 'middle' };
         cell.border = {
           top: topBorder,
@@ -266,7 +271,7 @@ export async function exportWorkloadExcel({
       cRoom.value = { formula: item.roomFormula, result: item.rooms };
 
       [cLabel, cStu, cRoom].forEach((cell) => {
-        cell.font = { name: FONT_NAME, size: 15, bold: true };
+        cell.font = { name: FONT_NAME, size: baseFontSize, bold: true };
         cell.alignment = { horizontal: 'center', vertical: 'middle' };
         cell.fill = FILLS.formulaYellow;
         cell.border = {
@@ -386,7 +391,7 @@ export async function exportWorkloadExcel({
       const bottomBorder = item.isLast ? THIN_BLACK : DOTTED_BLACK;
 
       [cLabelG, cLabelH, cStu, cRoom].forEach((cell) => {
-        cell.font = { name: FONT_NAME, size: 15 };
+        cell.font = { name: FONT_NAME, size: baseFontSize };
         cell.alignment = { horizontal: 'center', vertical: 'middle' };
         cell.border = {
           top: topBorder,
@@ -404,7 +409,7 @@ export async function exportWorkloadExcel({
       cRoom.value = { formula: item.roomFormula, result: item.rooms };
 
       [cLabelG, cLabelH, cStu, cRoom].forEach((cell) => {
-        cell.font = { name: FONT_NAME, size: 15, bold: true };
+        cell.font = { name: FONT_NAME, size: baseFontSize, bold: true };
         cell.alignment = { horizontal: 'center', vertical: 'middle' };
         cell.fill = FILLS.formulaYellow;
         cell.border = {
@@ -421,17 +426,17 @@ export async function exportWorkloadExcel({
 
   // Row 22 spacer & Row 23 Section 3 Header
   sheet.getRow(22).height = 10;
-  sheet.getRow(23).height = 24;
+  sheet.getRow(23).height = rowHeight;
   sheet.mergeCells('B23:J23');
   sheet.getCell('B23').value = '3. อัตรากำลังข้าราชการครูฯ';
-  sheet.getCell('B23').font = { name: FONT_NAME, size: 16 };
+  sheet.getCell('B23').font = { name: FONT_NAME, size: baseFontSize };
   sheet.getCell('B23').alignment = { horizontal: 'left', vertical: 'middle' };
 
   // Rows 24-27: Teacher Staffing Table
-  sheet.getRow(24).height = 38;
-  sheet.getRow(25).height = 23;
-  sheet.getRow(26).height = 23;
-  sheet.getRow(27).height = 23;
+  sheet.getRow(24).height = headerRowHeight;
+  sheet.getRow(25).height = rowHeight;
+  sheet.getRow(26).height = rowHeight;
+  sheet.getRow(27).height = rowHeight;
 
   const s3Headers: Array<[number, string]> = [
     [4, 'ผอ.\nสถานศึกษา'],
@@ -442,7 +447,7 @@ export async function exportWorkloadExcel({
   for (const [col, label] of s3Headers) {
     const cell = sheet.getCell(24, col);
     cell.value = label;
-    cell.font = { name: FONT_NAME, size: 15, bold: true };
+    cell.font = { name: FONT_NAME, size: baseFontSize, bold: true };
     cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
     cell.border = { top: THIN_BLACK, left: THIN_BLACK, bottom: THIN_BLACK, right: THIN_BLACK };
   }
@@ -457,7 +462,7 @@ export async function exportWorkloadExcel({
 
   // Row 25: ครูตาม จ.18
   sheet.getCell('C25').value = 'ครูตาม จ.18';
-  sheet.getCell('C25').font = { name: FONT_NAME, size: 15 };
+  sheet.getCell('C25').font = { name: FONT_NAME, size: baseFontSize };
   sheet.getCell('C25').alignment = { horizontal: 'left', vertical: 'middle' };
   const row25Vals: ExcelJS.CellValue[] = [
     staffing.j18Director,
@@ -468,7 +473,7 @@ export async function exportWorkloadExcel({
   row25Vals.forEach((val, idx) => {
     const cell = sheet.getCell(25, 4 + idx);
     cell.value = val;
-    cell.font = { name: FONT_NAME, size: 15, bold: idx === 3 };
+    cell.font = { name: FONT_NAME, size: baseFontSize, bold: idx === 3 };
     cell.alignment = { horizontal: 'center', vertical: 'middle' };
     cell.numFmt = '#,##0';
     cell.border = { top: THIN_BLACK, left: THIN_BLACK, bottom: THIN_BLACK, right: THIN_BLACK };
@@ -477,7 +482,7 @@ export async function exportWorkloadExcel({
 
   // Row 26: ครูตามเกณฑ์
   sheet.getCell('C26').value = 'ครูตามเกณฑ์';
-  sheet.getCell('C26').font = { name: FONT_NAME, size: 15 };
+  sheet.getCell('C26').font = { name: FONT_NAME, size: baseFontSize };
   sheet.getCell('C26').alignment = { horizontal: 'left', vertical: 'middle' };
   const row26Vals: ExcelJS.CellValue[] = [
     staffing.criteriaDirector,
@@ -488,7 +493,7 @@ export async function exportWorkloadExcel({
   row26Vals.forEach((val, idx) => {
     const cell = sheet.getCell(26, 4 + idx);
     cell.value = val;
-    cell.font = { name: FONT_NAME, size: 15, bold: idx === 3 };
+    cell.font = { name: FONT_NAME, size: baseFontSize, bold: idx === 3 };
     cell.alignment = { horizontal: 'center', vertical: 'middle' };
     cell.numFmt = '#,##0';
     cell.fill = FILLS.formulaYellow;
@@ -497,7 +502,7 @@ export async function exportWorkloadExcel({
 
   // Row 27: -ขาด/+เกิน
   sheet.getCell('C27').value = '-ขาด/+เกิน';
-  sheet.getCell('C27').font = { name: FONT_NAME, size: 15 };
+  sheet.getCell('C27').font = { name: FONT_NAME, size: baseFontSize };
   sheet.getCell('C27').alignment = { horizontal: 'left', vertical: 'middle' };
   const row27Vals: ExcelJS.CellValue[] = [
     { formula: 'D25-D26', result: diffDir },
@@ -508,7 +513,7 @@ export async function exportWorkloadExcel({
   row27Vals.forEach((val, idx) => {
     const cell = sheet.getCell(27, 4 + idx);
     cell.value = val;
-    cell.font = { name: FONT_NAME, size: 15, bold: idx === 3 };
+    cell.font = { name: FONT_NAME, size: baseFontSize, bold: idx === 3 };
     cell.alignment = { horizontal: 'center', vertical: 'middle' };
     cell.numFmt = '#,##0';
     cell.fill = FILLS.formulaYellow;
@@ -519,11 +524,11 @@ export async function exportWorkloadExcel({
   sheet.getRow(28).height = 14;
 
   // Rows 29-33: Certification Box (G29:J33)
-  sheet.getRow(29).height = 23;
-  sheet.getRow(30).height = 26;
-  sheet.getRow(31).height = 22;
-  sheet.getRow(32).height = 22;
-  sheet.getRow(33).height = 42;
+  sheet.getRow(29).height = rowHeight;
+  sheet.getRow(30).height = Math.max(26, Math.round(baseFontSize * 1.65));
+  sheet.getRow(31).height = rowHeight;
+  sheet.getRow(32).height = rowHeight;
+  sheet.getRow(33).height = Math.max(42, Math.round(baseFontSize * 2.7));
 
   sheet.mergeCells('G29:J29');
   sheet.getCell('G29').value = 'ขอรับรองว่าข้อมูลถูกต้อง';
@@ -538,7 +543,7 @@ export async function exportWorkloadExcel({
   for (let r = 29; r <= 33; r++) {
     for (let c = 7; c <= 10; c++) {
       const cell = sheet.getCell(r, c);
-      cell.font = { name: FONT_NAME, size: 15, color: { argb: 'FF000000' } };
+      cell.font = { name: FONT_NAME, size: baseFontSize, color: { argb: 'FF000000' } };
       cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
       cell.border = {
         top: r === 29 ? THIN_BLACK : undefined,
@@ -550,7 +555,7 @@ export async function exportWorkloadExcel({
   }
 
   // Row 34: Yellow Formula Legend
-  sheet.getRow(34).height = 22;
+  sheet.getRow(34).height = rowHeight;
   const legendBox = sheet.getCell('C34');
   legendBox.fill = FILLS.formulaYellow;
   legendBox.border = {
@@ -562,7 +567,7 @@ export async function exportWorkloadExcel({
   sheet.mergeCells('D34:G34');
   const legendText = sheet.getCell('D34');
   legendText.value = 'คือ แถบสูตรการคำนวณ ห้ามลบหรือแก้ไข';
-  legendText.font = { name: FONT_NAME, size: 15, color: { argb: 'FF000000' } };
+  legendText.font = { name: FONT_NAME, size: baseFontSize, color: { argb: 'FF000000' } };
   legendText.alignment = { horizontal: 'left', vertical: 'middle' };
 
   const buffer = await workbook.xlsx.writeBuffer();

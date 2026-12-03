@@ -38,6 +38,8 @@ export interface WorkloadSignOffMeta {
   signerName: string;
   signerPosition: string;
   signDate: string;
+  fontSize?: number;
+  a4Scale?: number;
 }
 
 export interface SavedSchoolWorkload {

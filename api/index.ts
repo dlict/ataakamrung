@@ -277,27 +277,43 @@ function cleanEnvValue(raw: string | undefined): string {
 }
 
 function inspectSupabaseConfig() {
-  let url = cleanEnvValue(process.env.SUPABASE_URL);
-  if (url.startsWith('SUPABASE_URL=')) {
-    url = cleanEnvValue(url.slice('SUPABASE_URL='.length));
-  }
-  url = url.replace(/\/+$/, '');
+  let url = cleanEnvValue(
+    process.env.SUPABASE_URL ||
+      process.env.NEXT_PUBLIC_SUPABASE_URL ||
+      process.env.VITE_SUPABASE_URL
+  );
+  url = url.replace(/^(SUPABASE_URL|NEXT_PUBLIC_SUPABASE_URL|VITE_SUPABASE_URL)\s*=\s*/, '').trim();
+  url = cleanEnvValue(url).replace(/\/+$/, '');
 
-  const serviceKeyRaw = cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
-  const anonKeyRaw = cleanEnvValue(process.env.SUPABASE_ANON_KEY);
+  const serviceKeyRaw = cleanEnvValue(
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_SECRET_KEY ||
+      process.env.SUPABASE_SERVICE_KEY
+  );
+  const anonKeyRaw = cleanEnvValue(
+    process.env.SUPABASE_ANON_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY
+  );
 
   let keySource: 'SUPABASE_SERVICE_ROLE_KEY' | 'SUPABASE_ANON_KEY' | 'none' = 'none';
   let key = '';
   if (serviceKeyRaw) {
     keySource = 'SUPABASE_SERVICE_ROLE_KEY';
-    key = serviceKeyRaw.startsWith('SUPABASE_SERVICE_ROLE_KEY=')
-      ? cleanEnvValue(serviceKeyRaw.slice('SUPABASE_SERVICE_ROLE_KEY='.length))
-      : serviceKeyRaw;
+    key = cleanEnvValue(
+      serviceKeyRaw.replace(
+        /^(SUPABASE_SERVICE_ROLE_KEY|SUPABASE_SECRET_KEY|SUPABASE_SERVICE_KEY)\s*=\s*/,
+        ''
+      )
+    );
   } else if (anonKeyRaw) {
     keySource = 'SUPABASE_ANON_KEY';
-    key = anonKeyRaw.startsWith('SUPABASE_ANON_KEY=')
-      ? cleanEnvValue(anonKeyRaw.slice('SUPABASE_ANON_KEY='.length))
-      : anonKeyRaw;
+    key = cleanEnvValue(
+      anonKeyRaw.replace(
+        /^(SUPABASE_ANON_KEY|NEXT_PUBLIC_SUPABASE_ANON_KEY|VITE_SUPABASE_ANON_KEY)\s*=\s*/,
+        ''
+      )
+    );
   }
 
   let urlValid = false;

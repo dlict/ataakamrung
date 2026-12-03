@@ -4,10 +4,14 @@ import {
   CalendarDays,
   Database,
   FileSpreadsheet,
+  Maximize2,
+  Minus,
+  Plus,
   Printer,
   RotateCcw,
   Search,
   SlidersHorizontal,
+  Type,
   Upload,
 } from 'lucide-react';
 import { SCHOOLMIS_2569_2_RECORDS } from '../data/schoolmis2569_2';
@@ -89,6 +93,8 @@ function readStoredMeta(defaultYear: number): WorkloadSignOffMeta {
     signerName: 'นางสาวกชนิภา คำมาสาร',
     signerPosition: 'ผู้อำนวยการกลุ่มบริหารงานบุคคล',
     signDate: todayThai,
+    fontSize: 16,
+    a4Scale: 100,
   };
   try {
     const raw = localStorage.getItem(STORAGE_META_KEY);
@@ -102,6 +108,14 @@ function readStoredMeta(defaultYear: number): WorkloadSignOffMeta {
       signerName: parsed.signerName ?? fallback.signerName,
       signerPosition: parsed.signerPosition ?? fallback.signerPosition,
       signDate: isLegacyDefault ? todayThai : storedSignDate,
+      fontSize:
+        typeof parsed.fontSize === 'number' && parsed.fontSize >= 12 && parsed.fontSize <= 22
+          ? parsed.fontSize
+          : 16,
+      a4Scale:
+        typeof parsed.a4Scale === 'number' && parsed.a4Scale >= 75 && parsed.a4Scale <= 130
+          ? parsed.a4Scale
+          : 100,
     };
   } catch {
     return fallback;
@@ -561,13 +575,27 @@ export function WorkloadReportView({
   const diffTea = staffing.j18Teacher - staffing.criteriaTeacher;
   const diffTot = diffDir + diffDep + diffTea;
 
+  const fontSize = Math.min(22, Math.max(12, Math.round(meta.fontSize ?? 16)));
+  const a4Scale = Math.min(130, Math.max(75, Math.round(meta.a4Scale ?? 100)));
+
   return (
     <div className="space-y-5">
-      {/* Override print orientation to A4 portrait single-page only while this tab is active */}
-      <style media="print">{`
-        @page {
-          size: A4 portrait;
-          margin: 8mm 10mm;
+      {/* Dynamic font-size (default 16) + A4 zoom scaling for screen & 1-page portrait print */}
+      <style>{`
+        #workload-a4-sheet {
+          font-size: ${fontSize}px;
+          zoom: ${a4Scale / 100};
+        }
+        @media print {
+          @page {
+            size: A4 portrait;
+            margin: 8mm 10mm;
+          }
+          #workload-a4-sheet {
+            font-size: ${fontSize}px;
+            zoom: ${a4Scale / 100};
+            width: 100%;
+          }
         }
       `}</style>
 
@@ -833,22 +861,118 @@ export function WorkloadReportView({
             </div>
           </div>
         )}
+
+        {/* Font Size & A4 Scaling Controls */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-[#F3F4F6] pt-3 text-xs text-[#374151]">
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="flex items-center gap-1.5">
+              <Type className="h-3.5 w-3.5 text-[#6B7280]" aria-hidden="true" />
+              <span className="font-medium text-[#374151]">ขนาดตัวหนังสือ:</span>
+              <button
+                type="button"
+                onClick={() => updateMeta({ fontSize: Math.max(12, fontSize - 1) })}
+                disabled={fontSize <= 12}
+                aria-label="ลดขนาดตัวหนังสือ"
+                className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F9FAFB] disabled:opacity-40"
+              >
+                <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <select
+                aria-label="เลือกขนาดตัวหนังสือ"
+                value={fontSize}
+                onChange={(e) => updateMeta({ fontSize: Number(e.target.value) })}
+                className="h-7 rounded border border-[#D1D5DB] bg-white px-2 text-xs font-medium text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+              >
+                {[12, 13, 14, 15, 16, 17, 18, 19, 20].map((sz) => (
+                  <option key={sz} value={sz}>
+                    {sz} {sz === 16 ? '(ค่าเริ่มต้น)' : ''}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => updateMeta({ fontSize: Math.min(20, fontSize + 1) })}
+                disabled={fontSize >= 20}
+                aria-label="เพิ่มขนาดตัวหนังสือ"
+                className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F9FAFB] disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Maximize2 className="h-3.5 w-3.5 text-[#6B7280]" aria-hidden="true" />
+              <span className="font-medium text-[#374151]">ขนาดเอกสาร A4:</span>
+              <button
+                type="button"
+                onClick={() => updateMeta({ a4Scale: Math.max(75, a4Scale - 5) })}
+                disabled={a4Scale <= 75}
+                aria-label="ลดขนาดเอกสาร A4"
+                className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F9FAFB] disabled:opacity-40"
+              >
+                <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <input
+                type="range"
+                min={75}
+                max={130}
+                step={5}
+                aria-label="ปรับสัดส่วนเอกสาร A4"
+                value={a4Scale}
+                onChange={(e) => updateMeta({ a4Scale: Number(e.target.value) })}
+                className="h-1.5 w-24 cursor-pointer accent-[#1E3A8A]"
+              />
+              <span className="w-10 text-center font-mono-num font-semibold text-[#111827]">
+                {a4Scale}%
+              </span>
+              <button
+                type="button"
+                onClick={() => updateMeta({ a4Scale: Math.min(130, a4Scale + 5) })}
+                disabled={a4Scale >= 130}
+                aria-label="ขยายขนาดเอกสาร A4"
+                className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F9FAFB] disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => updateMeta({ fontSize: 16, a4Scale: 110 })}
+              className="rounded border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 font-medium text-[#1E3A8A] transition-colors hover:bg-[#DBEAFE]"
+            >
+              ขยายเต็ม A4 (110%)
+            </button>
+            {(fontSize !== 16 || a4Scale !== 100) && (
+              <button
+                type="button"
+                onClick={() => updateMeta({ fontSize: 16, a4Scale: 100 })}
+                className="rounded border border-[#D1D5DB] bg-white px-2.5 py-1 font-medium text-[#4B5563] transition-colors hover:bg-[#F9FAFB] hover:text-[#111827]"
+              >
+                ค่าเริ่มต้น (16 / 100%)
+              </button>
+            )}
+          </div>
+        </div>
       </section>
 
       {/* Official Single-Page A4 Portrait Form Sheet */}
       <section
+        id="workload-a4-sheet"
         key={school.school_code}
         ref={formSheetRef}
         aria-label="แบบฟอร์มรายงานปริมาณงานของสถานศึกษา"
-        className="font-sarabun mx-auto w-full max-w-[820px] rounded-lg border border-[#D1D5DB] bg-white p-5 text-[#000000] shadow-xs sm:p-8 print:max-w-none print:rounded-none print:border-none print:p-0 print:shadow-none"
+        className="font-sarabun mx-auto w-full max-w-[794px] rounded-lg border border-[#D1D5DB] bg-white p-5 text-[#000000] shadow-xs sm:p-8 print:max-w-none print:rounded-none print:border-none print:p-0 print:shadow-none"
       >
         {/* Title Banner */}
-        <div className="bg-[#B7DEE8] py-1.5 text-center text-[20px] font-bold tracking-tight print:py-1 print:text-[17px]">
+        <div className="bg-[#B7DEE8] py-1.5 text-center text-[1.15em] font-bold tracking-tight print:py-1">
           แบบรายงานปริมาณงานของสถานศึกษา
         </div>
 
         {/* Section 1: School Identity */}
-        <div className="mt-3.5 space-y-0.5 text-[17px] leading-[1.3] print:mt-2.5 print:text-[14.5px] print:leading-[1.2]">
+        <div className="mt-3.5 space-y-0.5 text-[1em] leading-[1.35] print:mt-2.5 print:leading-[1.25]">
           <div className="grid grid-cols-12 gap-2">
             <div className="col-span-12 sm:col-span-5 print:col-span-5">
               <span className="mr-3">1.</span>
@@ -874,13 +998,13 @@ export function WorkloadReportView({
 
         {/* Section 2: Classrooms & Students */}
         <div className="mt-2.5 print:mt-2">
-          <p className="text-[17px] leading-[1.3] print:text-[14.5px] print:leading-[1.2]">
+          <p className="text-[1em] leading-[1.35] print:leading-[1.25]">
             2. รายละเอียดเกี่ยวกับห้องเรียนและนักเรียน
           </p>
 
           <div className="mt-2 grid grid-cols-1 items-start gap-5 md:grid-cols-2 print:mt-1.5 print:grid-cols-2 print:gap-5">
             {/* Left Table: Pre-Primary & Primary */}
-            <table className="w-full border-collapse border border-black text-center text-[16px] leading-[1.2] tabular-nums print:text-[13.5px] print:leading-[1.15]">
+            <table className="w-full border-collapse border border-black text-center text-[1em] leading-[1.2] tabular-nums print:leading-[1.18]">
               <thead>
                 <tr className="border-b border-black font-bold">
                   <th className="w-[52%] border-r border-black px-2 py-1 print:py-0.5">
@@ -1037,7 +1161,7 @@ export function WorkloadReportView({
             </table>
 
             {/* Right Table: Secondary & Grand Total */}
-            <table className="w-full border-collapse border border-black text-center text-[16px] leading-[1.2] tabular-nums print:text-[13.5px] print:leading-[1.15]">
+            <table className="w-full border-collapse border border-black text-center text-[1em] leading-[1.2] tabular-nums print:leading-[1.18]">
               <thead>
                 <tr className="border-b border-black font-bold">
                   <th className="w-[52%] border-r border-black px-2 py-1 print:py-0.5">
@@ -1208,12 +1332,12 @@ export function WorkloadReportView({
 
         {/* Section 3: Teacher Staffing */}
         <div className="mt-3 print:mt-2.5">
-          <p className="text-[17px] leading-[1.3] print:text-[14.5px] print:leading-[1.2]">
+          <p className="text-[1em] leading-[1.35] print:leading-[1.25]">
             3. อัตรากำลังข้าราชการครูฯ
           </p>
 
           <div className="mt-1.5 overflow-x-auto print:mt-1">
-            <table className="w-full max-w-[540px] border-collapse text-center text-[16px] leading-[1.2] tabular-nums print:max-w-[480px] print:text-[13.5px] print:leading-[1.15]">
+            <table className="w-full max-w-[540px] border-collapse text-center text-[1em] leading-[1.2] tabular-nums print:max-w-[500px] print:leading-[1.18]">
               <thead>
                 <tr>
                   <th className="w-[26%] px-2 py-1 text-left font-normal print:py-0.5" />
@@ -1374,7 +1498,7 @@ export function WorkloadReportView({
 
         {/* Certification Signature Box (inline editable name, position, date) */}
         <div className="mt-4 flex justify-end print:mt-3">
-          <div className="w-full max-w-[310px] border border-black px-4 py-2.5 text-center text-[16px] leading-[1.35] print:max-w-[270px] print:py-2 print:text-[13.5px] print:leading-[1.25]">
+          <div className="w-full max-w-[320px] border border-black px-4 py-2.5 text-center text-[1em] leading-[1.35] print:max-w-[290px] print:py-2 print:leading-[1.25]">
             <p>ขอรับรองว่าข้อมูลถูกต้อง</p>
             <div className="h-6 print:h-5" />
             <p>ลงชื่อ ................................................</p>
@@ -1385,7 +1509,7 @@ export function WorkloadReportView({
                 aria-label="ชื่อผู้ลงนามในกล่องรับรอง"
                 value={meta.signerName}
                 onChange={(e) => updateMeta({ signerName: e.target.value })}
-                className="w-[210px] border-b border-dashed border-transparent bg-transparent px-1 text-center text-[16px] text-[#000000] hover:border-[#9CA3AF] focus:border-[#1E3A8A] focus:bg-[#EFF6FF] focus:outline-none print:hidden"
+                className="w-[210px] border-b border-dashed border-transparent bg-transparent px-1 text-center text-[1em] text-[#000000] hover:border-[#9CA3AF] focus:border-[#1E3A8A] focus:bg-[#EFF6FF] focus:outline-none print:hidden"
               />
               <span className="hidden print:inline">{meta.signerName}</span>
               <span>)</span>
@@ -1397,7 +1521,7 @@ export function WorkloadReportView({
                 aria-label="ตำแหน่งผู้ลงนามในกล่องรับรอง"
                 value={meta.signerPosition}
                 onChange={(e) => updateMeta({ signerPosition: e.target.value })}
-                className="min-w-0 flex-1 border-b border-dashed border-transparent bg-transparent px-1 text-center text-[16px] text-[#000000] hover:border-[#9CA3AF] focus:border-[#1E3A8A] focus:bg-[#EFF6FF] focus:outline-none print:hidden"
+                className="min-w-0 flex-1 border-b border-dashed border-transparent bg-transparent px-1 text-center text-[1em] text-[#000000] hover:border-[#9CA3AF] focus:border-[#1E3A8A] focus:bg-[#EFF6FF] focus:outline-none print:hidden"
               />
               <span className="hidden print:inline">{meta.signerPosition}</span>
             </div>
@@ -1407,7 +1531,7 @@ export function WorkloadReportView({
                 aria-label="วันที่ในกล่องรับรอง"
                 value={meta.signDate}
                 onChange={(e) => updateMeta({ signDate: e.target.value })}
-                className="w-full border-b border-dashed border-transparent bg-transparent px-1 text-center text-[16px] text-[#000000] hover:border-[#9CA3AF] focus:border-[#1E3A8A] focus:bg-[#EFF6FF] focus:outline-none print:hidden"
+                className="w-full border-b border-dashed border-transparent bg-transparent px-1 text-center text-[1em] text-[#000000] hover:border-[#9CA3AF] focus:border-[#1E3A8A] focus:bg-[#EFF6FF] focus:outline-none print:hidden"
               />
               <span className="hidden print:inline">{meta.signDate}</span>
             </div>
@@ -1415,7 +1539,7 @@ export function WorkloadReportView({
         </div>
 
         {/* Yellow Formula Legend */}
-        <div className="mt-2.5 flex items-center gap-3 text-[16px] print:mt-2 print:text-[13.5px]">
+        <div className="mt-2.5 flex items-center gap-3 text-[1em] print:mt-2">
           <span
             className="inline-block h-5 w-20 shrink-0 border border-black bg-[#FFFF00] print:h-4 print:w-16"
             aria-hidden="true"
