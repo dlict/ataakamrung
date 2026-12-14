@@ -7,6 +7,8 @@ export interface OverallExcelExportOptions {
   districtFilter?: string;
   statusLabel?: string;
   zebraStripes?: boolean;
+  includeSection73?: boolean;
+  applySection73Criteria?: boolean;
   totalSchoolsCount: number;
 }
 
@@ -26,7 +28,7 @@ const GROUP_HEADER_BORDER: Partial<ExcelJS.Borders> = {
 
 const COL_LETTERS = [
   'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J',
-  'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S',
+  'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V',
 ] as const;
 
 export async function exportOverallStaffingExcel(
@@ -34,6 +36,10 @@ export async function exportOverallStaffingExcel(
   uniqueSchools: readonly ComputedOverallSchool[],
   options: OverallExcelExportOptions
 ): Promise<void> {
+  const with73 = Boolean(options.includeSection73);
+  const totalCols = with73 ? 22 : 19;
+  const lastColLetter = COL_LETTERS[totalCols - 1];
+
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'สพป.แม่ฮ่องสอน เขต 1';
   workbook.created = new Date();
@@ -58,7 +64,7 @@ export async function exportOverallStaffingExcel(
     },
   });
 
-  const widths = [
+  const baseWidths = [
     6.5,  // A: ที่
     34,   // B: โรงเรียน / รหัส
     16,   // C: อำเภอ
@@ -74,11 +80,14 @@ export async function exportOverallStaffingExcel(
     10.5, // M: รวมถือจ่าย
     11,   // N: เกณฑ์ครู ว23
     11.5, // O: ขาด/เกิน ครู
-    11.5, // P: ลูกจ้าง มีอยู่จริง
-    11,   // Q: เกณฑ์ ลูกจ้าง
-    12,   // R: ขาด/เกิน ลูกจ้าง
-    15,   // S: รวมสภาพจริง (ครู+ลูกจ้าง)
+    10,   // P: พรก.
+    10.5, // Q: อัตราจ้าง
+    11.5, // R: รวมเสริม
   ];
+  const widths = with73
+    ? [...baseWidths, 11.5, 11, 12, 16] // S: ลูกจ้างจริง, T: เกณฑ์ลูกจ้าง, U: ขาด/เกินลูกจ้าง, V: รวมสภาพจริง
+    : [...baseWidths, 16];              // S: รวมสภาพจริง (ครู+พรก.+จ้าง)
+
   widths.forEach((w, idx) => {
     sheet.getColumn(idx + 1).width = w;
   });
@@ -88,9 +97,14 @@ export async function exportOverallStaffingExcel(
     options.districtFilter && options.districtFilter !== 'all'
       ? `อำเภอ${options.districtFilter}`
       : 'ทุกอำเภอ';
+  const mode73Text = with73
+    ? options.applySection73Criteria
+      ? 'รวมข้อ 7.3 (คิดเกณฑ์ 1/2/3)'
+      : 'รวมข้อ 7.3 (ไม่คิดเกณฑ์อัตโนมัติ)'
+    : 'ไม่รวมข้อ 7.3';
 
   // Row 1: Title
-  sheet.mergeCells('A1:S1');
+  sheet.mergeCells(`A1:${lastColLetter}1`);
   const titleCell = sheet.getCell('A1');
   titleCell.value = `ตารางสรุปอัตรากำลังภาพรวม ${yearLabel} · สพป.แม่ฮ่องสอน เขต 1`;
   titleCell.font = { name: 'TH Sarabun New', size: 18, bold: true, color: { argb: 'FF111827' } };
@@ -98,44 +112,57 @@ export async function exportOverallStaffingExcel(
   sheet.getRow(1).height = 28;
 
   // Row 2: Subtitle
-  sheet.mergeCells('A2:S2');
+  sheet.mergeCells(`A2:${lastColLetter}2`);
   const subCell = sheet.getCell('A2');
   subCell.value = `งวด ${options.periodLabel} · ${districtText}${
     options.statusLabel ? ` · ${options.statusLabel}` : ''
-  } · แสดง ${options.totalSchoolsCount} โรงเรียน`;
+  } · ${mode73Text} · แสดง ${options.totalSchoolsCount} โรงเรียน`;
   subCell.font = { name: 'TH Sarabun New', size: 14, color: { argb: 'FF4B5563' } };
   subCell.alignment = { vertical: 'middle', horizontal: 'left' };
   sheet.getRow(2).height = 22;
 
   // Row 3: Tier 1 Group Headers
-  const tier1Groups: Array<{ range: string; label: string; fillArgb: string }> = [
-    { range: 'A3:E3', label: 'ข้อมูลพื้นฐานสถานศึกษา', fillArgb: 'FFEBF3FA' },
-    { range: 'F3:J3', label: 'ฝ่ายบริหารสถานศึกษา', fillArgb: 'FFE8F0FE' },
-    { range: 'K3:O3', label: 'ครูผู้สอน', fillArgb: 'FFEBF3FA' },
-    { range: 'P3:R3', label: 'ลูกจ้าง / สนับสนุน (ข้อ 7.3)', fillArgb: 'FFE8F0FE' },
-    { range: 'S3:S3', label: 'สภาพจริง', fillArgb: 'FFE2E8F0' },
-  ];
+  const tier1Groups: Array<{ range: string; label: string }> = with73
+    ? [
+        { range: 'A3:E3', label: 'ข้อมูลพื้นฐานสถานศึกษา' },
+        { range: 'F3:J3', label: 'ฝ่ายบริหารสถานศึกษา' },
+        { range: 'K3:O3', label: 'ครูผู้สอน' },
+        { range: 'P3:R3', label: 'อัตราเสริม (พรก./จ้าง)' },
+        { range: 'S3:U3', label: 'ลูกจ้าง / สนับสนุน (ข้อ 7.3)' },
+        { range: 'V3:V3', label: 'สภาพจริง' },
+      ]
+    : [
+        { range: 'A3:E3', label: 'ข้อมูลพื้นฐานสถานศึกษา' },
+        { range: 'F3:J3', label: 'ฝ่ายบริหารสถานศึกษา' },
+        { range: 'K3:O3', label: 'ครูผู้สอน' },
+        { range: 'P3:R3', label: 'อัตราเสริม (พรก./จ้าง)' },
+        { range: 'S3:S3', label: 'สภาพจริง' },
+      ];
+
   for (const grp of tier1Groups) {
-    if (grp.range.includes(':') && grp.range.split(':')[0] !== grp.range.split(':')[1]) {
+    const [startRef, endRef] = grp.range.split(':');
+    if (startRef !== endRef) {
       sheet.mergeCells(grp.range);
     }
-    const startRef = grp.range.split(':')[0];
     const cell = sheet.getCell(startRef);
     cell.value = grp.label;
     cell.font = { name: 'TH Sarabun New', size: 14, bold: true, color: { argb: 'FF1E3A8A' } };
     cell.alignment = { vertical: 'middle', horizontal: 'center' };
   }
-  for (let c = 1; c <= 19; c += 1) {
+  for (let c = 1; c <= totalCols; c += 1) {
     const cell = sheet.getCell(3, c);
-    const fillArgb =
-      c <= 5 ? 'FFEBF3FA' : c <= 10 ? 'FFE8F0FE' : c <= 15 ? 'FFEBF3FA' : c <= 18 ? 'FFE8F0FE' : 'FFE2E8F0';
+    let fillArgb = 'FFEBF3FA';
+    if (c >= 6 && c <= 10) fillArgb = 'FFE8F0FE';
+    else if (c >= 16 && c <= 18) fillArgb = 'FFE8F0FE';
+    else if (with73 && c >= 19 && c <= 21) fillArgb = 'FFEBF3FA';
+    else if (c === totalCols) fillArgb = 'FFE2E8F0';
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
     cell.border = GROUP_HEADER_BORDER;
   }
   sheet.getRow(3).height = 24;
 
   // Row 4: Tier 2 Column Headers
-  const colHeaders = [
+  const baseHeaders = [
     'ที่',
     'โรงเรียน / รหัส',
     'อำเภอ',
@@ -151,11 +178,14 @@ export async function exportOverallStaffingExcel(
     'รวม\nถือจ่าย',
     'เกณฑ์ครู\nว23',
     'ขาด/เกิน\nครู',
-    'ลูกจ้าง\nมีอยู่จริง',
-    'เกณฑ์\nลูกจ้าง',
-    'ขาด/เกิน\nลูกจ้าง',
-    'รวมสภาพจริง\n(ครู+ลูกจ้าง)',
+    'พรก.',
+    'อัตราจ้าง',
+    'รวม\nอัตราเสริม',
   ];
+  const colHeaders = with73
+    ? [...baseHeaders, 'ลูกจ้าง\nมีอยู่จริง', 'เกณฑ์\nลูกจ้าง', 'ขาด/เกิน\nลูกจ้าง', 'รวมสภาพจริง\n(ครู+เสริม+ลูกจ้าง)']
+    : [...baseHeaders, 'รวมสภาพจริง\n(ครู+พรก.+จ้าง)'];
+
   colHeaders.forEach((h, idx) => {
     const cell = sheet.getCell(4, idx + 1);
     cell.value = h;
@@ -169,10 +199,6 @@ export async function exportOverallStaffingExcel(
   const firstDataRow = 5;
   let currentRow = firstDataRow;
   let leafDisplayIndex = 0;
-
-  // Notice: when a group_summary is expanded, its main_only + branch rows follow right below it.
-  // To avoid double-counting in the Excel Grand Total row, any group_summary whose expanded === true
-  // uses row-sum or marks leaf rows; we sum ONLY leaf rows (collapsed group_summary, main_only, branch, standalone).
   const leafRowNumbers: number[] = [];
 
   function writeDataRow(
@@ -212,7 +238,13 @@ export async function exportOverallStaffingExcel(
       cell.font = {
         name: 'TH Sarabun New',
         size: 13,
-        bold: opts.rowTone === 'group_expanded' || col === 8 || col === 10 || col === 15 || col === 19,
+        bold:
+          opts.rowTone === 'group_expanded' ||
+          col === 8 ||
+          col === 10 ||
+          col === 15 ||
+          col === 18 ||
+          col === totalCols,
         color: { argb: 'FF111827' },
       };
       cell.alignment = { vertical: 'middle', horizontal: align, wrapText: col === 2 };
@@ -244,6 +276,7 @@ export async function exportOverallStaffingExcel(
       setCell(5, { formula: `SUM(E${startR}:E${endR})`, result: d.classroomsCount }, 'center', '#,##0');
       setCell(6, { formula: `SUM(F${startR}:F${endR})`, result: d.actualDirector }, 'center', '#,##0');
       setCell(7, { formula: `SUM(G${startR}:G${endR})`, result: d.actualDeputy }, 'center', '#,##0');
+      setCell(8, { formula: `SUM(H${startR}:H${endR})`, result: d.adminActual }, 'center', '#,##0');
     } else {
       setCell(4, d.studentsCount, 'center', '#,##0');
       setCell(5, d.classroomsCount, 'center', '#,##0');
@@ -259,25 +292,13 @@ export async function exportOverallStaffingExcel(
         'center',
         depSuffix ? undefined : '#,##0'
       );
-    }
-
-    // Col 8: รวมบริหาร
-    if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
-      const startR = opts.formulaSourceRows[0];
-      const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
-      setCell(8, { formula: `SUM(H${startR}:H${endR})`, result: d.adminActual }, 'center', '#,##0');
-    } else {
       setCell(8, { formula: `F${rowNum}+G${rowNum}`, result: d.adminActual }, 'center', '#,##0');
     }
 
-    // Col 9: เกณฑ์บริหาร (ผอ./รอง) — store text label `3 (2/1)` matching visual table
     setCell(9, `${d.criteriaAdmin} (${d.criteriaDirector}/${d.criteriaDeputy})`, 'center');
-
-    // Col 10: ขาด/เกิน บริหาร
     const diffAdminCell = setCell(10, d.diffAdmin, 'center');
     setSignedTone(diffAdminCell, d.diffAdmin);
 
-    // Col 11-15: ครูผู้สอน
     if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
       const startR = opts.formulaSourceRows[0];
       const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
@@ -302,30 +323,49 @@ export async function exportOverallStaffingExcel(
     );
     setSignedTone(diffTeaCell, d.diffTeacher);
 
-    // Col 16-18: ลูกจ้าง / สนับสนุน (ข้อ 7.3)
+    // Col 16-18: พรก. / อัตราจ้าง / รวมอัตราเสริม
     if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
       const startR = opts.formulaSourceRows[0];
       const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
-      setCell(16, { formula: `SUM(P${startR}:P${endR})`, result: d.supportActual }, 'center', '#,##0');
-      setCell(17, { formula: `SUM(Q${startR}:Q${endR})`, result: d.supportCriteria }, 'center', '#,##0');
+      setCell(16, { formula: `SUM(P${startR}:P${endR})`, result: d.royalDecreeTeacher }, 'center', '#,##0');
+      setCell(17, { formula: `SUM(Q${startR}:Q${endR})`, result: d.contractTeacher }, 'center', '#,##0');
     } else {
-      setCell(16, d.supportActual, 'center', '#,##0');
-      setCell(17, d.supportCriteria, 'center', '#,##0');
+      setCell(16, d.royalDecreeTeacher, 'center', '#,##0');
+      setCell(17, d.contractTeacher, 'center', '#,##0');
     }
-    const diffSupportCell = setCell(
-      18,
-      { formula: `P${rowNum}-Q${rowNum}`, result: d.diffSupport },
-      'center'
-    );
-    setSignedTone(diffSupportCell, d.diffSupport);
+    setCell(18, { formula: `P${rowNum}+Q${rowNum}`, result: d.supplementTotal }, 'center', '#,##0');
 
-    // Col 19: รวมสภาพจริง (ครู+ลูกจ้าง)
-    const realityCell = setCell(
-      19,
-      { formula: `O${rowNum}+R${rowNum}`, result: d.realityTotal },
-      'center'
-    );
-    setSignedTone(realityCell, d.realityTotal);
+    if (with73) {
+      if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
+        const startR = opts.formulaSourceRows[0];
+        const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
+        setCell(19, { formula: `SUM(S${startR}:S${endR})`, result: d.supportActual }, 'center', '#,##0');
+        setCell(20, { formula: `SUM(T${startR}:T${endR})`, result: d.supportCriteria }, 'center', '#,##0');
+      } else {
+        setCell(19, d.supportActual, 'center', '#,##0');
+        setCell(20, d.supportCriteria, 'center', '#,##0');
+      }
+      const diffSupCell = setCell(
+        21,
+        { formula: `S${rowNum}-T${rowNum}`, result: d.diffSupport },
+        'center'
+      );
+      setSignedTone(diffSupCell, d.diffSupport);
+
+      const realityCell = setCell(
+        22,
+        { formula: `O${rowNum}+R${rowNum}+U${rowNum}`, result: d.realityTotal },
+        'center'
+      );
+      setSignedTone(realityCell, d.realityTotal);
+    } else {
+      const realityCell = setCell(
+        19,
+        { formula: `O${rowNum}+R${rowNum}`, result: d.realityTotal },
+        'center'
+      );
+      setSignedTone(realityCell, d.realityTotal);
+    }
   }
 
   for (const rowItem of displayRows) {
@@ -393,7 +433,7 @@ export async function exportOverallStaffingExcel(
     }
   }
 
-  // Grand Total Row (computed over uniqueSchools so expanded group headers are never double-counted)
+  // Grand Total Row
   const totalRowNum = currentRow;
   const grandRow = sheet.getRow(totalRowNum);
   grandRow.height = 26;
@@ -414,6 +454,9 @@ export async function exportOverallStaffingExcel(
       acc.paidTea += x.j18PaidTeacher;
       acc.critTea += x.criteriaTeacher;
       acc.diffTea += x.diffTeacher;
+      acc.royal += x.royalDecreeTeacher;
+      acc.contract += x.contractTeacher;
+      acc.supp += x.supplementTotal;
       acc.supAct += x.supportActual;
       acc.supCrit += x.supportCriteria;
       acc.diffSup += x.diffSupport;
@@ -435,6 +478,9 @@ export async function exportOverallStaffingExcel(
       paidTea: 0,
       critTea: 0,
       diffTea: 0,
+      royal: 0,
+      contract: 0,
+      supp: 0,
       supAct: 0,
       supCrit: 0,
       diffSup: 0,
@@ -442,7 +488,6 @@ export async function exportOverallStaffingExcel(
     }
   );
 
-  // Build non-overlapping Excel SUM expression over leafRowNumbers
   function buildLeafSumFormula(colLetter: string): string {
     if (leafRowNumbers.length === 0) return '0';
     const ranges: string[] = [];
@@ -480,16 +525,27 @@ export async function exportOverallStaffingExcel(
     13: grandTotals.paidTea,
     14: grandTotals.critTea,
     15: grandTotals.diffTea,
-    16: grandTotals.supAct,
-    17: grandTotals.supCrit,
-    18: grandTotals.diffSup,
-    19: grandTotals.reality,
+    16: grandTotals.royal,
+    17: grandTotals.contract,
+    18: grandTotals.supp,
+    ...(with73
+      ? {
+          19: grandTotals.supAct,
+          20: grandTotals.supCrit,
+          21: grandTotals.diffSup,
+          22: grandTotals.reality,
+        }
+      : {
+          19: grandTotals.reality,
+        }),
   };
 
   grandRow.getCell(9).value = `${grandTotals.critAdmin} (${grandTotals.critDir}/${grandTotals.critDep})`;
   grandRow.getCell(9).alignment = { vertical: 'middle', horizontal: 'center' };
 
-  for (let c = 1; c <= 19; c += 1) {
+  const signedCols = new Set(with73 ? [10, 15, 21, 22] : [10, 15, 19]);
+
+  for (let c = 1; c <= totalCols; c += 1) {
     const cell = grandRow.getCell(c);
     cell.font = { name: 'TH Sarabun New', size: 14, bold: true, color: { argb: 'FF111827' } };
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3F4F6' } };
@@ -505,17 +561,20 @@ export async function exportOverallStaffingExcel(
       if (c === 15) {
         cell.value = { formula: `K${totalRowNum}-N${totalRowNum}`, result: resVal };
       } else if (c === 18) {
-        cell.value = { formula: `P${totalRowNum}-Q${totalRowNum}`, result: resVal };
-      } else if (c === 19) {
+        cell.value = { formula: `P${totalRowNum}+Q${totalRowNum}`, result: resVal };
+      } else if (with73 && c === 21) {
+        cell.value = { formula: `S${totalRowNum}-T${totalRowNum}`, result: resVal };
+      } else if (with73 && c === 22) {
+        cell.value = { formula: `O${totalRowNum}+R${totalRowNum}+U${totalRowNum}`, result: resVal };
+      } else if (!with73 && c === 19) {
         cell.value = { formula: `O${totalRowNum}+R${totalRowNum}`, result: resVal };
       } else if (c === 6 || c === 7) {
-        // Columns F and G may contain text suffixes like "(+ว่าง1)" on individual rows; use numeric aggregate directly
         cell.value = resVal;
       } else {
         cell.value = { formula: buildLeafSumFormula(colLetter), result: resVal };
       }
       cell.alignment = { vertical: 'middle', horizontal: 'center' };
-      if (c === 10 || c === 15 || c === 18 || c === 19) {
+      if (signedCols.has(c)) {
         cell.numFmt = '+#,##0;-#,##0;0';
         if (resVal < 0) {
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };

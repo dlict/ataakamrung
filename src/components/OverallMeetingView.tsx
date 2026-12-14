@@ -44,6 +44,7 @@ type StatusFilter =
   | 'diff_teacher_neg'
   | 'diff_teacher_pos'
   | 'vacant_teacher'
+  | 'has_supplement'
   | 'diff_support_neg'
   | 'reality_neg';
 
@@ -65,6 +66,9 @@ type SortField =
   | 'j18PaidTeacher'
   | 'criteriaTeacher'
   | 'diffTeacher'
+  | 'royalDecreeTeacher'
+  | 'contractTeacher'
+  | 'supplementTotal'
   | 'supportActual'
   | 'supportCriteria'
   | 'diffSupport'
@@ -72,14 +76,14 @@ type SortField =
 
 type EditableField = keyof OverallSimulationOverride;
 
-const STATUS_OPTIONS: ReadonlyArray<{ value: StatusFilter; label: string }> = [
+const BASE_STATUS_OPTIONS: ReadonlyArray<{ value: StatusFilter; label: string }> = [
   { value: 'all', label: 'ทุกสถานะ' },
   { value: 'has_branch', label: 'โรงเรียนที่มีสาขา (แม่+สาขา)' },
   { value: 'diff_admin_neg', label: 'ขาดฝ่ายบริหาร (< 0)' },
   { value: 'diff_teacher_neg', label: 'ขาดครูผู้สอน (< 0)' },
   { value: 'diff_teacher_pos', label: 'เกินเกณฑ์ครู (> 0)' },
   { value: 'vacant_teacher', label: 'มีครูว่าง (จ.18)' },
-  { value: 'diff_support_neg', label: 'ขาดลูกจ้าง ข้อ 7.3 (< 0)' },
+  { value: 'has_supplement', label: 'มี พรก. / อัตราจ้าง' },
   { value: 'reality_neg', label: 'รวมสภาพจริงขาด (< 0)' },
 ];
 
@@ -112,6 +116,8 @@ export function OverallMeetingView({
   const [tableZoom, setTableZoom] = useState<number>(100);
   const [fontSizePx, setFontSizePx] = useState<number>(13);
   const [showFilters, setShowFilters] = useState(true);
+  const [includeSection73, setIncludeSection73] = useState(false);
+  const [applySection73Criteria, setApplySection73Criteria] = useState(false);
   const [quickStepperMode, setQuickStepperMode] = useState(false);
   const [expandedMainCodes, setExpandedMainCodes] = useState<Set<string>>(() => new Set());
   const [simOverrides, setSimOverrides] = useState<Record<string, OverallSimulationOverride>>({});
@@ -121,6 +127,26 @@ export function OverallMeetingView({
     draft: string;
   } | null>(null);
   const [exportingExcel, setExportingExcel] = useState(false);
+
+  const statusOptions = useMemo(() => {
+    if (!includeSection73) return BASE_STATUS_OPTIONS;
+    return [
+      ...BASE_STATUS_OPTIONS.slice(0, -1),
+      { value: 'diff_support_neg' as const, label: 'ขาดลูกจ้าง ข้อ 7.3 (< 0)' },
+      BASE_STATUS_OPTIONS[BASE_STATUS_OPTIONS.length - 1],
+    ];
+  }, [includeSection73]);
+
+  // Reset status filter if diff_support_neg was selected and 7.3 was turned off
+  useEffect(() => {
+    if (!includeSection73 && statusFilter === 'diff_support_neg') {
+      setStatusFilter('all');
+    }
+    if (!includeSection73 && (sortField === 'supportActual' || sortField === 'supportCriteria' || sortField === 'diffSupport')) {
+      setSortField('seqNo');
+      setSortAsc(true);
+    }
+  }, [includeSection73, statusFilter, sortField]);
 
   // Exit fullscreen cleanly on Escape (unless inline input is actively editing)
   useEffect(() => {
@@ -149,11 +175,16 @@ export function OverallMeetingView({
     [allPeriodRecords]
   );
 
-  // Compute all filtered schools with simulation applied
+  // Compute all filtered schools with simulation & 7.3 toggle applied
   const computedSchools = useMemo(() => {
     const q = search.trim().toLowerCase();
     return records
-      .map((r) => computeOverallSchool(r, simOverrides[r.school_code]))
+      .map((r) =>
+        computeOverallSchool(r, simOverrides[r.school_code], {
+          includeSection73,
+          applySection73Criteria,
+        })
+      )
       .filter((item) => {
         if (q) {
           const fullName = item.schoolName.startsWith('โรงเรียน')
@@ -168,6 +199,7 @@ export function OverallMeetingView({
         if (statusFilter === 'diff_teacher_neg') return item.diffTeacher < 0;
         if (statusFilter === 'diff_teacher_pos') return item.diffTeacher > 0;
         if (statusFilter === 'vacant_teacher') return item.vacantTeacher > 0;
+        if (statusFilter === 'has_supplement') return item.supplementTotal > 0;
         if (statusFilter === 'diff_support_neg') return item.diffSupport < 0;
         if (statusFilter === 'reality_neg') return item.realityTotal < 0;
         return true;
@@ -184,7 +216,17 @@ export function OverallMeetingView({
         if (cmp === 0) return a.seqNo - b.seqNo;
         return sortAsc ? cmp : -cmp;
       });
-  }, [records, simOverrides, search, statusFilter, relatedBranchCodes, sortField, sortAsc]);
+  }, [
+    records,
+    simOverrides,
+    includeSection73,
+    applySection73Criteria,
+    search,
+    statusFilter,
+    relatedBranchCodes,
+    sortField,
+    sortAsc,
+  ]);
 
   const isDefaultOrder = sortField === 'seqNo' && sortAsc;
   const { rows: displayRows, mainGroupCount, mainCodesWithBranches } = useMemo(
@@ -213,6 +255,9 @@ export function OverallMeetingView({
         acc.paidTea += x.j18PaidTeacher;
         acc.critTea += x.criteriaTeacher;
         acc.diffTea += x.diffTeacher;
+        acc.royal += x.royalDecreeTeacher;
+        acc.contract += x.contractTeacher;
+        acc.supp += x.supplementTotal;
         acc.supAct += x.supportActual;
         acc.supCrit += x.supportCriteria;
         acc.diffSup += x.diffSupport;
@@ -234,6 +279,9 @@ export function OverallMeetingView({
         paidTea: 0,
         critTea: 0,
         diffTea: 0,
+        royal: 0,
+        contract: 0,
+        supp: 0,
         supAct: 0,
         supCrit: 0,
         diffSup: 0,
@@ -304,13 +352,15 @@ export function OverallMeetingView({
     setExportingExcel(true);
     try {
       const statusLabel =
-        STATUS_OPTIONS.find((s) => s.value === statusFilter)?.label ?? 'ทุกสถานะ';
+        statusOptions.find((s) => s.value === statusFilter)?.label ?? 'ทุกสถานะ';
       await exportOverallStaffingExcel(displayRows, computedSchools, {
         periodLabel,
         buddhistYear,
         districtFilter: selectedDistrict,
         statusLabel: statusFilter === 'all' ? undefined : statusLabel,
         zebraStripes,
+        includeSection73,
+        applySection73Criteria,
         totalSchoolsCount: computedSchools.length,
       });
     } finally {
@@ -491,7 +541,8 @@ export function OverallMeetingView({
             </h1>
             <p className="mt-0.5 text-xs sm:text-sm text-[#6B7280]">
               แสดง {formatNumber(computedSchools.length)} โรงเรียน (รวมสาขาไว้ในโรงเรียนหลัก) ·
-              กดปุ่ม + หน้าชื่อโรงเรียนหลักเพื่อดูรายชื่อสาขา ·
+              รวมสภาพจริง = ขาด/เกิน ครู + พรก. + อัตราจ้าง
+              {includeSection73 ? ' + ขาด/เกิน ข้อ 7.3' : ' (ไม่นำข้อ 7.3 มาคำนวณ)'} ·
               คลิกที่ตัวเลขเพื่อแก้ไขจำลอง หรือคลิกชื่อโรงเรียนเพื่อดูรายละเอียด
             </p>
           </div>
@@ -571,185 +622,228 @@ export function OverallMeetingView({
 
         {/* Filters & Table Appearance Bar */}
         {showFilters && (
-          <div className="flex flex-col gap-2.5 xl:flex-row xl:items-center xl:justify-between">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]"
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="ค้นหาโรงเรียน / รหัส..."
-                  className="h-9 w-48 rounded-md border border-[#D1D5DB] bg-white pl-8 pr-2.5 text-xs sm:text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#1E3A8A] focus:outline-none"
-                />
-              </div>
+          <div className="space-y-2.5">
+            <div className="flex flex-col gap-2.5 xl:flex-row xl:items-center xl:justify-between">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="ค้นหาโรงเรียน / รหัส..."
+                    className="h-9 w-48 rounded-md border border-[#D1D5DB] bg-white pl-8 pr-2.5 text-xs sm:text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#1E3A8A] focus:outline-none"
+                  />
+                </div>
 
-              {periods.length > 0 && (
+                {periods.length > 0 && (
+                  <select
+                    aria-label="เลือกงวดข้อมูล"
+                    value={selectedPeriodId}
+                    onChange={(e) => onSelectPeriod(e.target.value)}
+                    className="h-9 rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                  >
+                    {periods.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.month_label} {p.buddhist_year}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
                 <select
-                  aria-label="เลือกงวดข้อมูล"
-                  value={selectedPeriodId}
-                  onChange={(e) => onSelectPeriod(e.target.value)}
+                  aria-label="กรองตามอำเภอ"
+                  value={selectedDistrict}
+                  onChange={(e) => onSelectDistrict(e.target.value)}
                   className="h-9 rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
                 >
-                  {periods.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.month_label} {p.buddhist_year}
+                  <option value="all">ทุกอำเภอ</option>
+                  {districts.map((d) => (
+                    <option key={d} value={d}>
+                      อ.{d}
                     </option>
                   ))}
                 </select>
-              )}
 
-              <select
-                aria-label="กรองตามอำเภอ"
-                value={selectedDistrict}
-                onChange={(e) => onSelectDistrict(e.target.value)}
-                className="h-9 rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
-              >
-                <option value="all">ทุกอำเภอ</option>
-                {districts.map((d) => (
-                  <option key={d} value={d}>
-                    อ.{d}
-                  </option>
-                ))}
-              </select>
+                <select
+                  aria-label="กรองตามสถานะ"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                  className="h-9 rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                >
+                  {statusOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
 
-              <select
-                aria-label="กรองตามสถานะ"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-                className="h-9 rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
-              >
-                {STATUS_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                {sortField !== 'seqNo' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSortField('seqNo');
+                      setSortAsc(true);
+                    }}
+                    className="inline-flex h-9 items-center rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-2.5 text-xs font-medium text-[#4B5563] hover:text-[#111827]"
+                  >
+                    คืนค่าลำดับเดิม
+                  </button>
+                )}
+              </div>
 
-              {sortField !== 'seqNo' && (
+              <div className="flex flex-wrap items-center gap-2 text-xs sm:text-[13px] text-[#4B5563]">
                 <button
                   type="button"
-                  onClick={() => {
-                    setSortField('seqNo');
-                    setSortAsc(true);
-                  }}
-                  className="inline-flex h-9 items-center rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-2.5 text-xs font-medium text-[#4B5563] hover:text-[#111827]"
+                  onClick={() => setQuickStepperMode((prev) => !prev)}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 font-medium transition-colors whitespace-nowrap ${
+                    quickStepperMode
+                      ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A]'
+                      : 'border-[#D1D5DB] bg-white text-[#374151] hover:bg-[#F9FAFB]'
+                  }`}
                 >
-                  คืนค่าลำดับเดิม
+                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>โหมด +/-</span>
                 </button>
-              )}
+
+                <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-2.5 select-none">
+                  <input
+                    type="checkbox"
+                    checked={zebraStripes}
+                    onChange={(e) => setZebraStripes(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
+                  />
+                  <span>สีแถวสลับ</span>
+                </label>
+
+                {/* Font Size Control */}
+                <div className="inline-flex h-9 items-center gap-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-1.5">
+                  <span className="px-1 text-xs text-[#6B7280]">ตัวหนังสือ:</span>
+                  <button
+                    type="button"
+                    onClick={() => setFontSizePx((s) => Math.max(10, s - 1))}
+                    disabled={fontSizePx <= 10}
+                    title="ลดขนาดตัวหนังสือ"
+                    className="inline-flex h-6 items-center justify-center rounded border border-[#D1D5DB] bg-white px-1.5 text-xs font-medium text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
+                  >
+                    ก-
+                  </button>
+                  <span className="min-w-[34px] text-center font-mono-num text-xs font-semibold text-[#111827]">
+                    {fontSizePx}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setFontSizePx((s) => Math.min(22, s + 1))}
+                    disabled={fontSizePx >= 22}
+                    title="ขยายขนาดตัวหนังสือ"
+                    className="inline-flex h-6 items-center justify-center rounded border border-[#D1D5DB] bg-white px-1.5 text-xs font-medium text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
+                  >
+                    ก+
+                  </button>
+                </div>
+
+                {/* Table Scale / Zoom Control */}
+                <div className="inline-flex h-9 items-center gap-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-1.5">
+                  <span className="px-1 text-xs text-[#6B7280]">ย่อ/ขยายตาราง:</span>
+                  <button
+                    type="button"
+                    onClick={() => setTableZoom((z) => Math.max(65, z - 5))}
+                    disabled={tableZoom <= 65}
+                    title="ย่อตาราง"
+                    aria-label="ย่อตาราง"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
+                  >
+                    <Minus className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTableZoom(100)}
+                    title="รีเซ็ตขนาดตาราง 100%"
+                    className="min-w-[42px] text-center font-mono-num text-xs font-semibold text-[#111827] hover:text-[#1E3A8A]"
+                  >
+                    {tableZoom}%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTableZoom((z) => Math.min(135, z + 5))}
+                    disabled={tableZoom >= 135}
+                    title="ขยายตาราง"
+                    aria-label="ขยายตาราง"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
+                  >
+                    <Plus className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </div>
+
+                {/* Density / Column Width */}
+                <div className="hidden sm:inline-flex h-9 items-center gap-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-0.5">
+                  <span className="px-1.5 text-xs text-[#6B7280]">ระยะช่อง:</span>
+                  {(
+                    [
+                      { id: 'compact', label: 'แคบ' },
+                      { id: 'normal', label: 'พอดี' },
+                      { id: 'wide', label: 'กว้าง' },
+                    ] as const
+                  ).map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => setDensity(d.id)}
+                      className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
+                        density === d.id
+                          ? 'bg-white text-[#111827] shadow-xs'
+                          : 'text-[#6B7280] hover:text-[#111827]'
+                      }`}
+                    >
+                      {d.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-[13px] text-[#4B5563]">
-              <button
-                type="button"
-                onClick={() => setQuickStepperMode((prev) => !prev)}
-                className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 font-medium transition-colors whitespace-nowrap ${
-                  quickStepperMode
-                    ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A]'
-                    : 'border-[#D1D5DB] bg-white text-[#374151] hover:bg-[#F9FAFB]'
-                }`}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>โหมด +/-</span>
-              </button>
-
-              <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-2.5 select-none">
-                <input
-                  type="checkbox"
-                  checked={zebraStripes}
-                  onChange={(e) => setZebraStripes(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
-                />
-                <span>สีแถวสลับ</span>
-              </label>
-
-              {/* Font Size Control */}
-              <div className="inline-flex h-9 items-center gap-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-1.5">
-                <span className="px-1 text-xs text-[#6B7280]">ตัวหนังสือ:</span>
+            {/* Section 7.3 Opt-in Controls Row */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#F3F4F6] pt-2.5 text-xs sm:text-[13px]">
+              <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  onClick={() => setFontSizePx((s) => Math.max(10, s - 1))}
-                  disabled={fontSizePx <= 10}
-                  title="ลดขนาดตัวหนังสือ"
-                  className="inline-flex h-6 items-center justify-center rounded border border-[#D1D5DB] bg-white px-1.5 text-xs font-medium text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
+                  onClick={() => setIncludeSection73((prev) => !prev)}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                    includeSection73
+                      ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A]'
+                      : 'border-[#D1D5DB] bg-white text-[#374151] hover:bg-[#F9FAFB]'
+                  }`}
                 >
-                  ก-
+                  <span>
+                    {includeSection73
+                      ? 'เปิดใช้ข้อมูลข้อ 7.3 (ลูกจ้างทุกโรงเรียน) · คลิกเพื่อปิด'
+                      : '+ เรียกใช้ข้อมูลข้อ 7.3 (ลูกจ้างทุกโรงเรียน)'}
+                  </span>
                 </button>
-                <span className="min-w-[34px] text-center font-mono-num text-xs font-semibold text-[#111827]">
-                  {fontSizePx}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setFontSizePx((s) => Math.min(22, s + 1))}
-                  disabled={fontSizePx >= 22}
-                  title="ขยายขนาดตัวหนังสือ"
-                  className="inline-flex h-6 items-center justify-center rounded border border-[#D1D5DB] bg-white px-1.5 text-xs font-medium text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
-                >
-                  ก+
-                </button>
+
+                {includeSection73 && (
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[#374151] select-none">
+                    <input
+                      type="checkbox"
+                      checked={applySection73Criteria}
+                      onChange={(e) => setApplySection73Criteria(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
+                    />
+                    <span>คิดเกณฑ์ข้อ 7.3 อัตโนมัติ (1/2/3 อัตรา)</span>
+                  </label>
+                )}
               </div>
 
-              {/* Table Scale / Zoom Control */}
-              <div className="inline-flex h-9 items-center gap-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-1.5">
-                <span className="px-1 text-xs text-[#6B7280]">ย่อ/ขยายตาราง:</span>
-                <button
-                  type="button"
-                  onClick={() => setTableZoom((z) => Math.max(65, z - 5))}
-                  disabled={tableZoom <= 65}
-                  title="ย่อตาราง"
-                  aria-label="ย่อตาราง"
-                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
-                >
-                  <Minus className="h-3 w-3" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTableZoom(100)}
-                  title="รีเซ็ตขนาดตาราง 100%"
-                  className="min-w-[42px] text-center font-mono-num text-xs font-semibold text-[#111827] hover:text-[#1E3A8A]"
-                >
-                  {tableZoom}%
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTableZoom((z) => Math.min(135, z + 5))}
-                  disabled={tableZoom >= 135}
-                  title="ขยายตาราง"
-                  aria-label="ขยายตาราง"
-                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
-                >
-                  <Plus className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </div>
-
-              {/* Density / Column Width */}
-              <div className="hidden sm:inline-flex h-9 items-center gap-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-0.5">
-                <span className="px-1.5 text-xs text-[#6B7280]">ระยะช่อง:</span>
-                {(
-                  [
-                    { id: 'compact', label: 'แคบ' },
-                    { id: 'normal', label: 'พอดี' },
-                    { id: 'wide', label: 'กว้าง' },
-                  ] as const
-                ).map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    onClick={() => setDensity(d.id)}
-                    className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
-                      density === d.id
-                        ? 'bg-white text-[#111827] shadow-xs'
-                        : 'text-[#6B7280] hover:text-[#111827]'
-                    }`}
-                  >
-                    {d.label}
-                  </button>
-                ))}
-              </div>
+              <span className="text-xs text-[#6B7280]">
+                {includeSection73
+                  ? applySection73Criteria
+                    ? 'กำลังแสดงข้อ 7.3 พร้อมเกณฑ์ 1/2/3 อัตรา'
+                    : 'กำลังแสดงข้อ 7.3 แบบไม่คิดเกณฑ์ข้อ 7.3 อัตโนมัติ (เกณฑ์เริ่มต้น 0)'
+                  : 'ไม่ใช้ข้อมูลและเกณฑ์ข้อ 7.3 — รวมสภาพจริงคำนวณจาก ขาด/เกิน ครู + พรก. + อัตราจ้าง'}
+              </span>
             </div>
           </div>
         )}
@@ -765,7 +859,7 @@ export function OverallMeetingView({
         </div>
       ) : (
         <>
-          {/* Desktop / Wide Table matching reference layout */}
+          {/* Desktop / Wide Table */}
           <div
             className={
               isFullscreen
@@ -805,8 +899,16 @@ export function OverallMeetingView({
                     colSpan={3}
                     className="border-r border-[#D1D5DB] bg-[#E8F0FE] px-3 py-2 text-center"
                   >
-                    ลูกจ้าง / สนับสนุน (ข้อ 7.3)
+                    อัตราเสริม (พรก. / จ้าง)
                   </th>
+                  {includeSection73 && (
+                    <th
+                      colSpan={3}
+                      className="border-r border-[#D1D5DB] bg-[#EBF3FA] px-3 py-2 text-center"
+                    >
+                      ลูกจ้าง / สนับสนุน (ข้อ 7.3)
+                    </th>
+                  )}
                   <th className="bg-[#E2E8F0] px-3 py-2 text-center text-[#111827]">
                     สภาพจริง
                   </th>
@@ -960,40 +1062,63 @@ export function OverallMeetingView({
                     )}
                   </th>
 
-                  {/* ลูกจ้าง / สนับสนุน */}
+                  {/* อัตราเสริม (พรก./จ้าง) */}
                   <th className={`${headerPad} whitespace-nowrap`}>
-                    {renderSortHeader(
-                      'supportActual',
-                      <span className="block text-center">
-                        ลูกจ้าง
-                        <br />
-                        มีอยู่จริง
-                      </span>,
-                      'center'
-                    )}
+                    {renderSortHeader('royalDecreeTeacher', 'พรก.', 'center')}
                   </th>
                   <th className={`${headerPad} whitespace-nowrap`}>
-                    {renderSortHeader(
-                      'supportCriteria',
-                      <span className="block text-center">
-                        เกณฑ์
-                        <br />
-                        ลูกจ้าง
-                      </span>,
-                      'center'
-                    )}
+                    {renderSortHeader('contractTeacher', 'อัตราจ้าง', 'center')}
                   </th>
                   <th className={`${headerPad} border-r border-[#E5E7EB] whitespace-nowrap`}>
                     {renderSortHeader(
-                      'diffSupport',
+                      'supplementTotal',
                       <span className="block text-center">
-                        ขาด/เกิน
+                        รวม
                         <br />
-                        ลูกจ้าง
+                        อัตราเสริม
                       </span>,
                       'center'
                     )}
                   </th>
+
+                  {/* ข้อ 7.3 (optional) */}
+                  {includeSection73 && (
+                    <>
+                      <th className={`${headerPad} whitespace-nowrap`}>
+                        {renderSortHeader(
+                          'supportActual',
+                          <span className="block text-center">
+                            ลูกจ้าง
+                            <br />
+                            มีอยู่จริง
+                          </span>,
+                          'center'
+                        )}
+                      </th>
+                      <th className={`${headerPad} whitespace-nowrap`}>
+                        {renderSortHeader(
+                          'supportCriteria',
+                          <span className="block text-center">
+                            เกณฑ์
+                            <br />
+                            ลูกจ้าง
+                          </span>,
+                          'center'
+                        )}
+                      </th>
+                      <th className={`${headerPad} border-r border-[#E5E7EB] whitespace-nowrap`}>
+                        {renderSortHeader(
+                          'diffSupport',
+                          <span className="block text-center">
+                            ขาด/เกิน
+                            <br />
+                            ลูกจ้าง
+                          </span>,
+                          'center'
+                        )}
+                      </th>
+                    </>
+                  )}
 
                   {/* สภาพจริง */}
                   <th className={`${headerPad} bg-[#F1F5F9] whitespace-nowrap`}>
@@ -1002,7 +1127,7 @@ export function OverallMeetingView({
                       <span className="block text-center">
                         รวมสภาพจริง
                         <br />
-                        (ครู+ลูกจ้าง)
+                        {includeSection73 ? '(ครู+เสริม+ลูกจ้าง)' : '(ครู+พรก.+จ้าง)'}
                       </span>,
                       'center'
                     )}
@@ -1209,32 +1334,53 @@ export function OverallMeetingView({
                         {formatSigned(data.diffTeacher)}
                       </td>
 
-                      {/* Col 16: ลูกจ้าง มีอยู่จริง */}
+                      {/* Col 16-18: พรก. / อัตราจ้าง / รวมอัตราเสริม */}
                       <td className={`${cellPad} text-center`}>
-                        {renderEditableNumericCell(data, 'support_actual', data.supportActual, {
+                        {renderEditableNumericCell(data, 'royal_decree_teacher', data.royalDecreeTeacher, {
                           editable: canEditRow,
-                          bold: data.supportActual > 0,
+                          textClass: data.royalDecreeTeacher > 0 ? 'text-[#111827]' : 'text-[#9CA3AF]',
                         })}
                       </td>
-
-                      {/* Col 17: เกณฑ์ ลูกจ้าง */}
                       <td className={`${cellPad} text-center`}>
-                        {renderEditableNumericCell(data, 'support_criteria', data.supportCriteria, {
+                        {renderEditableNumericCell(data, 'contract_teacher', data.contractTeacher, {
                           editable: canEditRow,
-                          textClass: 'text-[#374151]',
+                          textClass: data.contractTeacher > 0 ? 'text-[#111827]' : 'text-[#9CA3AF]',
                         })}
                       </td>
-
-                      {/* Col 18: ขาด/เกิน ลูกจ้าง */}
                       <td
-                        className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num ${getDiffCellStyle(
-                          data.diffSupport
-                        )}`}
+                        className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num font-semibold ${
+                          data.supplementTotal > 0 ? 'text-[#0F766E]' : 'text-[#9CA3AF]'
+                        }`}
                       >
-                        {formatSigned(data.diffSupport)}
+                        {formatNumber(data.supplementTotal)}
                       </td>
 
-                      {/* Col 19: รวมสภาพจริง (ครู+ลูกจ้าง) */}
+                      {/* ข้อ 7.3 (optional) */}
+                      {includeSection73 && (
+                        <>
+                          <td className={`${cellPad} text-center`}>
+                            {renderEditableNumericCell(data, 'support_actual', data.supportActual, {
+                              editable: canEditRow,
+                              bold: data.supportActual > 0,
+                            })}
+                          </td>
+                          <td className={`${cellPad} text-center`}>
+                            {renderEditableNumericCell(data, 'support_criteria', data.supportCriteria, {
+                              editable: canEditRow,
+                              textClass: 'text-[#374151]',
+                            })}
+                          </td>
+                          <td
+                            className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num ${getDiffCellStyle(
+                              data.diffSupport
+                            )}`}
+                          >
+                            {formatSigned(data.diffSupport)}
+                          </td>
+                        </>
+                      )}
+
+                      {/* รวมสภาพจริง */}
                       <td
                         className={`${cellPad} text-center font-mono-num ${getDiffCellStyle(
                           data.realityTotal
@@ -1304,18 +1450,32 @@ export function OverallMeetingView({
                   </td>
 
                   <td className="px-2.5 py-3 text-center font-mono-num">
-                    {formatNumber(grandTotals.supAct)}
+                    {formatNumber(grandTotals.royal)}
                   </td>
                   <td className="px-2.5 py-3 text-center font-mono-num">
-                    {formatNumber(grandTotals.supCrit)}
+                    {formatNumber(grandTotals.contract)}
                   </td>
-                  <td
-                    className={`border-r border-[#D1D5DB] px-2.5 py-3 text-center font-mono-num ${getDiffCellStyle(
-                      grandTotals.diffSup
-                    )}`}
-                  >
-                    {formatSigned(grandTotals.diffSup)}
+                  <td className="border-r border-[#D1D5DB] px-2.5 py-3 text-center font-mono-num text-[#0F766E]">
+                    {formatNumber(grandTotals.supp)}
                   </td>
+
+                  {includeSection73 && (
+                    <>
+                      <td className="px-2.5 py-3 text-center font-mono-num">
+                        {formatNumber(grandTotals.supAct)}
+                      </td>
+                      <td className="px-2.5 py-3 text-center font-mono-num">
+                        {formatNumber(grandTotals.supCrit)}
+                      </td>
+                      <td
+                        className={`border-r border-[#D1D5DB] px-2.5 py-3 text-center font-mono-num ${getDiffCellStyle(
+                          grandTotals.diffSup
+                        )}`}
+                      >
+                        {formatSigned(grandTotals.diffSup)}
+                      </td>
+                    </>
+                  )}
 
                   <td
                     className={`px-2.5 py-3 text-center font-mono-num font-bold ${getDiffCellStyle(
@@ -1383,8 +1543,13 @@ export function OverallMeetingView({
                       ครู {data.actualTeacher}/{data.criteriaTeacher} ({formatSigned(data.diffTeacher)})
                     </span>
                     <span>
-                      ลูกจ้าง {data.supportActual}/{data.supportCriteria} ({formatSigned(data.diffSupport)})
+                      พรก.{data.royalDecreeTeacher} + จ้าง{data.contractTeacher}
                     </span>
+                    {includeSection73 && (
+                      <span>
+                        ลูกจ้าง {data.supportActual}/{data.supportCriteria} ({formatSigned(data.diffSupport)})
+                      </span>
+                    )}
                     {isGroupSummary && (
                       <button
                         type="button"
@@ -1410,7 +1575,10 @@ export function OverallMeetingView({
                 <span>นร. {formatNumber(grandTotals.students)}</span>
                 <span>บริหาร {formatSigned(grandTotals.diffAdmin)}</span>
                 <span>ครู {formatSigned(grandTotals.diffTea)}</span>
-                <span>ลูกจ้าง {formatSigned(grandTotals.diffSup)}</span>
+                <span>
+                  พรก.{formatNumber(grandTotals.royal)} + จ้าง{formatNumber(grandTotals.contract)}
+                </span>
+                {includeSection73 && <span>ลูกจ้าง {formatSigned(grandTotals.diffSup)}</span>}
               </div>
             </div>
           </div>

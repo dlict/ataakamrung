@@ -10,8 +10,15 @@ export interface OverallSimulationOverride {
   actual_teacher?: number;
   vacant_teacher?: number;
   criteria_teacher?: number;
+  royal_decree_teacher?: number;
+  contract_teacher?: number;
   support_actual?: number;
   support_criteria?: number;
+}
+
+export interface OverallComputeOptions {
+  includeSection73: boolean;
+  applySection73Criteria: boolean;
 }
 
 export interface ComputedOverallSchool {
@@ -39,6 +46,9 @@ export interface ComputedOverallSchool {
   j18PaidTeacher: number;
   criteriaTeacher: number;
   diffTeacher: number;
+  royalDecreeTeacher: number;
+  contractTeacher: number;
+  supplementTotal: number;
   supportActual: number;
   supportCriteria: number;
   diffSupport: number;
@@ -88,7 +98,11 @@ export function getDefaultSupportCriteria(studentsCount: number): number {
 
 export function computeOverallSchool(
   r: SchoolStaffingRecord,
-  override?: OverallSimulationOverride
+  override?: OverallSimulationOverride,
+  options: OverallComputeOptions = {
+    includeSection73: false,
+    applySection73Criteria: false,
+  }
 ): ComputedOverallSchool {
   const actualDirector = override?.actual_director ?? r.actual_director;
   const actualDeputy = override?.actual_deputy ?? r.actual_deputy;
@@ -107,11 +121,21 @@ export function computeOverallSchool(
   const criteriaTeacher = override?.criteria_teacher ?? r.criteria_teacher;
   const diffTeacher = actualTeacher - criteriaTeacher;
 
-  const supportActual = override?.support_actual ?? 0;
+  const royalDecreeTeacher = override?.royal_decree_teacher ?? r.royal_decree_teacher;
+  const contractTeacher = override?.contract_teacher ?? r.contract_teacher;
+  const supplementTotal = royalDecreeTeacher + contractTeacher;
+
+  const supportActual = options.includeSection73 ? (override?.support_actual ?? 0) : 0;
   const supportCriteria =
-    override?.support_criteria ?? getDefaultSupportCriteria(r.students_count);
-  const diffSupport = supportActual - supportCriteria;
-  const realityTotal = diffTeacher + diffSupport;
+    options.includeSection73 && options.applySection73Criteria
+      ? (override?.support_criteria ?? getDefaultSupportCriteria(r.students_count))
+      : options.includeSection73
+        ? (override?.support_criteria ?? 0)
+        : 0;
+  const diffSupport = options.includeSection73 ? supportActual - supportCriteria : 0;
+
+  // Option ข: รวมสภาพจริง = ขาด/เกิน ครู + พรก. + อัตราจ้าง (+ ผลต่างข้อ 7.3 เฉพาะเมื่อเปิดใช้งาน)
+  const realityTotal = diffTeacher + supplementTotal + diffSupport;
 
   const isModified = Boolean(override && Object.keys(override).length > 0);
 
@@ -140,6 +164,9 @@ export function computeOverallSchool(
     j18PaidTeacher,
     criteriaTeacher,
     diffTeacher,
+    royalDecreeTeacher,
+    contractTeacher,
+    supplementTotal,
     supportActual,
     supportCriteria,
     diffSupport,
@@ -172,10 +199,14 @@ export function combineComputedOverallSchools(
   const criteriaTeacher = sum((x) => x.criteriaTeacher);
   const diffTeacher = actualTeacher - criteriaTeacher;
 
+  const royalDecreeTeacher = sum((x) => x.royalDecreeTeacher);
+  const contractTeacher = sum((x) => x.contractTeacher);
+  const supplementTotal = royalDecreeTeacher + contractTeacher;
+
   const supportActual = sum((x) => x.supportActual);
   const supportCriteria = sum((x) => x.supportCriteria);
   const diffSupport = supportActual - supportCriteria;
-  const realityTotal = diffTeacher + diffSupport;
+  const realityTotal = diffTeacher + supplementTotal + diffSupport;
 
   return {
     ...main,
@@ -196,6 +227,9 @@ export function combineComputedOverallSchools(
     j18PaidTeacher,
     criteriaTeacher,
     diffTeacher,
+    royalDecreeTeacher,
+    contractTeacher,
+    supplementTotal,
     supportActual,
     supportCriteria,
     diffSupport,
