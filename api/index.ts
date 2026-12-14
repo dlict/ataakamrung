@@ -800,6 +800,17 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
   const borderRaw = Number(s.borderThickness);
   const borderThickness =
     borderRaw === 0 || borderRaw === 1 || borderRaw === 2 || borderRaw === 3 ? borderRaw : 1;
+  const allowedZebraColors = new Set([
+    'slate',
+    'blue',
+    'emerald',
+    'amber',
+    'orange',
+    'rose',
+    'violet',
+  ]);
+  const rawZebraColor = typeof s.zebraColor === 'string' ? s.zebraColor.trim() : '';
+  const zebraColor = allowedZebraColors.has(rawZebraColor) ? rawZebraColor : 'slate';
 
   return {
     fontSizePx:
@@ -813,6 +824,7 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
     borderThickness,
     density,
     zebraStripes: s.zebraStripes !== undefined ? Boolean(s.zebraStripes) : true,
+    zebraColor,
     includeSection73: Boolean(s.includeSection73),
     applySection73Criteria: Boolean(s.applySection73Criteria),
     colWidths,

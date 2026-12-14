@@ -139,6 +139,62 @@ const BORDER_OPTIONS: ReadonlyArray<{ value: BorderThickness; label: string }> =
   { value: 3, label: 'หนา' },
 ];
 
+type ZebraColorKey = 'slate' | 'blue' | 'emerald' | 'amber' | 'orange' | 'rose' | 'violet';
+
+const ZEBRA_COLOR_OPTIONS: ReadonlyArray<{
+  key: ZebraColorKey;
+  label: string;
+  swatchClass: string;
+  rowClass: string;
+}> = [
+  {
+    key: 'slate',
+    label: 'เทาฟ้า',
+    swatchClass: 'bg-[#CBD5E1]',
+    rowClass: 'bg-[#F1F5F9]/85 hover:bg-[#E2E8F0]/75',
+  },
+  {
+    key: 'blue',
+    label: 'ฟ้าอ่อน',
+    swatchClass: 'bg-[#93C5FD]',
+    rowClass: 'bg-[#EFF6FF] hover:bg-[#DBEAFE]/80',
+  },
+  {
+    key: 'emerald',
+    label: 'เขียวอ่อน',
+    swatchClass: 'bg-[#6EE7B7]',
+    rowClass: 'bg-[#ECFDF5] hover:bg-[#D1FAE5]/80',
+  },
+  {
+    key: 'amber',
+    label: 'เหลืองครีม',
+    swatchClass: 'bg-[#FCD34D]',
+    rowClass: 'bg-[#FFFBEB] hover:bg-[#FEF3C7]/80',
+  },
+  {
+    key: 'orange',
+    label: 'ส้มพีช',
+    swatchClass: 'bg-[#FDBA74]',
+    rowClass: 'bg-[#FFF7ED] hover:bg-[#FFEDD5]/80',
+  },
+  {
+    key: 'rose',
+    label: 'ชมพูอ่อน',
+    swatchClass: 'bg-[#FDA4AF]',
+    rowClass: 'bg-[#FFF1F2] hover:bg-[#FFE4E6]/80',
+  },
+  {
+    key: 'violet',
+    label: 'ม่วงอ่อน',
+    swatchClass: 'bg-[#C4B5FD]',
+    rowClass: 'bg-[#F5F3FF] hover:bg-[#EDE9FE]/80',
+  },
+];
+
+function isValidZebraColor(value: unknown): value is ZebraColorKey {
+  return ZEBRA_COLOR_OPTIONS.some((c) => c.key === value);
+}
+
 function getDiffCellStyle(val: number): string {
   if (val < 0) return 'bg-[#FEE2E2]/85 text-[#B91C1C] font-semibold';
   if (val > 0) return 'bg-[#DCFCE7]/85 text-[#15803D] font-semibold';
@@ -183,6 +239,7 @@ export function OverallMeetingView({
   const [sortField, setSortField] = useState<SortField>('seqNo');
   const [sortAsc, setSortAsc] = useState(true);
   const [zebraStripes, setZebraStripes] = useState(true);
+  const [zebraColor, setZebraColor] = useState<ZebraColorKey>('slate');
   const [density, setDensity] = useState<DensityMode>('normal');
   const [tableZoom, setTableZoom] = useState<number>(100);
   const [fontSizePx, setFontSizePx] = useState<number>(13);
@@ -269,6 +326,7 @@ export function OverallMeetingView({
             borderThickness?: number;
             density?: DensityMode;
             zebraStripes?: boolean;
+            zebraColor?: string;
             includeSection73?: boolean;
             applySection73Criteria?: boolean;
             colWidths?: Record<string, number>;
@@ -304,6 +362,9 @@ export function OverallMeetingView({
             }
             if (typeof ui.zebraStripes === 'boolean') {
               setZebraStripes(ui.zebraStripes);
+            }
+            if (isValidZebraColor(ui.zebraColor)) {
+              setZebraColor(ui.zebraColor);
             }
             if (typeof ui.includeSection73 === 'boolean') {
               setIncludeSection73(ui.includeSection73);
@@ -353,6 +414,7 @@ export function OverallMeetingView({
             borderThickness,
             density,
             zebraStripes,
+            zebraColor,
             includeSection73,
             applySection73Criteria,
             colWidths,
@@ -373,6 +435,7 @@ export function OverallMeetingView({
     borderThickness,
     density,
     zebraStripes,
+    zebraColor,
     includeSection73,
     applySection73Criteria,
     colWidths,
@@ -731,6 +794,7 @@ export function OverallMeetingView({
         districtFilter: selectedDistrict,
         statusLabel: statusFilter === 'all' ? undefined : statusLabel,
         zebraStripes,
+        zebraColor,
         includeSection73,
         applySection73Criteria,
         borderThickness,
@@ -1159,18 +1223,57 @@ export function OverallMeetingView({
                   <span>โหมด +/-</span>
                 </button>
 
-                <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-2.5 select-none">
-                  <input
-                    type="checkbox"
-                    checked={zebraStripes}
-                    onChange={(e) => {
-                      hasStateEditsRef.current = true;
-                      setZebraStripes(e.target.checked);
-                    }}
-                    className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
-                  />
-                  <span>สีแถวสลับ</span>
-                </label>
+                <div className="inline-flex h-9 items-center gap-2 rounded-md border border-[#E5E7EB] bg-white px-2.5 select-none">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={zebraStripes}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        hasStateEditsRef.current = true;
+                        setZebraStripes(next);
+                        recordLog({
+                          action_type: 'table_layout_change',
+                          summary: next ? 'เปิดใช้สีแถวสลับตาราง' : 'ปิดสีแถวสลับตาราง',
+                          details: { zebraStripes: next, zebraColor },
+                        });
+                      }}
+                      className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
+                    />
+                    <span>สีแถวสลับ</span>
+                  </label>
+                  <div className="flex items-center gap-1 border-l border-[#E5E7EB] pl-2" role="group" aria-label="เลือกสีแถวสลับ">
+                    {ZEBRA_COLOR_OPTIONS.map((opt) => {
+                      const active = zebraStripes && zebraColor === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          title={`สีแถวสลับ: ${opt.label}`}
+                          aria-label={`เลือกสีแถวสลับ ${opt.label}`}
+                          aria-pressed={active}
+                          onClick={() => {
+                            hasStateEditsRef.current = true;
+                            setZebraStripes(true);
+                            setZebraColor(opt.key);
+                            recordLog({
+                              action_type: 'table_layout_change',
+                              summary: `เลือกสีแถวสลับตารางเป็น "${opt.label}"`,
+                              details: { zebraStripes: true, zebraColor: opt.key },
+                            });
+                          }}
+                          className={`h-4 w-4 rounded-full border border-[#94A3B8]/70 transition-transform ${
+                            opt.swatchClass
+                          } ${
+                            active
+                              ? 'scale-110 ring-2 ring-[#1E3A8A] ring-offset-1'
+                              : 'opacity-80 hover:scale-110 hover:opacity-100'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
 
                 {/* Border Thickness Control */}
                 <div className="inline-flex h-9 items-center gap-0.5 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-0.5">
@@ -1724,11 +1827,15 @@ export function OverallMeetingView({
                     !isBranch &&
                     runningZebra % 2 === 0;
 
+                  const activeZebraClass =
+                    ZEBRA_COLOR_OPTIONS.find((c) => c.key === zebraColor)?.rowClass ??
+                    ZEBRA_COLOR_OPTIONS[0].rowClass;
+
                   const rowBgClass =
                     isMainOnly || isBranch
                       ? 'bg-[#FEF9C3]/75 hover:bg-[#FEF08A]/65'
                       : isZebra
-                        ? 'bg-[#F1F5F9]/60 hover:bg-[#E2E8F0]/55'
+                        ? activeZebraClass
                         : 'bg-white hover:bg-[#F8FAFC]';
 
                   const subFontSize = `${Math.max(10, fontSizePx - 2)}px`;

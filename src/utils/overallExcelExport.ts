@@ -7,12 +7,23 @@ export interface OverallExcelExportOptions {
   districtFilter?: string;
   statusLabel?: string;
   zebraStripes?: boolean;
+  zebraColor?: string;
   includeSection73?: boolean;
   applySection73Criteria?: boolean;
   borderThickness?: 0 | 1 | 2 | 3;
   colWidths?: Record<string, number>;
   totalSchoolsCount: number;
 }
+
+const ZEBRA_EXCEL_FILLS: Record<string, string> = {
+  slate: 'FFF1F5F9',
+  blue: 'FFEFF6FF',
+  emerald: 'FFECFDF5',
+  amber: 'FFFFFBEB',
+  orange: 'FFFFF7ED',
+  rose: 'FFFFF1F2',
+  violet: 'FFF5F3FF',
+};
 
 function getDataCellBorder(thickness: 0 | 1 | 2 | 3): Partial<ExcelJS.Borders> {
   if (thickness === 0) {
@@ -247,13 +258,16 @@ export async function exportOverallStaffingExcel(
       leafRowNumbers.push(rowNum);
     }
 
+    const zebraFillArgb =
+      ZEBRA_EXCEL_FILLS[options.zebraColor ?? 'slate'] ?? ZEBRA_EXCEL_FILLS.slate;
+
     const baseFillArgb =
       opts.rowTone === 'main_only' || opts.rowTone === 'branch'
         ? 'FFFEF9C3'
         : opts.rowTone === 'group_expanded'
           ? 'FFF1F5F9'
           : opts.rowTone === 'zebra'
-            ? 'FFF8FAFC'
+            ? zebraFillArgb
             : 'FFFFFFFF';
 
     const dirSuffix = d.vacantDirector > 0 ? ` (+ว่าง${d.vacantDirector})` : '';
