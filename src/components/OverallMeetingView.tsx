@@ -3,10 +3,13 @@ import {
   ArrowDown,
   ArrowDownUp,
   ArrowUp,
+  ChevronDown,
+  ChevronUp,
   Columns3,
   Database,
   FileSpreadsheet,
   History,
+  ListOrdered,
   Maximize2,
   Minimize2,
   Minus,
@@ -14,6 +17,7 @@ import {
   RotateCcw,
   Search,
   SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import type { ReportPeriod, SchoolStaffingRecord, SupabaseStatus } from '../types/staffing';
 import { parseJsonResponse } from '../utils/api';
@@ -81,6 +85,68 @@ type SortField =
   | 'supportCriteria'
   | 'diffSupport'
   | 'realityTotal';
+
+type SortDirection = 'asc' | 'desc';
+
+interface SortRule {
+  field: SortField;
+  dir: SortDirection;
+}
+
+const DEFAULT_SORT_RULES: SortRule[] = [{ field: 'seqNo', dir: 'asc' }];
+
+const SORT_FIELD_OPTIONS: ReadonlyArray<{
+  field: SortField;
+  label: string;
+  isText?: boolean;
+  section73Only?: boolean;
+}> = [
+  { field: 'seqNo', label: 'ที่ (ลำดับโรงเรียน)' },
+  { field: 'schoolName', label: 'ชื่อโรงเรียน (ตัวอักษร)', isText: true },
+  { field: 'district', label: 'อำเภอ (ตัวอักษร)', isText: true },
+  { field: 'studentsCount', label: 'จำนวนนักเรียน' },
+  { field: 'classroomsCount', label: 'ห้อง ว23' },
+  { field: 'actualDirector', label: 'ผอ. (ครอง)' },
+  { field: 'actualDeputy', label: 'รอง ผอ. (ครอง)' },
+  { field: 'adminActual', label: 'รวมบริหาร' },
+  { field: 'criteriaAdmin', label: 'เกณฑ์บริหาร (ผอ./รอง)' },
+  { field: 'diffAdmin', label: 'ขาด/เกิน บริหาร' },
+  { field: 'actualTeacher', label: 'ครู (ครอง) — ครูผู้สอน' },
+  { field: 'vacantTeacher', label: 'ครู (ว่าง)' },
+  { field: 'j18PaidTeacher', label: 'รวมถือจ่าย (ครู)' },
+  { field: 'criteriaTeacher', label: 'เกณฑ์ครู ว23' },
+  { field: 'diffTeacher', label: 'ขาด/เกิน ครู' },
+  { field: 'royalDecreeTeacher', label: 'พรก.' },
+  { field: 'contractTeacher', label: 'อัตราจ้าง' },
+  { field: 'supplementTotal', label: 'รวมอัตราเสริม' },
+  { field: 'supportCriteria', label: 'เกณฑ์ข้อ 7.3', section73Only: true },
+  { field: 'diffSupport', label: 'ขาด/เกิน อัตราเสริม', section73Only: true },
+  { field: 'realityTotal', label: 'รวมสภาพจริง' },
+];
+
+function isTextSortField(field: SortField): boolean {
+  return field === 'schoolName' || field === 'district';
+}
+
+function getSortFieldLabel(field: SortField): string {
+  return SORT_FIELD_OPTIONS.find((o) => o.field === field)?.label ?? field;
+}
+
+function getSortDirectionLabel(field: SortField, dir: SortDirection): string {
+  if (isTextSortField(field)) {
+    return dir === 'asc' ? 'ก → ฮ (ตัวอักษร)' : 'ฮ → ก (ย้อนกลับ)';
+  }
+  return dir === 'asc' ? 'น้อย → มาก' : 'มาก → น้อย';
+}
+
+function formatSortRulesSummary(rules: readonly SortRule[]): string {
+  return rules
+    .map(
+      (r, idx) =>
+        `${idx + 1}) ${getSortFieldLabel(r.field)} (${getSortDirectionLabel(r.field, r.dir)})`
+    )
+    .join(' → ');
+}
 
 type EditableField = keyof OverallSimulationOverride;
 
@@ -236,8 +302,8 @@ export function OverallMeetingView({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [sortField, setSortField] = useState<SortField>('seqNo');
-  const [sortAsc, setSortAsc] = useState(true);
+  const [sortRules, setSortRules] = useState<SortRule[]>(DEFAULT_SORT_RULES);
+  const [showSortBuilder, setShowSortBuilder] = useState(false);
   const [zebraStripes, setZebraStripes] = useState(true);
   const [zebraColor, setZebraColor] = useState<ZebraColorKey>('slate');
   const [density, setDensity] = useState<DensityMode>('normal');
@@ -263,6 +329,11 @@ export function OverallMeetingView({
   const hydratedPeriodRef = useRef<string | null>(null);
   const hasStateEditsRef = useRef(false);
 
+  const availableSortFields = useMemo(
+    () => SORT_FIELD_OPTIONS.filter((o) => includeSection73 || !o.section73Only),
+    [includeSection73]
+  );
+
   const statusOptions = useMemo(() => {
     if (!includeSection73) return BASE_STATUS_OPTIONS;
     return [
@@ -272,16 +343,21 @@ export function OverallMeetingView({
     ];
   }, [includeSection73]);
 
-  // Reset status filter if diff_support_neg was selected and 7.3 was turned off
+  // Reset status filter or section-7.3 sort rules if 7.3 was turned off
   useEffect(() => {
     if (!includeSection73 && statusFilter === 'diff_support_neg') {
       setStatusFilter('all');
     }
-    if (!includeSection73 && (sortField === 'supportCriteria' || sortField === 'diffSupport')) {
-      setSortField('seqNo');
-      setSortAsc(true);
+    if (!includeSection73) {
+      setSortRules((prev) => {
+        const filtered = prev.filter(
+          (r) => r.field !== 'supportCriteria' && r.field !== 'diffSupport'
+        );
+        if (filtered.length === prev.length) return prev;
+        return filtered.length > 0 ? filtered : DEFAULT_SORT_RULES;
+      });
     }
-  }, [includeSection73, statusFilter, sortField]);
+  }, [includeSection73, statusFilter]);
 
   // Exit fullscreen cleanly on Escape (unless inline input is actively editing)
   useEffect(() => {
@@ -327,6 +403,7 @@ export function OverallMeetingView({
             density?: DensityMode;
             zebraStripes?: boolean;
             zebraColor?: string;
+            sortRules?: Array<{ field?: string; dir?: string }>;
             includeSection73?: boolean;
             applySection73Criteria?: boolean;
             colWidths?: Record<string, number>;
@@ -365,6 +442,26 @@ export function OverallMeetingView({
             }
             if (isValidZebraColor(ui.zebraColor)) {
               setZebraColor(ui.zebraColor);
+            }
+            if (Array.isArray(ui.sortRules) && ui.sortRules.length > 0) {
+              const validFields = new Set(SORT_FIELD_OPTIONS.map((o) => o.field));
+              const loadedRules: SortRule[] = [];
+              for (const item of ui.sortRules) {
+                if (
+                  item &&
+                  typeof item.field === 'string' &&
+                  validFields.has(item.field as SortField) &&
+                  !loadedRules.some((r) => r.field === item.field)
+                ) {
+                  loadedRules.push({
+                    field: item.field as SortField,
+                    dir: item.dir === 'desc' ? 'desc' : 'asc',
+                  });
+                }
+              }
+              if (loadedRules.length > 0) {
+                setSortRules(loadedRules);
+              }
             }
             if (typeof ui.includeSection73 === 'boolean') {
               setIncludeSection73(ui.includeSection73);
@@ -415,6 +512,7 @@ export function OverallMeetingView({
             density,
             zebraStripes,
             zebraColor,
+            sortRules,
             includeSection73,
             applySection73Criteria,
             colWidths,
@@ -436,6 +534,7 @@ export function OverallMeetingView({
     density,
     zebraStripes,
     zebraColor,
+    sortRules,
     includeSection73,
     applySection73Criteria,
     colWidths,
@@ -515,18 +614,22 @@ export function OverallMeetingView({
       .sort((ua, ub) => {
         const a = getUnitDisplayItem(ua);
         const b = getUnitDisplayItem(ub);
-        let cmp = 0;
-        if (sortField === 'schoolName') {
-          cmp = a.schoolName.localeCompare(b.schoolName, 'th');
-        } else if (sortField === 'district') {
-          cmp = a.district.localeCompare(b.district, 'th');
-        } else {
-          cmp = a[sortField] - b[sortField];
+        for (const rule of sortRules) {
+          let cmp = 0;
+          if (rule.field === 'schoolName') {
+            cmp = a.schoolName.localeCompare(b.schoolName, 'th');
+          } else if (rule.field === 'district') {
+            cmp = a.district.localeCompare(b.district, 'th');
+          } else {
+            cmp = a[rule.field] - b[rule.field];
+          }
+          if (cmp !== 0) {
+            return rule.dir === 'asc' ? cmp : -cmp;
+          }
         }
-        if (cmp === 0) return a.seqNo - b.seqNo;
-        return sortAsc ? cmp : -cmp;
+        return a.seqNo - b.seqNo;
       });
-  }, [groupedUnits, search, statusFilter, relatedBranchCodes, sortField, sortAsc]);
+  }, [groupedUnits, search, statusFilter, relatedBranchCodes, sortRules]);
 
   // 3) แปลงเป็นแถวสำหรับแสดงผล (คงปุ่ม + ขยายดูสาขาไว้เสมอในทุกการเรียง/กรอง)
   const {
@@ -678,19 +781,119 @@ export function OverallMeetingView({
     });
   }
 
-  function handleSort(field: SortField) {
-    if (sortField === field) {
-      setSortAsc((prev) => !prev);
-    } else {
-      setSortField(field);
-      const isText = field === 'schoolName' || field === 'district' || field === 'seqNo';
-      const isDiff =
-        field === 'diffAdmin' ||
-        field === 'diffTeacher' ||
-        field === 'diffSupport' ||
-        field === 'realityTotal';
-      setSortAsc(isText || isDiff);
+  const isCustomSort =
+    sortRules.length > 1 ||
+    sortRules[0]?.field !== 'seqNo' ||
+    sortRules[0]?.dir !== 'asc';
+
+  function commitSortRules(nextRules: SortRule[], shouldLog = true) {
+    const normalized = nextRules.length > 0 ? nextRules : DEFAULT_SORT_RULES;
+    hasStateEditsRef.current = true;
+    setSortRules(normalized);
+    if (shouldLog) {
+      recordLog({
+        action_type: 'table_layout_change',
+        summary: `เรียงลำดับข้อมูล: ${formatSortRulesSummary(normalized)}`,
+        details: { sortRules: normalized },
+      });
     }
+  }
+
+  function getDefaultDirForField(field: SortField): SortDirection {
+    if (field === 'schoolName' || field === 'district' || field === 'seqNo') return 'asc';
+    if (
+      field === 'diffAdmin' ||
+      field === 'diffTeacher' ||
+      field === 'diffSupport' ||
+      field === 'realityTotal'
+    ) {
+      return 'asc';
+    }
+    return 'desc';
+  }
+
+  function handleSort(field: SortField, appendMulti = false) {
+    if (appendMulti) {
+      const existingIdx = sortRules.findIndex((r) => r.field === field);
+      if (existingIdx >= 0) {
+        const next = sortRules.map((r, i) =>
+          i === existingIdx ? { ...r, dir: r.dir === 'asc' ? ('desc' as const) : ('asc' as const) } : r
+        );
+        commitSortRules(next);
+      } else if (sortRules.length < 6) {
+        const base =
+          sortRules.length === 1 && sortRules[0].field === 'seqNo' ? [] : sortRules;
+        commitSortRules([...base, { field, dir: getDefaultDirForField(field) }]);
+      }
+      return;
+    }
+
+    if (sortRules.length === 1 && sortRules[0].field === field) {
+      const nextDir: SortDirection = sortRules[0].dir === 'asc' ? 'desc' : 'asc';
+      commitSortRules([{ field, dir: nextDir }]);
+    } else {
+      commitSortRules([{ field, dir: getDefaultDirForField(field) }]);
+    }
+  }
+
+  function handleAddSortRule() {
+    if (sortRules.length >= 6) return;
+    const used = new Set(sortRules.map((r) => r.field));
+    const preferredOrder: SortField[] = [
+      'actualTeacher',
+      'vacantTeacher',
+      'studentsCount',
+      'diffTeacher',
+      'realityTotal',
+      'schoolName',
+      'district',
+    ];
+    const nextOption =
+      preferredOrder.find(
+        (f) => !used.has(f) && availableSortFields.some((o) => o.field === f)
+      ) ??
+      availableSortFields.find((o) => !used.has(o.field))?.field;
+    if (!nextOption) return;
+    commitSortRules([...sortRules, { field: nextOption, dir: getDefaultDirForField(nextOption) }]);
+  }
+
+  function handleUpdateSortRuleField(index: number, nextField: SortField) {
+    const duplicateIdx = sortRules.findIndex((r, i) => i !== index && r.field === nextField);
+    if (duplicateIdx >= 0) {
+      const next = [...sortRules];
+      const currentRule = next[index];
+      next[index] = { field: nextField, dir: next[duplicateIdx].dir };
+      next[duplicateIdx] = currentRule;
+      commitSortRules(next);
+      return;
+    }
+    const next = sortRules.map((r, i) =>
+      i === index ? { field: nextField, dir: getDefaultDirForField(nextField) } : r
+    );
+    commitSortRules(next);
+  }
+
+  function handleUpdateSortRuleDir(index: number, dir: SortDirection) {
+    const next = sortRules.map((r, i) => (i === index ? { ...r, dir } : r));
+    commitSortRules(next);
+  }
+
+  function handleMoveSortRule(index: number, delta: -1 | 1) {
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= sortRules.length) return;
+    const next = [...sortRules];
+    const [item] = next.splice(index, 1);
+    next.splice(targetIdx, 0, item);
+    commitSortRules(next);
+  }
+
+  function handleRemoveSortRule(index: number) {
+    if (sortRules.length <= 1) {
+      commitSortRules(DEFAULT_SORT_RULES);
+      return;
+    }
+    const next = sortRules.filter((_, i) => i !== index);
+    commitSortRules(next);
   }
 
   function toggleMainExpand(schoolCode: string) {
@@ -837,7 +1040,9 @@ export function OverallMeetingView({
     label: ReactNode,
     align: 'left' | 'right' | 'center' = 'center'
   ) {
-    const isActive = sortField === field;
+    const ruleIndex = sortRules.findIndex((r) => r.field === field);
+    const activeRule = ruleIndex >= 0 ? sortRules[ruleIndex] : null;
+    const isActive = activeRule !== null;
     const alignClass =
       align === 'right'
         ? 'justify-end text-right'
@@ -847,18 +1052,26 @@ export function OverallMeetingView({
     return (
       <button
         type="button"
-        onClick={() => handleSort(field)}
+        onClick={(e) => handleSort(field, e.shiftKey)}
+        title="คลิกเพื่อเรียงลำดับ · กด Shift+คลิก เพื่อเพิ่มเป็นเงื่อนไขเรียงลำดับถัดไป"
         className={`inline-flex w-full items-center gap-1 leading-tight font-medium transition-colors ${alignClass} ${
           isActive ? 'text-[#1E3A8A]' : 'text-[#374151] hover:text-[#111827]'
         }`}
       >
         <span>{label}</span>
         {isActive ? (
-          sortAsc ? (
-            <ArrowUp className="h-3 w-3 shrink-0 text-[#1E3A8A]" aria-hidden="true" />
-          ) : (
-            <ArrowDown className="h-3 w-3 shrink-0 text-[#1E3A8A]" aria-hidden="true" />
-          )
+          <span className="inline-flex shrink-0 items-center gap-0.5 text-[#1E3A8A]">
+            {sortRules.length > 1 && (
+              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#DBEAFE] px-1 font-mono-num text-[10px] font-bold text-[#1E3A8A]">
+                {ruleIndex + 1}
+              </span>
+            )}
+            {activeRule.dir === 'asc' ? (
+              <ArrowUp className="h-3 w-3 shrink-0" aria-hidden="true" />
+            ) : (
+              <ArrowDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+            )}
+          </span>
         ) : (
           <ArrowDownUp className="h-3 w-3 shrink-0 opacity-40" aria-hidden="true" />
         )}
@@ -1195,13 +1408,29 @@ export function OverallMeetingView({
                   ))}
                 </select>
 
-                {sortField !== 'seqNo' && (
+                <button
+                  type="button"
+                  onClick={() => setShowSortBuilder((prev) => !prev)}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                    showSortBuilder || isCustomSort
+                      ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A]'
+                      : 'border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F9FAFB]'
+                  }`}
+                >
+                  <ListOrdered className="h-4 w-4" aria-hidden="true" />
+                  <span>
+                    {sortRules.length > 1
+                      ? `เรียงหลายขั้น (${sortRules.length})`
+                      : isCustomSort
+                        ? `เรียง: ${getSortFieldLabel(sortRules[0].field)}`
+                        : 'เรียงข้อมูลหลายขั้น'}
+                  </span>
+                </button>
+
+                {isCustomSort && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setSortField('seqNo');
-                      setSortAsc(true);
-                    }}
+                    onClick={() => commitSortRules(DEFAULT_SORT_RULES)}
                     className="inline-flex h-9 items-center rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-2.5 text-xs font-medium text-[#4B5563] hover:text-[#111827]"
                   >
                     คืนค่าลำดับเดิม
@@ -1437,6 +1666,131 @@ export function OverallMeetingView({
                 )}
               </div>
             </div>
+
+            {/* Multi-Column Custom Sort Builder */}
+            {showSortBuilder && (
+              <div className="rounded-md border border-[#BFDBFE] bg-[#F8FAFC] p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-semibold text-[#1E3A8A]">
+                      จัดเรียงข้อมูลตามลำดับที่กำหนด (สูงสุด 6 ขั้น)
+                    </span>
+                    <span className="ml-2 text-[#6B7280]">
+                      (หรือกด Shift+คลิก ที่หัวคอลัมน์ในตารางเพื่อเพิ่มเงื่อนไขเรียงต่อท้ายได้)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {sortRules.length < 6 && (
+                      <button
+                        type="button"
+                        onClick={handleAddSortRule}
+                        className="inline-flex h-7 items-center gap-1 rounded border border-[#1E3A8A] bg-[#1E3A8A] px-2.5 font-medium text-white hover:bg-[#1E40AF]"
+                      >
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>เพิ่มเงื่อนไขเรียงถัดไป</span>
+                      </button>
+                    )}
+                    {isCustomSort && (
+                      <button
+                        type="button"
+                        onClick={() => commitSortRules(DEFAULT_SORT_RULES)}
+                        className="inline-flex h-7 items-center gap-1 rounded border border-[#D1D5DB] bg-white px-2.5 font-medium text-[#374151] hover:bg-[#F3F4F6]"
+                      >
+                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                        <span>รีเซ็ตเรียงตามที่</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowSortBuilder(false)}
+                      aria-label="ปิดแผงเรียงข้อมูล"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#6B7280] hover:text-[#111827]"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-2.5 space-y-2">
+                  {sortRules.map((rule, idx) => {
+                    const isText = isTextSortField(rule.field);
+                    return (
+                      <div
+                        key={`${rule.field}-${idx}`}
+                        className="flex flex-wrap items-center gap-2 rounded border border-[#E2E8F0] bg-white px-2.5 py-1.5"
+                      >
+                        <span className="min-w-[92px] font-semibold text-[#1E3A8A]">
+                          {idx === 0 ? '1. เรียงหลักด้วย' : `${idx + 1}. แล้วตามด้วย`}
+                        </span>
+
+                        <select
+                          aria-label={`เลือกคอลัมน์ลำดับที่ ${idx + 1}`}
+                          value={rule.field}
+                          onChange={(e) =>
+                            handleUpdateSortRuleField(idx, e.target.value as SortField)
+                          }
+                          className="h-8 min-w-[190px] rounded border border-[#D1D5DB] bg-white px-2 text-xs font-medium text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                        >
+                          {availableSortFields.map((opt) => (
+                            <option key={opt.field} value={opt.field}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+
+                        <select
+                          aria-label={`เลือกทิศทางการเรียงลำดับที่ ${idx + 1}`}
+                          value={rule.dir}
+                          onChange={(e) =>
+                            handleUpdateSortRuleDir(idx, e.target.value as SortDirection)
+                          }
+                          className="h-8 min-w-[155px] rounded border border-[#D1D5DB] bg-white px-2 text-xs font-medium text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                        >
+                          <option value="asc">
+                            {isText ? 'ก → ฮ (ตัวอักษร A→Z)' : 'น้อย → มาก'}
+                          </option>
+                          <option value="desc">
+                            {isText ? 'ฮ → ก (ย้อนกลับ Z→A)' : 'มาก → น้อย'}
+                          </option>
+                        </select>
+
+                        <div className="ml-auto flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleMoveSortRule(idx, -1)}
+                            disabled={idx === 0}
+                            title="เลื่อนขึ้นความสำคัญก่อนหน้า"
+                            aria-label="เลื่อนขึ้น"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#E5E7EB] bg-white text-[#4B5563] hover:bg-[#F3F4F6] disabled:opacity-35"
+                          >
+                            <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMoveSortRule(idx, 1)}
+                            disabled={idx === sortRules.length - 1}
+                            title="เลื่อนลงความสำคัญถัดไป"
+                            aria-label="เลื่อนลง"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#E5E7EB] bg-white text-[#4B5563] hover:bg-[#F3F4F6] disabled:opacity-35"
+                          >
+                            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSortRule(idx)}
+                            title={sortRules.length <= 1 ? 'คืนค่าลำดับที่' : 'ลบเงื่อนไขนี้'}
+                            aria-label="ลบเงื่อนไข"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#FECACA] bg-white text-[#B91C1C] hover:bg-[#FEF2F2]"
+                          >
+                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Section 7.3 Opt-in Controls Row */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#F3F4F6] pt-2.5 text-xs sm:text-[13px]">

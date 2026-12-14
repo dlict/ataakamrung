@@ -812,6 +812,43 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
   const rawZebraColor = typeof s.zebraColor === 'string' ? s.zebraColor.trim() : '';
   const zebraColor = allowedZebraColors.has(rawZebraColor) ? rawZebraColor : 'slate';
 
+  const allowedSortFields = new Set([
+    'seqNo',
+    'schoolName',
+    'district',
+    'studentsCount',
+    'classroomsCount',
+    'actualDirector',
+    'actualDeputy',
+    'adminActual',
+    'criteriaAdmin',
+    'diffAdmin',
+    'actualTeacher',
+    'vacantTeacher',
+    'j18PaidTeacher',
+    'criteriaTeacher',
+    'diffTeacher',
+    'royalDecreeTeacher',
+    'contractTeacher',
+    'supplementTotal',
+    'supportCriteria',
+    'diffSupport',
+    'realityTotal',
+  ]);
+  const sortRules: Array<{ field: string; dir: 'asc' | 'desc' }> = [];
+  if (Array.isArray(s.sortRules)) {
+    const seen = new Set<string>();
+    for (const item of s.sortRules.slice(0, 6)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const obj = item as Record<string, unknown>;
+      const field = typeof obj.field === 'string' ? obj.field.trim() : '';
+      if (!allowedSortFields.has(field) || seen.has(field)) continue;
+      seen.add(field);
+      const dir = obj.dir === 'desc' ? 'desc' : 'asc';
+      sortRules.push({ field, dir });
+    }
+  }
+
   return {
     fontSizePx:
       typeof s.fontSizePx === 'number' && Number.isFinite(s.fontSizePx)
@@ -825,6 +862,7 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
     density,
     zebraStripes: s.zebraStripes !== undefined ? Boolean(s.zebraStripes) : true,
     zebraColor,
+    sortRules: sortRules.length > 0 ? sortRules : [{ field: 'seqNo', dir: 'asc' }],
     includeSection73: Boolean(s.includeSection73),
     applySection73Criteria: Boolean(s.applySection73Criteria),
     colWidths,
