@@ -17,8 +17,10 @@ import { getRelatedBranchGroupCodes } from '../utils/branchGrouping';
 import { formatNumber, formatSigned } from '../utils/formatters';
 import { exportOverallStaffingExcel } from '../utils/overallExcelExport';
 import {
-  buildOverallDisplayRows,
   computeOverallSchool,
+  flattenOverallUnitsToDisplayRows,
+  getUnitDisplayItem,
+  groupOverallSchools,
   type ComputedOverallSchool,
   type OverallSimulationOverride,
 } from '../utils/overallStaffingModel';
@@ -174,26 +176,40 @@ export function OverallMeetingView({
     [allPeriodRecords]
   );
 
-  // Compute all filtered schools with simulation & 7.3 toggle applied
-  const computedSchools = useMemo(() => {
+  // 1) คำนวณข้อมูลรายโรงเรียน + รวมโรงเรียนหลักกับโรงเรียนสาขาเข้าด้วยกันก่อนทุกครั้ง
+  const groupedUnits = useMemo(() => {
+    const computedAll = records.map((r) =>
+      computeOverallSchool(r, simOverrides[r.school_code], {
+        includeSection73,
+        applySection73Criteria,
+      })
+    );
+    return groupOverallSchools(computedAll);
+  }, [records, simOverrides, includeSection73, applySection73Criteria]);
+
+  // 2) กรองและเรียงลำดับโดยใช้ค่าที่รวมโรงเรียนหลัก+สาขาแล้ว
+  const filteredAndSortedUnits = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return records
-      .map((r) =>
-        computeOverallSchool(r, simOverrides[r.school_code], {
-          includeSection73,
-          applySection73Criteria,
-        })
-      )
-      .filter((item) => {
+    const matchesSearch = (x: ComputedOverallSchool) => {
+      const fullName = x.schoolName.startsWith('โรงเรียน')
+        ? x.schoolName
+        : `โรงเรียน${x.schoolName}`;
+      const hay =
+        `${x.schoolCode} ${x.schoolName} ${fullName} ${x.district} ${x.record.subdistrict}`.toLowerCase();
+      return hay.includes(q);
+    };
+
+    return groupedUnits
+      .filter((unit) => {
+        const item = getUnitDisplayItem(unit);
         if (q) {
-          const fullName = item.schoolName.startsWith('โรงเรียน')
-            ? item.schoolName
-            : `โรงเรียน${item.schoolName}`;
-          const hay =
-            `${item.schoolCode} ${item.schoolName} ${fullName} ${item.district} ${item.record.subdistrict}`.toLowerCase();
-          if (!hay.includes(q)) return false;
+          const unitMembers =
+            unit.kind === 'group' ? [unit.combined, unit.main, ...unit.branches] : [item];
+          if (!unitMembers.some(matchesSearch)) return false;
         }
-        if (statusFilter === 'has_branch') return relatedBranchCodes.has(item.schoolCode);
+        if (statusFilter === 'has_branch') {
+          return unit.kind === 'group' || relatedBranchCodes.has(item.schoolCode);
+        }
         if (statusFilter === 'diff_admin_neg') return item.diffAdmin < 0;
         if (statusFilter === 'diff_teacher_neg') return item.diffTeacher < 0;
         if (statusFilter === 'diff_teacher_pos') return item.diffTeacher > 0;
@@ -203,7 +219,9 @@ export function OverallMeetingView({
         if (statusFilter === 'reality_neg') return item.realityTotal < 0;
         return true;
       })
-      .sort((a, b) => {
+      .sort((ua, ub) => {
+        const a = getUnitDisplayItem(ua);
+        const b = getUnitDisplayItem(ub);
         let cmp = 0;
         if (sortField === 'schoolName') {
           cmp = a.schoolName.localeCompare(b.schoolName, 'th');
@@ -215,22 +233,17 @@ export function OverallMeetingView({
         if (cmp === 0) return a.seqNo - b.seqNo;
         return sortAsc ? cmp : -cmp;
       });
-  }, [
-    records,
-    simOverrides,
-    includeSection73,
-    applySection73Criteria,
-    search,
-    statusFilter,
-    relatedBranchCodes,
-    sortField,
-    sortAsc,
-  ]);
+  }, [groupedUnits, search, statusFilter, relatedBranchCodes, sortField, sortAsc]);
 
-  const isDefaultOrder = sortField === 'seqNo' && sortAsc;
-  const { rows: displayRows, mainGroupCount, mainCodesWithBranches } = useMemo(
-    () => buildOverallDisplayRows(computedSchools, isDefaultOrder, expandedMainCodes),
-    [computedSchools, isDefaultOrder, expandedMainCodes]
+  // 3) แปลงเป็นแถวสำหรับแสดงผล (คงปุ่ม + ขยายดูสาขาไว้เสมอในทุกการเรียง/กรอง)
+  const {
+    rows: displayRows,
+    mainGroupCount,
+    mainCodesWithBranches,
+    flatSchools: computedSchools,
+  } = useMemo(
+    () => flattenOverallUnitsToDisplayRows(filteredAndSortedUnits, expandedMainCodes),
+    [filteredAndSortedUnits, expandedMainCodes]
   );
 
   const allBranchesExpanded =
@@ -537,7 +550,7 @@ export function OverallMeetingView({
               ตารางสรุปอัตรากำลังภาพรวม {buddhistYear ? `ปี พ.ศ. ${buddhistYear}` : periodLabel}
             </h1>
             <p className="mt-0.5 text-xs sm:text-sm text-[#6B7280]">
-              แสดง {formatNumber(computedSchools.length)} โรงเรียน (รวมสาขาไว้ในโรงเรียนหลัก) ·{' '}
+              แสดง {formatNumber(filteredAndSortedUnits.length)} แห่งหลัก (รวม {formatNumber(computedSchools.length)} โรงเรียนพร้อมสาขา) ·{' '}
               {includeSection73
                 ? 'รวมสภาพจริง = ขาด/เกิน ครู + (รวมอัตราเสริม − เกณฑ์ข้อ 7.3)'
                 : 'รวมสภาพจริง = ขาด/เกิน ครู + พรก. + อัตราจ้าง (ไม่นำข้อ 7.3 มาคำนวณ)'}{' '}
@@ -554,7 +567,7 @@ export function OverallMeetingView({
               <span>{showFilters ? 'ย่อแถบเครื่องมือ' : 'ขยายแถบเครื่องมือ'}</span>
             </button>
 
-            {isDefaultOrder && mainGroupCount > 0 && (
+            {mainGroupCount > 0 && (
               <button
                 type="button"
                 onClick={toggleAllBranches}

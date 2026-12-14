@@ -242,27 +242,35 @@ export function combineComputedOverallSchools(
   };
 }
 
+export type OverallSchoolUnit =
+  | {
+      kind: 'group';
+      key: string;
+      main: ComputedOverallSchool;
+      branches: ComputedOverallSchool[];
+      combined: ComputedOverallSchool;
+    }
+  | {
+      kind: 'single';
+      key: string;
+      item: ComputedOverallSchool;
+      isOrphanBranch: boolean;
+    };
+
+export function getUnitDisplayItem(unit: OverallSchoolUnit): ComputedOverallSchool {
+  return unit.kind === 'group' ? unit.combined : unit.item;
+}
+
 function normalizeSchoolName(name: string): string {
   return name.replace(/^โรงเรียน\s*/u, '').replace(/\s+/g, ' ').trim();
 }
 
-export function buildOverallDisplayRows(
-  items: readonly ComputedOverallSchool[],
-  groupBranches: boolean,
-  expandedMainCodes: ReadonlySet<string>
-): { rows: OverallDisplayRow[]; mainGroupCount: number; mainCodesWithBranches: string[] } {
-  if (!groupBranches) {
-    return {
-      rows: items.map((item) => ({
-        kind: isBranchSchool(item.record) ? 'branch' : 'standalone',
-        key: item.schoolCode,
-        item,
-      })),
-      mainGroupCount: 0,
-      mainCodesWithBranches: [],
-    };
-  }
-
+/**
+ * รวมโรงเรียนหลักกับโรงเรียนสาขาเข้าด้วยกันเป็นหน่วยเดียวก่อนนำไปกรองหรือเรียงลำดับ
+ */
+export function groupOverallSchools(
+  items: readonly ComputedOverallSchool[]
+): OverallSchoolUnit[] {
   const mainByKey = new Map<string, ComputedOverallSchool>();
   for (const item of items) {
     if (!isBranchSchool(item.record)) {
@@ -289,31 +297,63 @@ export function buildOverallDisplayRows(
     }
   }
 
-  const rows: OverallDisplayRow[] = [];
-  const mainCodesWithBranches: string[] = [];
-
+  const units: OverallSchoolUnit[] = [];
   for (const item of items) {
     if (attachedBranchCodes.has(item.schoolCode)) continue;
     const branches = branchesByMain.get(item.schoolCode);
     if (branches && branches.length > 0) {
-      mainCodesWithBranches.push(item.schoolCode);
-      const expanded = expandedMainCodes.has(item.schoolCode);
-      const combined = combineComputedOverallSchools([item, ...branches]);
-      rows.push({
-        kind: 'group_summary',
-        key: `group-${item.schoolCode}`,
+      units.push({
+        kind: 'group',
+        key: item.schoolCode,
         main: item,
         branches,
-        combined,
+        combined: combineComputedOverallSchools([item, ...branches]),
+      });
+    } else {
+      units.push({
+        kind: 'single',
+        key: item.schoolCode,
+        item,
+        isOrphanBranch: isBranchSchool(item.record),
+      });
+    }
+  }
+
+  return units;
+}
+
+export function flattenOverallUnitsToDisplayRows(
+  units: readonly OverallSchoolUnit[],
+  expandedMainCodes: ReadonlySet<string>
+): {
+  rows: OverallDisplayRow[];
+  mainGroupCount: number;
+  mainCodesWithBranches: string[];
+  flatSchools: ComputedOverallSchool[];
+} {
+  const rows: OverallDisplayRow[] = [];
+  const mainCodesWithBranches: string[] = [];
+  const flatSchools: ComputedOverallSchool[] = [];
+
+  for (const unit of units) {
+    if (unit.kind === 'group') {
+      mainCodesWithBranches.push(unit.main.schoolCode);
+      const expanded = expandedMainCodes.has(unit.main.schoolCode);
+      rows.push({
+        kind: 'group_summary',
+        key: `group-${unit.main.schoolCode}`,
+        main: unit.main,
+        branches: unit.branches,
+        combined: unit.combined,
         expanded,
       });
       if (expanded) {
         rows.push({
           kind: 'main_only',
-          key: `main-${item.schoolCode}`,
-          item,
+          key: `main-${unit.main.schoolCode}`,
+          item: unit.main,
         });
-        for (const b of branches) {
+        for (const b of unit.branches) {
           rows.push({
             kind: 'branch',
             key: `branch-${b.schoolCode}`,
@@ -321,12 +361,14 @@ export function buildOverallDisplayRows(
           });
         }
       }
+      flatSchools.push(unit.main, ...unit.branches);
     } else {
       rows.push({
-        kind: isBranchSchool(item.record) ? 'branch' : 'standalone',
-        key: item.schoolCode,
-        item,
+        kind: unit.isOrphanBranch ? 'branch' : 'standalone',
+        key: unit.item.schoolCode,
+        item: unit.item,
       });
+      flatSchools.push(unit.item);
     }
   }
 
@@ -334,5 +376,31 @@ export function buildOverallDisplayRows(
     rows,
     mainGroupCount: mainCodesWithBranches.length,
     mainCodesWithBranches,
+    flatSchools,
   };
+}
+
+export function buildOverallDisplayRows(
+  items: readonly ComputedOverallSchool[],
+  groupBranches: boolean,
+  expandedMainCodes: ReadonlySet<string>
+): { rows: OverallDisplayRow[]; mainGroupCount: number; mainCodesWithBranches: string[] } {
+  if (!groupBranches) {
+    return {
+      rows: items.map((item) => ({
+        kind: isBranchSchool(item.record) ? 'branch' : 'standalone',
+        key: item.schoolCode,
+        item,
+      })),
+      mainGroupCount: 0,
+      mainCodesWithBranches: [],
+    };
+  }
+
+  const units = groupOverallSchools(items);
+  const { rows, mainGroupCount, mainCodesWithBranches } = flattenOverallUnitsToDisplayRows(
+    units,
+    expandedMainCodes
+  );
+  return { rows, mainGroupCount, mainCodesWithBranches };
 }
