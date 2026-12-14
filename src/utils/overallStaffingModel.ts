@@ -36,6 +36,8 @@ export interface ComputedOverallSchool {
   actualDeputy: number;
   vacantDeputy: number;
   adminActual: number;
+  vacantAdmin: number;
+  j18PaidAdmin: number;
   criteriaDirector: number;
   criteriaDeputy: number;
   criteriaAdmin: number;
@@ -103,22 +105,38 @@ export function computeOverallSchool(
     applySection73Criteria: false,
   }
 ): ComputedOverallSchool {
+  const defaultVacantDirector = Math.max(0, r.j18_paid_director - r.actual_director);
   const actualDirector = override?.actual_director ?? r.actual_director;
+  const vacantDirector =
+    override?.actual_director !== undefined
+      ? actualDirector >= r.actual_director
+        ? Math.max(0, defaultVacantDirector - (actualDirector - r.actual_director))
+        : defaultVacantDirector
+      : defaultVacantDirector;
+
+  const defaultVacantDeputy = Math.max(0, r.j18_paid_deputy - r.actual_deputy);
   const actualDeputy = override?.actual_deputy ?? r.actual_deputy;
-  const vacantDirector = Math.max(0, r.j18_paid_director - actualDirector);
-  const vacantDeputy = Math.max(0, r.j18_paid_deputy - actualDeputy);
+  const vacantDeputy =
+    override?.actual_deputy !== undefined
+      ? actualDeputy >= r.actual_deputy
+        ? Math.max(0, defaultVacantDeputy - (actualDeputy - r.actual_deputy))
+        : defaultVacantDeputy
+      : defaultVacantDeputy;
+
   const adminActual = actualDirector + actualDeputy;
+  const vacantAdmin = vacantDirector + vacantDeputy;
+  const j18PaidAdmin = adminActual + vacantAdmin;
   const criteriaDirector = r.criteria_director;
   const criteriaDeputy = r.criteria_deputy;
   const criteriaAdmin = criteriaDirector + criteriaDeputy;
-  const diffAdmin = adminActual - criteriaAdmin;
+  const diffAdmin = j18PaidAdmin - criteriaAdmin;
 
   const defaultVacantTeacher = Math.max(0, r.j18_paid_teacher - r.actual_teacher);
   const actualTeacher = override?.actual_teacher ?? r.actual_teacher;
   const vacantTeacher = override?.vacant_teacher ?? defaultVacantTeacher;
   const j18PaidTeacher = actualTeacher + vacantTeacher;
   const criteriaTeacher = override?.criteria_teacher ?? r.criteria_teacher;
-  const diffTeacher = actualTeacher - criteriaTeacher;
+  const diffTeacher = j18PaidTeacher - criteriaTeacher;
 
   const royalDecreeTeacher = override?.royal_decree_teacher ?? r.royal_decree_teacher;
   const contractTeacher = override?.contract_teacher ?? r.contract_teacher;
@@ -158,6 +176,8 @@ export function computeOverallSchool(
     actualDeputy,
     vacantDeputy,
     adminActual,
+    vacantAdmin,
+    j18PaidAdmin,
     criteriaDirector,
     criteriaDeputy,
     criteriaAdmin,
@@ -191,16 +211,18 @@ export function combineComputedOverallSchools(
   const actualDeputy = sum((x) => x.actualDeputy);
   const vacantDeputy = sum((x) => x.vacantDeputy);
   const adminActual = actualDirector + actualDeputy;
+  const vacantAdmin = vacantDirector + vacantDeputy;
+  const j18PaidAdmin = adminActual + vacantAdmin;
   const criteriaDirector = sum((x) => x.criteriaDirector);
   const criteriaDeputy = sum((x) => x.criteriaDeputy);
   const criteriaAdmin = criteriaDirector + criteriaDeputy;
-  const diffAdmin = adminActual - criteriaAdmin;
+  const diffAdmin = j18PaidAdmin - criteriaAdmin;
 
   const actualTeacher = sum((x) => x.actualTeacher);
   const vacantTeacher = sum((x) => x.vacantTeacher);
   const j18PaidTeacher = actualTeacher + vacantTeacher;
   const criteriaTeacher = sum((x) => x.criteriaTeacher);
-  const diffTeacher = actualTeacher - criteriaTeacher;
+  const diffTeacher = j18PaidTeacher - criteriaTeacher;
 
   const royalDecreeTeacher = sum((x) => x.royalDecreeTeacher);
   const contractTeacher = sum((x) => x.contractTeacher);
@@ -223,6 +245,8 @@ export function combineComputedOverallSchools(
     actualDeputy,
     vacantDeputy,
     adminActual,
+    vacantAdmin,
+    j18PaidAdmin,
     criteriaDirector,
     criteriaDeputy,
     criteriaAdmin,

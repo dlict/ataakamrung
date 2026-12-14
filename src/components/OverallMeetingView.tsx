@@ -652,8 +652,11 @@ export function OverallMeetingView({
         acc.students += x.studentsCount;
         acc.rooms += x.classroomsCount;
         acc.dir += x.actualDirector;
+        acc.vacDir += x.vacantDirector;
         acc.dep += x.actualDeputy;
+        acc.vacDep += x.vacantDeputy;
         acc.admin += x.adminActual;
+        acc.vacAdmin += x.vacantAdmin;
         acc.critDir += x.criteriaDirector;
         acc.critDep += x.criteriaDeputy;
         acc.critAdmin += x.criteriaAdmin;
@@ -675,8 +678,11 @@ export function OverallMeetingView({
         students: 0,
         rooms: 0,
         dir: 0,
+        vacDir: 0,
         dep: 0,
+        vacDep: 0,
         admin: 0,
+        vacAdmin: 0,
         critDir: 0,
         critDep: 0,
         critAdmin: 0,
@@ -2305,8 +2311,20 @@ export function OverallMeetingView({
                       </td>
 
                       {/* Col 8: รวมบริหาร */}
-                      <td className={`${cellPad} text-center font-mono-num font-semibold text-[#111827]`}>
+                      <td
+                        className={`${cellPad} text-center font-mono-num font-semibold text-[#111827]`}
+                        title={
+                          data.vacantAdmin > 0
+                            ? `รวมถือจ่ายบริหาร ${data.j18PaidAdmin} (ครอง ${data.adminActual} + ว่าง ${data.vacantAdmin})`
+                            : undefined
+                        }
+                      >
                         {formatNumber(data.adminActual)}
+                        {data.vacantAdmin > 0 && (
+                          <span className="ml-1 text-[11px] font-medium text-[#D97706]">
+                            (+ว่าง{data.vacantAdmin})
+                          </span>
+                        )}
                       </td>
 
                       {/* Col 9: เกณฑ์บริหาร (ผอ./รอง) */}
@@ -2319,6 +2337,7 @@ export function OverallMeetingView({
 
                       {/* Col 10: ขาด/เกิน บริหาร */}
                       <td
+                        title={`ถือจ่ายบริหาร ${data.j18PaidAdmin} − เกณฑ์บริหาร ${data.criteriaAdmin}`}
                         className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num ${getDiffCellStyle(
                           data.diffAdmin
                         )}`}
@@ -2359,6 +2378,7 @@ export function OverallMeetingView({
 
                       {/* Col 15: ขาด/เกิน ครู */}
                       <td
+                        title={`รวมถือจ่าย ${data.j18PaidTeacher} − เกณฑ์ครู ว23 ${data.criteriaTeacher}`}
                         className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num ${getDiffCellStyle(
                           data.diffTeacher
                         )}`}
@@ -2433,14 +2453,36 @@ export function OverallMeetingView({
                     {formatNumber(grandTotals.rooms)}
                   </td>
 
-                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num whitespace-nowrap">
                     {formatNumber(grandTotals.dir)}
+                    {grandTotals.vacDir > 0 && (
+                      <span className="ml-1 text-[11px] font-medium text-[#B45309]">
+                        (+ว่าง{grandTotals.vacDir})
+                      </span>
+                    )}
                   </td>
-                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num whitespace-nowrap">
                     {formatNumber(grandTotals.dep)}
+                    {grandTotals.vacDep > 0 && (
+                      <span className="ml-1 text-[11px] font-medium text-[#B45309]">
+                        (+ว่าง{grandTotals.vacDep})
+                      </span>
+                    )}
                   </td>
-                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
+                  <td
+                    className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num whitespace-nowrap"
+                    title={
+                      grandTotals.vacAdmin > 0
+                        ? `รวมถือจ่ายบริหาร ${grandTotals.admin + grandTotals.vacAdmin} (ครอง ${grandTotals.admin} + ว่าง ${grandTotals.vacAdmin})`
+                        : undefined
+                    }
+                  >
                     {formatNumber(grandTotals.admin)}
+                    {grandTotals.vacAdmin > 0 && (
+                      <span className="ml-1 text-[11px] font-medium text-[#B45309]">
+                        (+ว่าง{grandTotals.vacAdmin})
+                      </span>
+                    )}
                   </td>
                   <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num whitespace-nowrap">
                     {formatNumber(grandTotals.critAdmin)}{' '}
@@ -2565,10 +2607,12 @@ export function OverallMeetingView({
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#4B5563] tabular-nums">
                     <span>
-                      บริหาร {data.adminActual}/{data.criteriaAdmin} ({formatSigned(data.diffAdmin)})
+                      บริหาร {data.adminActual}
+                      {data.vacantAdmin > 0 ? ` (+ว่าง${data.vacantAdmin})` : ''}/{data.criteriaAdmin} (
+                      {formatSigned(data.diffAdmin)})
                     </span>
                     <span>
-                      ครู {data.actualTeacher}/{data.criteriaTeacher} ({formatSigned(data.diffTeacher)})
+                      ครูถือจ่าย {data.j18PaidTeacher}/{data.criteriaTeacher} ({formatSigned(data.diffTeacher)})
                     </span>
                     <span>
                       พรก.{data.royalDecreeTeacher} + จ้าง{data.contractTeacher}

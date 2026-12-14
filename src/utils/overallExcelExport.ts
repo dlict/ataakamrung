@@ -270,8 +270,10 @@ export async function exportOverallStaffingExcel(
             ? zebraFillArgb
             : 'FFFFFFFF';
 
-    const dirSuffix = d.vacantDirector > 0 ? ` (+ว่าง${d.vacantDirector})` : '';
-    const depSuffix = d.vacantDeputy > 0 ? ` (+ว่าง${d.vacantDeputy})` : '';
+    const dirFmt = d.vacantDirector > 0 ? `#,##0" (+ว่าง${d.vacantDirector})"` : '#,##0';
+    const depFmt = d.vacantDeputy > 0 ? `#,##0" (+ว่าง${d.vacantDeputy})"` : '#,##0';
+    const adminFmt = d.vacantAdmin > 0 ? `#,##0" (+ว่าง${d.vacantAdmin})"` : '#,##0';
+    const critAdminFmt = `#,##0" (${d.criteriaDirector}/${d.criteriaDeputy})"`;
 
     const setCell = (col: number, val: ExcelJS.CellValue, align: 'left' | 'center' | 'right', numFmt?: string) => {
       const cell = row.getCell(col);
@@ -315,30 +317,24 @@ export async function exportOverallStaffingExcel(
       const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
       setCell(4, { formula: `SUM(D${startR}:D${endR})`, result: d.studentsCount }, 'center', '#,##0');
       setCell(5, { formula: `SUM(E${startR}:E${endR})`, result: d.classroomsCount }, 'center', '#,##0');
-      setCell(6, { formula: `SUM(F${startR}:F${endR})`, result: d.actualDirector }, 'center', '#,##0');
-      setCell(7, { formula: `SUM(G${startR}:G${endR})`, result: d.actualDeputy }, 'center', '#,##0');
-      setCell(8, { formula: `SUM(H${startR}:H${endR})`, result: d.adminActual }, 'center', '#,##0');
+      setCell(6, { formula: `SUM(F${startR}:F${endR})`, result: d.actualDirector }, 'center', dirFmt);
+      setCell(7, { formula: `SUM(G${startR}:G${endR})`, result: d.actualDeputy }, 'center', depFmt);
+      setCell(8, { formula: `SUM(H${startR}:H${endR})`, result: d.adminActual }, 'center', adminFmt);
+      setCell(9, { formula: `SUM(I${startR}:I${endR})`, result: d.criteriaAdmin }, 'center', critAdminFmt);
+      const diffAdminCell = setCell(10, { formula: `SUM(J${startR}:J${endR})`, result: d.diffAdmin }, 'center');
+      setSignedTone(diffAdminCell, d.diffAdmin);
     } else {
       setCell(4, d.studentsCount, 'center', '#,##0');
       setCell(5, d.classroomsCount, 'center', '#,##0');
-      setCell(
-        6,
-        dirSuffix ? `${d.actualDirector}${dirSuffix}` : d.actualDirector,
-        'center',
-        dirSuffix ? undefined : '#,##0'
-      );
-      setCell(
-        7,
-        depSuffix ? `${d.actualDeputy}${depSuffix}` : d.actualDeputy,
-        'center',
-        depSuffix ? undefined : '#,##0'
-      );
-      setCell(8, { formula: `F${rowNum}+G${rowNum}`, result: d.adminActual }, 'center', '#,##0');
+      setCell(6, d.actualDirector, 'center', dirFmt);
+      setCell(7, d.actualDeputy, 'center', depFmt);
+      setCell(8, { formula: `F${rowNum}+G${rowNum}`, result: d.adminActual }, 'center', adminFmt);
+      setCell(9, d.criteriaAdmin, 'center', critAdminFmt);
+      const adminFormula =
+        d.vacantAdmin > 0 ? `H${rowNum}+${d.vacantAdmin}-I${rowNum}` : `H${rowNum}-I${rowNum}`;
+      const diffAdminCell = setCell(10, { formula: adminFormula, result: d.diffAdmin }, 'center');
+      setSignedTone(diffAdminCell, d.diffAdmin);
     }
-
-    setCell(9, `${d.criteriaAdmin} (${d.criteriaDirector}/${d.criteriaDeputy})`, 'center');
-    const diffAdminCell = setCell(10, d.diffAdmin, 'center');
-    setSignedTone(diffAdminCell, d.diffAdmin);
 
     if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
       const startR = opts.formulaSourceRows[0];
@@ -359,7 +355,7 @@ export async function exportOverallStaffingExcel(
 
     const diffTeaCell = setCell(
       15,
-      { formula: `K${rowNum}-N${rowNum}`, result: d.diffTeacher },
+      { formula: `M${rowNum}-N${rowNum}`, result: d.diffTeacher },
       'center'
     );
     setSignedTone(diffTeaCell, d.diffTeacher);
@@ -482,8 +478,11 @@ export async function exportOverallStaffingExcel(
       acc.students += x.studentsCount;
       acc.rooms += x.classroomsCount;
       acc.dir += x.actualDirector;
+      acc.vacDir += x.vacantDirector;
       acc.dep += x.actualDeputy;
+      acc.vacDep += x.vacantDeputy;
       acc.admin += x.adminActual;
+      acc.vacAdmin += x.vacantAdmin;
       acc.critDir += x.criteriaDirector;
       acc.critDep += x.criteriaDeputy;
       acc.critAdmin += x.criteriaAdmin;
@@ -505,8 +504,11 @@ export async function exportOverallStaffingExcel(
       students: 0,
       rooms: 0,
       dir: 0,
+      vacDir: 0,
       dep: 0,
+      vacDep: 0,
       admin: 0,
+      vacAdmin: 0,
       critDir: 0,
       critDep: 0,
       critAdmin: 0,
@@ -556,6 +558,7 @@ export async function exportOverallStaffingExcel(
     6: grandTotals.dir,
     7: grandTotals.dep,
     8: grandTotals.admin,
+    9: grandTotals.critAdmin,
     10: grandTotals.diffAdmin,
     11: grandTotals.tea,
     12: grandTotals.vacTea,
@@ -576,9 +579,6 @@ export async function exportOverallStaffingExcel(
         }),
   };
 
-  grandRow.getCell(9).value = `${grandTotals.critAdmin} (${grandTotals.critDir}/${grandTotals.critDep})`;
-  grandRow.getCell(9).alignment = { vertical: 'middle', horizontal: 'center' };
-
   const signedCols = new Set(with73 ? [10, 15, 20, 21] : [10, 15, 19]);
 
   for (let c = 1; c <= totalCols; c += 1) {
@@ -591,11 +591,15 @@ export async function exportOverallStaffingExcel(
       left: dataCellBorder.left ?? { style: 'thin', color: { argb: 'FF93C5FD' } },
       right: dataCellBorder.right ?? { style: 'thin', color: { argb: 'FF93C5FD' } },
     };
-    if (c >= 4 && c !== 9) {
+    if (c >= 4) {
       const colLetter = COL_LETTERS[c - 1];
       const resVal = numericTotalValues[c] ?? 0;
-      if (c === 15) {
-        cell.value = { formula: `K${totalRowNum}-N${totalRowNum}`, result: resVal };
+      if (c === 8) {
+        cell.value = { formula: `F${totalRowNum}+G${totalRowNum}`, result: resVal };
+      } else if (c === 13) {
+        cell.value = { formula: `K${totalRowNum}+L${totalRowNum}`, result: resVal };
+      } else if (c === 15) {
+        cell.value = { formula: `M${totalRowNum}-N${totalRowNum}`, result: resVal };
       } else if (c === 18) {
         cell.value = { formula: `P${totalRowNum}+Q${totalRowNum}`, result: resVal };
       } else if (with73 && c === 20) {
@@ -604,8 +608,6 @@ export async function exportOverallStaffingExcel(
         cell.value = { formula: `O${totalRowNum}+T${totalRowNum}`, result: resVal };
       } else if (!with73 && c === 19) {
         cell.value = { formula: `O${totalRowNum}+R${totalRowNum}`, result: resVal };
-      } else if (c === 6 || c === 7) {
-        cell.value = resVal;
       } else {
         cell.value = { formula: buildLeafSumFormula(colLetter), result: resVal };
       }
@@ -619,6 +621,14 @@ export async function exportOverallStaffingExcel(
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFBBF7D0' } };
           cell.font = { ...cell.font, color: { argb: 'FF14532D' } };
         }
+      } else if (c === 6 && grandTotals.vacDir > 0) {
+        cell.numFmt = `#,##0" (+ว่าง${grandTotals.vacDir})"`;
+      } else if (c === 7 && grandTotals.vacDep > 0) {
+        cell.numFmt = `#,##0" (+ว่าง${grandTotals.vacDep})"`;
+      } else if (c === 8 && grandTotals.vacAdmin > 0) {
+        cell.numFmt = `#,##0" (+ว่าง${grandTotals.vacAdmin})"`;
+      } else if (c === 9) {
+        cell.numFmt = `#,##0" (${grandTotals.critDir}/${grandTotals.critDep})"`;
       } else {
         cell.numFmt = '#,##0';
       }
