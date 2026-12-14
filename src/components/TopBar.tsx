@@ -10,6 +10,7 @@ interface TopBarProps {
 const NAV_ITEMS: { id: ActiveTab; label: string }[] = [
   { id: 'overview', label: 'ภาพรวม' },
   { id: 'schools', label: 'รายชื่อโรงเรียน' },
+  { id: 'overall-meeting', label: 'อัตรากำลังภาพรวม' },
   { id: 'student-breakdowns', label: 'นักเรียนแยกชั้น' },
   { id: 'workload', label: 'ปริมาณงานสถานศึกษา' },
   { id: 'compare-schools', label: 'เทียบโรงเรียน' },
@@ -19,7 +20,7 @@ const NAV_ITEMS: { id: ActiveTab; label: string }[] = [
 export function TopBar({ activeTab, onTabChange, onOpenUpload }: TopBarProps) {
   return (
     <header className="sticky top-0 z-30 border-b border-[#E5E7EB] bg-white/95 backdrop-blur-sm print:hidden">
-      <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-4 px-4 sm:gap-6 sm:px-6 lg:px-8">
+      <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-3 px-4 sm:gap-5 sm:px-6 lg:px-8">
         <button
           type="button"
           onClick={() => onTabChange('overview')}
@@ -30,7 +31,7 @@ export function TopBar({ activeTab, onTabChange, onOpenUpload }: TopBarProps) {
 
         <nav
           aria-label="หลัก"
-          className="hidden md:flex items-center gap-3.5 lg:gap-5 text-[15px] font-medium"
+          className="hidden md:flex items-center gap-2.5 lg:gap-4 text-[14px] lg:text-[15px] font-medium overflow-x-auto"
         >
           {NAV_ITEMS.map((item) => {
             const isActive = activeTab === item.id;
@@ -39,7 +40,7 @@ export function TopBar({ activeTab, onTabChange, onOpenUpload }: TopBarProps) {
                 key={item.id}
                 type="button"
                 onClick={() => onTabChange(item.id)}
-                className={`relative py-5 text-[15px] transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E3A8A] ${
+                className={`relative py-5 text-[14px] lg:text-[15px] transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E3A8A] ${
                   isActive
                     ? 'font-semibold text-[#111827]'
                     : 'text-[#6B7280] hover:text-[#111827]'

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ComparePeriodsView } from './components/ComparePeriodsView';
 import { CompareSchoolsView } from './components/CompareSchoolsView';
+import { OverallMeetingView } from './components/OverallMeetingView';
 import { OverviewView } from './components/OverviewView';
 import { SchoolDetailDrawer } from './components/SchoolDetailDrawer';
 import { SchoolsTableView } from './components/SchoolsTableView';
@@ -529,6 +530,22 @@ export default function App() {
                 compareCodes={compareSchoolCodes}
                 onToggleCompareCode={handleToggleCompareCode}
                 onGoToCompare={() => setActiveTab('compare-schools')}
+              />
+            )}
+
+            {activeTab === 'overall-meeting' && (
+              <OverallMeetingView
+                records={filteredRecords}
+                allPeriodRecords={records}
+                periods={periods}
+                selectedPeriodId={selectedPeriodId}
+                onSelectPeriod={setSelectedPeriodId}
+                periodLabel={currentPeriodLabel}
+                buddhistYear={currentPeriod?.buddhist_year}
+                districts={districts}
+                selectedDistrict={selectedDistrict}
+                onSelectDistrict={setSelectedDistrict}
+                onSelectSchool={setSelectedSchool}
               />
             )}
 

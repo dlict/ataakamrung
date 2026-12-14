@@ -1,0 +1,546 @@
+import ExcelJS from 'exceljs';
+import type { ComputedOverallSchool, OverallDisplayRow } from './overallStaffingModel';
+
+export interface OverallExcelExportOptions {
+  periodLabel: string;
+  buddhistYear?: number;
+  districtFilter?: string;
+  statusLabel?: string;
+  zebraStripes?: boolean;
+  totalSchoolsCount: number;
+}
+
+const THIN_BORDER: Partial<ExcelJS.Borders> = {
+  top: { style: 'thin', color: { argb: 'FFD1D5DB' } },
+  left: { style: 'thin', color: { argb: 'FFD1D5DB' } },
+  bottom: { style: 'thin', color: { argb: 'FFD1D5DB' } },
+  right: { style: 'thin', color: { argb: 'FFD1D5DB' } },
+};
+
+const GROUP_HEADER_BORDER: Partial<ExcelJS.Borders> = {
+  top: { style: 'thin', color: { argb: 'FF9CA3AF' } },
+  left: { style: 'thin', color: { argb: 'FF9CA3AF' } },
+  bottom: { style: 'thin', color: { argb: 'FF9CA3AF' } },
+  right: { style: 'thin', color: { argb: 'FF9CA3AF' } },
+};
+
+const COL_LETTERS = [
+  'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J',
+  'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S',
+] as const;
+
+export async function exportOverallStaffingExcel(
+  displayRows: readonly OverallDisplayRow[],
+  uniqueSchools: readonly ComputedOverallSchool[],
+  options: OverallExcelExportOptions
+): Promise<void> {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'สพป.แม่ฮ่องสอน เขต 1';
+  workbook.created = new Date();
+  workbook.calcProperties.fullCalcOnLoad = true;
+
+  const sheet = workbook.addWorksheet('อัตรากำลังภาพรวม', {
+    views: [{ state: 'frozen', xSplit: 3, ySplit: 4 }],
+    pageSetup: {
+      paperSize: 9,
+      orientation: 'landscape',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0,
+      margins: {
+        left: 0.3,
+        right: 0.3,
+        top: 0.35,
+        bottom: 0.35,
+        header: 0.15,
+        footer: 0.15,
+      },
+    },
+  });
+
+  const widths = [
+    6.5,  // A: ที่
+    34,   // B: โรงเรียน / รหัส
+    16,   // C: อำเภอ
+    11.5, // D: จำนวนนักเรียน
+    9,    // E: ห้อง ว23
+    10,   // F: ผอ. (ครอง)
+    11,   // G: รอง ผอ. (ครอง)
+    10,   // H: รวมบริหาร
+    14,   // I: เกณฑ์บริหาร (ผอ./รอง)
+    12,   // J: ขาด/เกิน บริหาร
+    10,   // K: ครู (ครอง)
+    10,   // L: ครู (ว่าง)
+    10.5, // M: รวมถือจ่าย
+    11,   // N: เกณฑ์ครู ว23
+    11.5, // O: ขาด/เกิน ครู
+    11.5, // P: ลูกจ้าง มีอยู่จริง
+    11,   // Q: เกณฑ์ ลูกจ้าง
+    12,   // R: ขาด/เกิน ลูกจ้าง
+    15,   // S: รวมสภาพจริง (ครู+ลูกจ้าง)
+  ];
+  widths.forEach((w, idx) => {
+    sheet.getColumn(idx + 1).width = w;
+  });
+
+  const yearLabel = options.buddhistYear ? `ปี พ.ศ. ${options.buddhistYear}` : options.periodLabel;
+  const districtText =
+    options.districtFilter && options.districtFilter !== 'all'
+      ? `อำเภอ${options.districtFilter}`
+      : 'ทุกอำเภอ';
+
+  // Row 1: Title
+  sheet.mergeCells('A1:S1');
+  const titleCell = sheet.getCell('A1');
+  titleCell.value = `ตารางสรุปอัตรากำลังภาพรวม ${yearLabel} · สพป.แม่ฮ่องสอน เขต 1`;
+  titleCell.font = { name: 'TH Sarabun New', size: 18, bold: true, color: { argb: 'FF111827' } };
+  titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
+  sheet.getRow(1).height = 28;
+
+  // Row 2: Subtitle
+  sheet.mergeCells('A2:S2');
+  const subCell = sheet.getCell('A2');
+  subCell.value = `งวด ${options.periodLabel} · ${districtText}${
+    options.statusLabel ? ` · ${options.statusLabel}` : ''
+  } · แสดง ${options.totalSchoolsCount} โรงเรียน`;
+  subCell.font = { name: 'TH Sarabun New', size: 14, color: { argb: 'FF4B5563' } };
+  subCell.alignment = { vertical: 'middle', horizontal: 'left' };
+  sheet.getRow(2).height = 22;
+
+  // Row 3: Tier 1 Group Headers
+  const tier1Groups: Array<{ range: string; label: string; fillArgb: string }> = [
+    { range: 'A3:E3', label: 'ข้อมูลพื้นฐานสถานศึกษา', fillArgb: 'FFEBF3FA' },
+    { range: 'F3:J3', label: 'ฝ่ายบริหารสถานศึกษา', fillArgb: 'FFE8F0FE' },
+    { range: 'K3:O3', label: 'ครูผู้สอน', fillArgb: 'FFEBF3FA' },
+    { range: 'P3:R3', label: 'ลูกจ้าง / สนับสนุน (ข้อ 7.3)', fillArgb: 'FFE8F0FE' },
+    { range: 'S3:S3', label: 'สภาพจริง', fillArgb: 'FFE2E8F0' },
+  ];
+  for (const grp of tier1Groups) {
+    if (grp.range.includes(':') && grp.range.split(':')[0] !== grp.range.split(':')[1]) {
+      sheet.mergeCells(grp.range);
+    }
+    const startRef = grp.range.split(':')[0];
+    const cell = sheet.getCell(startRef);
+    cell.value = grp.label;
+    cell.font = { name: 'TH Sarabun New', size: 14, bold: true, color: { argb: 'FF1E3A8A' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+  }
+  for (let c = 1; c <= 19; c += 1) {
+    const cell = sheet.getCell(3, c);
+    const fillArgb =
+      c <= 5 ? 'FFEBF3FA' : c <= 10 ? 'FFE8F0FE' : c <= 15 ? 'FFEBF3FA' : c <= 18 ? 'FFE8F0FE' : 'FFE2E8F0';
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
+    cell.border = GROUP_HEADER_BORDER;
+  }
+  sheet.getRow(3).height = 24;
+
+  // Row 4: Tier 2 Column Headers
+  const colHeaders = [
+    'ที่',
+    'โรงเรียน / รหัส',
+    'อำเภอ',
+    'จำนวน\nนักเรียน',
+    'ห้อง\nว23',
+    'ผอ.\n(ครอง)',
+    'รอง ผอ.\n(ครอง)',
+    'รวม\nบริหาร',
+    'เกณฑ์บริหาร\n(ผอ./รอง)',
+    'ขาด/เกิน\nบริหาร',
+    'ครู\n(ครอง)',
+    'ครู\n(ว่าง)',
+    'รวม\nถือจ่าย',
+    'เกณฑ์ครู\nว23',
+    'ขาด/เกิน\nครู',
+    'ลูกจ้าง\nมีอยู่จริง',
+    'เกณฑ์\nลูกจ้าง',
+    'ขาด/เกิน\nลูกจ้าง',
+    'รวมสภาพจริง\n(ครู+ลูกจ้าง)',
+  ];
+  colHeaders.forEach((h, idx) => {
+    const cell = sheet.getCell(4, idx + 1);
+    cell.value = h;
+    cell.font = { name: 'TH Sarabun New', size: 13, bold: true, color: { argb: 'FF111827' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+    cell.border = GROUP_HEADER_BORDER;
+  });
+  sheet.getRow(4).height = 34;
+
+  const firstDataRow = 5;
+  let currentRow = firstDataRow;
+  let leafDisplayIndex = 0;
+
+  // Notice: when a group_summary is expanded, its main_only + branch rows follow right below it.
+  // To avoid double-counting in the Excel Grand Total row, any group_summary whose expanded === true
+  // uses row-sum or marks leaf rows; we sum ONLY leaf rows (collapsed group_summary, main_only, branch, standalone).
+  const leafRowNumbers: number[] = [];
+
+  function writeDataRow(
+    rowNum: number,
+    opts: {
+      seqLabel: string | number;
+      nameLine: string;
+      district: string;
+      data: ComputedOverallSchool;
+      rowTone: 'normal' | 'zebra' | 'main_only' | 'branch' | 'group_expanded';
+      isLeaf: boolean;
+      formulaSourceRows?: number[];
+    }
+  ) {
+    const d = opts.data;
+    const row = sheet.getRow(rowNum);
+    row.height = 24;
+    if (opts.isLeaf) {
+      leafRowNumbers.push(rowNum);
+    }
+
+    const baseFillArgb =
+      opts.rowTone === 'main_only' || opts.rowTone === 'branch'
+        ? 'FFFEF9C3'
+        : opts.rowTone === 'group_expanded'
+          ? 'FFF1F5F9'
+          : opts.rowTone === 'zebra'
+            ? 'FFF8FAFC'
+            : 'FFFFFFFF';
+
+    const dirSuffix = d.vacantDirector > 0 ? ` (+ว่าง${d.vacantDirector})` : '';
+    const depSuffix = d.vacantDeputy > 0 ? ` (+ว่าง${d.vacantDeputy})` : '';
+
+    const setCell = (col: number, val: ExcelJS.CellValue, align: 'left' | 'center' | 'right', numFmt?: string) => {
+      const cell = row.getCell(col);
+      cell.value = val;
+      cell.font = {
+        name: 'TH Sarabun New',
+        size: 13,
+        bold: opts.rowTone === 'group_expanded' || col === 8 || col === 10 || col === 15 || col === 19,
+        color: { argb: 'FF111827' },
+      };
+      cell.alignment = { vertical: 'middle', horizontal: align, wrapText: col === 2 };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: baseFillArgb } };
+      cell.border = THIN_BORDER;
+      if (numFmt) cell.numFmt = numFmt;
+      return cell;
+    };
+
+    const setSignedTone = (cell: ExcelJS.Cell, value: number) => {
+      if (value < 0) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+        cell.font = { ...cell.font, bold: true, color: { argb: 'FFB91C1C' } };
+      } else if (value > 0) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+        cell.font = { ...cell.font, bold: true, color: { argb: 'FF15803D' } };
+      }
+      cell.numFmt = '+#,##0;-#,##0;0';
+    };
+
+    setCell(1, opts.seqLabel, 'center');
+    setCell(2, opts.nameLine, 'left');
+    setCell(3, opts.district, 'center');
+
+    if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
+      const startR = opts.formulaSourceRows[0];
+      const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
+      setCell(4, { formula: `SUM(D${startR}:D${endR})`, result: d.studentsCount }, 'right', '#,##0');
+      setCell(5, { formula: `SUM(E${startR}:E${endR})`, result: d.classroomsCount }, 'right', '#,##0');
+      setCell(6, { formula: `SUM(F${startR}:F${endR})`, result: d.actualDirector }, 'right', '#,##0');
+      setCell(7, { formula: `SUM(G${startR}:G${endR})`, result: d.actualDeputy }, 'right', '#,##0');
+    } else {
+      setCell(4, d.studentsCount, 'right', '#,##0');
+      setCell(5, d.classroomsCount, 'right', '#,##0');
+      setCell(
+        6,
+        dirSuffix ? `${d.actualDirector}${dirSuffix}` : d.actualDirector,
+        'right',
+        dirSuffix ? undefined : '#,##0'
+      );
+      setCell(
+        7,
+        depSuffix ? `${d.actualDeputy}${depSuffix}` : d.actualDeputy,
+        'right',
+        depSuffix ? undefined : '#,##0'
+      );
+    }
+
+    // Col 8: รวมบริหาร
+    if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
+      const startR = opts.formulaSourceRows[0];
+      const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
+      setCell(8, { formula: `SUM(H${startR}:H${endR})`, result: d.adminActual }, 'right', '#,##0');
+    } else {
+      setCell(8, { formula: `F${rowNum}+G${rowNum}`, result: d.adminActual }, 'right', '#,##0');
+    }
+
+    // Col 9: เกณฑ์บริหาร (ผอ./รอง) — store text label `3 (2/1)` matching visual table
+    setCell(9, `${d.criteriaAdmin} (${d.criteriaDirector}/${d.criteriaDeputy})`, 'center');
+
+    // Col 10: ขาด/เกิน บริหาร
+    const diffAdminCell = setCell(10, d.diffAdmin, 'right');
+    setSignedTone(diffAdminCell, d.diffAdmin);
+
+    // Col 11-15: ครูผู้สอน
+    if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
+      const startR = opts.formulaSourceRows[0];
+      const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
+      setCell(11, { formula: `SUM(K${startR}:K${endR})`, result: d.actualTeacher }, 'right', '#,##0');
+      setCell(12, { formula: `SUM(L${startR}:L${endR})`, result: d.vacantTeacher }, 'right', '#,##0');
+      setCell(13, { formula: `K${rowNum}+L${rowNum}`, result: d.j18PaidTeacher }, 'right', '#,##0');
+      setCell(14, { formula: `SUM(N${startR}:N${endR})`, result: d.criteriaTeacher }, 'right', '#,##0');
+    } else {
+      setCell(11, d.actualTeacher, 'right', '#,##0');
+      const vacCell = setCell(12, d.vacantTeacher, 'right', '#,##0');
+      if (d.vacantTeacher > 0) {
+        vacCell.font = { ...vacCell.font, bold: true, color: { argb: 'FFB45309' } };
+      }
+      setCell(13, { formula: `K${rowNum}+L${rowNum}`, result: d.j18PaidTeacher }, 'right', '#,##0');
+      setCell(14, d.criteriaTeacher, 'right', '#,##0');
+    }
+
+    const diffTeaCell = setCell(
+      15,
+      { formula: `K${rowNum}-N${rowNum}`, result: d.diffTeacher },
+      'right'
+    );
+    setSignedTone(diffTeaCell, d.diffTeacher);
+
+    // Col 16-18: ลูกจ้าง / สนับสนุน (ข้อ 7.3)
+    if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
+      const startR = opts.formulaSourceRows[0];
+      const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
+      setCell(16, { formula: `SUM(P${startR}:P${endR})`, result: d.supportActual }, 'right', '#,##0');
+      setCell(17, { formula: `SUM(Q${startR}:Q${endR})`, result: d.supportCriteria }, 'right', '#,##0');
+    } else {
+      setCell(16, d.supportActual, 'right', '#,##0');
+      setCell(17, d.supportCriteria, 'right', '#,##0');
+    }
+    const diffSupportCell = setCell(
+      18,
+      { formula: `P${rowNum}-Q${rowNum}`, result: d.diffSupport },
+      'right'
+    );
+    setSignedTone(diffSupportCell, d.diffSupport);
+
+    // Col 19: รวมสภาพจริง (ครู+ลูกจ้าง)
+    const realityCell = setCell(
+      19,
+      { formula: `O${rowNum}+R${rowNum}`, result: d.realityTotal },
+      'right'
+    );
+    setSignedTone(realityCell, d.realityTotal);
+  }
+
+  for (const rowItem of displayRows) {
+    if (rowItem.kind === 'group_summary') {
+      leafDisplayIndex += 1;
+      const isZebra = Boolean(options.zebraStripes) && leafDisplayIndex % 2 === 0;
+      const branchLabel = `รวม ${rowItem.branches.length} สาขา`;
+      if (rowItem.expanded) {
+        const subRowStart = currentRow + 1;
+        const subRowEnd = currentRow + 1 + rowItem.branches.length;
+        const subRows: number[] = [];
+        for (let r = subRowStart; r <= subRowEnd; r += 1) subRows.push(r);
+        writeDataRow(currentRow, {
+          seqLabel: rowItem.main.isFlagged ? `*${rowItem.main.seqNo}` : rowItem.main.seqNo,
+          nameLine: `${rowItem.main.schoolName} (${rowItem.main.schoolCode} · ${branchLabel})`,
+          district: rowItem.main.district,
+          data: rowItem.combined,
+          rowTone: 'group_expanded',
+          isLeaf: false,
+          formulaSourceRows: subRows,
+        });
+      } else {
+        writeDataRow(currentRow, {
+          seqLabel: rowItem.main.isFlagged ? `*${rowItem.main.seqNo}` : rowItem.main.seqNo,
+          nameLine: `${rowItem.main.schoolName} (${rowItem.main.schoolCode} · ${branchLabel})`,
+          district: rowItem.main.district,
+          data: rowItem.combined,
+          rowTone: isZebra ? 'zebra' : 'normal',
+          isLeaf: true,
+        });
+      }
+      currentRow += 1;
+    } else if (rowItem.kind === 'main_only') {
+      writeDataRow(currentRow, {
+        seqLabel: '•',
+        nameLine: `เฉพาะโรงเรียนหลัก: ${rowItem.item.schoolName} (${rowItem.item.schoolCode})`,
+        district: rowItem.item.district,
+        data: rowItem.item,
+        rowTone: 'main_only',
+        isLeaf: true,
+      });
+      currentRow += 1;
+    } else if (rowItem.kind === 'branch') {
+      writeDataRow(currentRow, {
+        seqLabel: '↳',
+        nameLine: `สาขา: ${rowItem.item.schoolName} (${rowItem.item.schoolCode})`,
+        district: rowItem.item.district,
+        data: rowItem.item,
+        rowTone: 'branch',
+        isLeaf: true,
+      });
+      currentRow += 1;
+    } else {
+      leafDisplayIndex += 1;
+      const isZebra = Boolean(options.zebraStripes) && leafDisplayIndex % 2 === 0;
+      writeDataRow(currentRow, {
+        seqLabel: rowItem.item.isFlagged ? `*${rowItem.item.seqNo}` : rowItem.item.seqNo,
+        nameLine: `${rowItem.item.schoolName} (${rowItem.item.schoolCode})`,
+        district: rowItem.item.district,
+        data: rowItem.item,
+        rowTone: isZebra ? 'zebra' : 'normal',
+        isLeaf: true,
+      });
+      currentRow += 1;
+    }
+  }
+
+  // Grand Total Row (computed over uniqueSchools so expanded group headers are never double-counted)
+  const totalRowNum = currentRow;
+  const grandRow = sheet.getRow(totalRowNum);
+  grandRow.height = 26;
+
+  const grandTotals = uniqueSchools.reduce(
+    (acc, x) => {
+      acc.students += x.studentsCount;
+      acc.rooms += x.classroomsCount;
+      acc.dir += x.actualDirector;
+      acc.dep += x.actualDeputy;
+      acc.admin += x.adminActual;
+      acc.critDir += x.criteriaDirector;
+      acc.critDep += x.criteriaDeputy;
+      acc.critAdmin += x.criteriaAdmin;
+      acc.diffAdmin += x.diffAdmin;
+      acc.tea += x.actualTeacher;
+      acc.vacTea += x.vacantTeacher;
+      acc.paidTea += x.j18PaidTeacher;
+      acc.critTea += x.criteriaTeacher;
+      acc.diffTea += x.diffTeacher;
+      acc.supAct += x.supportActual;
+      acc.supCrit += x.supportCriteria;
+      acc.diffSup += x.diffSupport;
+      acc.reality += x.realityTotal;
+      return acc;
+    },
+    {
+      students: 0,
+      rooms: 0,
+      dir: 0,
+      dep: 0,
+      admin: 0,
+      critDir: 0,
+      critDep: 0,
+      critAdmin: 0,
+      diffAdmin: 0,
+      tea: 0,
+      vacTea: 0,
+      paidTea: 0,
+      critTea: 0,
+      diffTea: 0,
+      supAct: 0,
+      supCrit: 0,
+      diffSup: 0,
+      reality: 0,
+    }
+  );
+
+  // Build non-overlapping Excel SUM expression over leafRowNumbers
+  function buildLeafSumFormula(colLetter: string): string {
+    if (leafRowNumbers.length === 0) return '0';
+    const ranges: string[] = [];
+    let start = leafRowNumbers[0];
+    let prev = leafRowNumbers[0];
+    for (let i = 1; i < leafRowNumbers.length; i += 1) {
+      const n = leafRowNumbers[i];
+      if (n === prev + 1) {
+        prev = n;
+      } else {
+        ranges.push(start === prev ? `${colLetter}${start}` : `${colLetter}${start}:${colLetter}${prev}`);
+        start = n;
+        prev = n;
+      }
+    }
+    ranges.push(start === prev ? `${colLetter}${start}` : `${colLetter}${start}:${colLetter}${prev}`);
+    return `SUM(${ranges.join(',')})`;
+  }
+
+  sheet.mergeCells(`A${totalRowNum}:B${totalRowNum}`);
+  grandRow.getCell(1).value = `รวมทั้งหมด (${uniqueSchools.length} โรงเรียน)`;
+  grandRow.getCell(1).alignment = { vertical: 'middle', horizontal: 'left' };
+  grandRow.getCell(3).value = '—';
+  grandRow.getCell(3).alignment = { vertical: 'middle', horizontal: 'center' };
+
+  const numericTotalValues: Record<number, number> = {
+    4: grandTotals.students,
+    5: grandTotals.rooms,
+    6: grandTotals.dir,
+    7: grandTotals.dep,
+    8: grandTotals.admin,
+    10: grandTotals.diffAdmin,
+    11: grandTotals.tea,
+    12: grandTotals.vacTea,
+    13: grandTotals.paidTea,
+    14: grandTotals.critTea,
+    15: grandTotals.diffTea,
+    16: grandTotals.supAct,
+    17: grandTotals.supCrit,
+    18: grandTotals.diffSup,
+    19: grandTotals.reality,
+  };
+
+  grandRow.getCell(9).value = `${grandTotals.critAdmin} (${grandTotals.critDir}/${grandTotals.critDep})`;
+  grandRow.getCell(9).alignment = { vertical: 'middle', horizontal: 'center' };
+
+  for (let c = 1; c <= 19; c += 1) {
+    const cell = grandRow.getCell(c);
+    cell.font = { name: 'TH Sarabun New', size: 14, bold: true, color: { argb: 'FF111827' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3F4F6' } };
+    cell.border = {
+      top: { style: 'medium', color: { argb: 'FF111827' } },
+      bottom: { style: 'double', color: { argb: 'FF111827' } },
+      left: { style: 'thin', color: { argb: 'FFD1D5DB' } },
+      right: { style: 'thin', color: { argb: 'FFD1D5DB' } },
+    };
+    if (c >= 4 && c !== 9) {
+      const colLetter = COL_LETTERS[c - 1];
+      const resVal = numericTotalValues[c] ?? 0;
+      if (c === 15) {
+        cell.value = { formula: `K${totalRowNum}-N${totalRowNum}`, result: resVal };
+      } else if (c === 18) {
+        cell.value = { formula: `P${totalRowNum}-Q${totalRowNum}`, result: resVal };
+      } else if (c === 19) {
+        cell.value = { formula: `O${totalRowNum}+R${totalRowNum}`, result: resVal };
+      } else if (c === 6 || c === 7) {
+        // Columns F and G may contain text suffixes like "(+ว่าง1)" on individual rows; use numeric aggregate directly
+        cell.value = resVal;
+      } else {
+        cell.value = { formula: buildLeafSumFormula(colLetter), result: resVal };
+      }
+      cell.alignment = { vertical: 'middle', horizontal: 'right' };
+      if (c === 10 || c === 15 || c === 18 || c === 19) {
+        cell.numFmt = '+#,##0;-#,##0;0';
+        if (resVal < 0) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+          cell.font = { ...cell.font, color: { argb: 'FFB91C1C' } };
+        } else if (resVal > 0) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+          cell.font = { ...cell.font, color: { argb: 'FF15803D' } };
+        }
+      } else {
+        cell.numFmt = '#,##0';
+      }
+    }
+  }
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  const safePeriod = (options.periodLabel || 'ล่าสุด').replace(/\s+/g, '_');
+  link.download = `อัตรากำลังภาพรวม_${safePeriod}.xlsx`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}

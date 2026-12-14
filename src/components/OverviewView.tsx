@@ -157,6 +157,10 @@ export function OverviewView({
   const deficitPct = (summary.deficitSchools / totalForBar) * 100;
   const balancedPct = (summary.balancedSchools / totalForBar) * 100;
   const surplusPct = (summary.surplusSchools / totalForBar) * 100;
+  const realityTeacherTotal =
+    summary.diffTeacher + summary.royalDecreeTeacher + summary.contractTeacher;
+  const overallTotal =
+    summary.diffTotal + summary.royalDecreeTeacher + summary.contractTeacher;
 
   return (
     <div className="space-y-6">
@@ -221,6 +225,16 @@ export function OverviewView({
             <span className="text-[#D1D5DB]">·</span>
             <span className={getDiffToneClass(summary.diffTeacher)}>
               ครู {formatSigned(summary.diffTeacher)}
+            </span>
+          </p>
+          <p className="mt-1.5 border-t border-[#F3F4F6] pt-1.5 text-xs text-[#4B5563] tabular-nums">
+            สภาพจริงครู{' '}
+            <span className={`font-semibold ${getDiffToneClass(realityTeacherTotal)}`}>
+              {formatSigned(realityTeacherTotal)}
+            </span>{' '}
+            · สภาพรวมทั้งหมด{' '}
+            <span className={`font-semibold ${getDiffToneClass(overallTotal)}`}>
+              {formatSigned(overallTotal)}
             </span>
           </p>
         </div>
@@ -440,7 +454,10 @@ export function OverviewView({
                         )}
                       </span>
                       <span>
-                        ผอ. {formatSigned(d.diffDirector)} · รอง {formatSigned(d.diffDeputy)} · ครู {formatSigned(d.diffTeacher)}
+                        ผอ. {formatSigned(d.diffDirector)} · รอง {formatSigned(d.diffDeputy)} · ครู {formatSigned(d.diffTeacher)} ·{' '}
+                        <span className={`font-medium ${getDiffToneClass(d.diffTotal + d.contractAndRoyal)}`}>
+                          สภาพรวม {formatSigned(d.diffTotal + d.contractAndRoyal)}
+                        </span>
                       </span>
                     </div>
                   </div>

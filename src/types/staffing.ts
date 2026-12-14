@@ -255,7 +255,9 @@ export interface SupabaseStatus {
 export type ActiveTab =
   | 'overview'
   | 'schools'
+  | 'overall-meeting'
   | 'student-breakdowns'
   | 'workload'
   | 'compare-schools'
   | 'compare';
+

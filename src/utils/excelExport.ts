@@ -6,6 +6,7 @@ export interface ExportExcelOptions {
   periodLabel: string;
   periodNote?: string;
   districtFilter?: string;
+  groupBranches?: boolean;
 }
 
 const THIN_BLACK_BORDER: Partial<ExcelJS.Borders> = {
@@ -127,7 +128,10 @@ export async function exportStaffingExcel(
     },
   });
 
-  const groupedRows = buildGroupedRowsWithBranchTotals(records, true);
+  const groupedRows = buildGroupedRowsWithBranchTotals(
+    records,
+    options.groupBranches ?? true
+  );
 
   // Column widths matching reference spreadsheet
   const maxSchoolNameLen = groupedRows.reduce((max, item) => {
