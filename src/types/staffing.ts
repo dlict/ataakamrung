@@ -239,6 +239,9 @@ export interface SupabaseStatus {
   configured: boolean;
   tablesReady: boolean;
   studentBreakdownReady?: boolean;
+  overallStateReady?: boolean;
+  activityLogReady?: boolean;
+  workloadStateReady?: boolean;
   mode: 'supabase' | 'preview';
   message: string;
   diagnostic?: {
@@ -250,6 +253,18 @@ export interface SupabaseStatus {
     errorCode?: string;
     errorDetail?: string;
   };
+}
+
+export interface ActivityLogEntry {
+  id: string;
+  period_id: string | null;
+  action_type: string;
+  target_scope: string;
+  school_code: string;
+  school_name: string;
+  summary: string;
+  details: Record<string, unknown>;
+  created_at: string;
 }
 
 export type ActiveTab =

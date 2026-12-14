@@ -88,12 +88,32 @@ export function SupabaseSetupDrawer({
                   • Key: {status.diagnostic.keySource} ({status.diagnostic.keyKind})
                 </div>
                 {status.tablesReady && (
-                  <div className={status.studentBreakdownReady ? 'text-[#15803D]' : 'text-[#B45309]'}>
-                    • ตารางนักเรียนแยกชั้น (school_student_breakdowns):{' '}
-                    {status.studentBreakdownReady
-                      ? 'สร้างแล้ว พร้อมใช้งาน ✓'
-                      : 'ยังไม่พบตาราง — กรุณาคัดลอก SQL ด้านล่างไปกด Run ใน SQL Editor เพื่อสร้างตารางนี้เพิ่มเติม'}
-                  </div>
+                  <>
+                    <div className={status.studentBreakdownReady ? 'text-[#15803D]' : 'text-[#B45309]'}>
+                      • ตารางนักเรียนแยกชั้น (school_student_breakdowns):{' '}
+                      {status.studentBreakdownReady
+                        ? 'สร้างแล้ว พร้อมใช้งาน ✓'
+                        : 'ยังไม่พบตาราง — กรุณาคัดลอก SQL ด้านล่างไปกด Run ใน SQL Editor'}
+                    </div>
+                    <div className={status.overallStateReady ? 'text-[#15803D]' : 'text-[#B45309]'}>
+                      • ตารางบันทึกค่าจำลองและรูปแบบตาราง (overall_meeting_states):{' '}
+                      {status.overallStateReady
+                        ? 'สร้างแล้ว พร้อมใช้งาน ✓'
+                        : 'ยังไม่พบตาราง — กรุณาคัดลอก SQL ด้านล่างไปกด Run ใน SQL Editor'}
+                    </div>
+                    <div className={status.activityLogReady ? 'text-[#15803D]' : 'text-[#B45309]'}>
+                      • ตารางบันทึก Log การใช้งาน (activity_logs):{' '}
+                      {status.activityLogReady
+                        ? 'สร้างแล้ว พร้อมใช้งาน ✓'
+                        : 'ยังไม่พบตาราง — กรุณาคัดลอก SQL ด้านล่างไปกด Run ใน SQL Editor'}
+                    </div>
+                    <div className={status.workloadStateReady ? 'text-[#15803D]' : 'text-[#B45309]'}>
+                      • ตารางบันทึกแบบรายงานปริมาณงาน (workload_report_states):{' '}
+                      {status.workloadStateReady
+                        ? 'สร้างแล้ว พร้อมใช้งาน ✓'
+                        : 'ยังไม่พบตาราง — กรุณาคัดลอก SQL ด้านล่างไปกด Run ใน SQL Editor'}
+                    </div>
+                  </>
                 )}
                 {status.diagnostic.errorDetail && (
                   <div className="text-[#B91C1C]">

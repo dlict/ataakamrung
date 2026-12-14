@@ -169,3 +169,48 @@ alter table public.school_student_breakdowns enable row level security;
 grant select, insert, update, delete on table public.school_student_breakdowns to service_role;
 revoke all on table public.school_student_breakdowns from anon;
 
+-- Overall Meeting Workspace State (simulation overrides + table layout preferences per period)
+create table if not exists public.overall_meeting_states (
+  period_id uuid primary key references public.report_periods(id) on delete cascade,
+  sim_overrides jsonb not null default '{}'::jsonb,
+  ui_settings jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.overall_meeting_states enable row level security;
+grant select, insert, update, delete on table public.overall_meeting_states to service_role;
+revoke all on table public.overall_meeting_states from anon;
+
+-- Activity & Audit Logs stored in Supabase
+create table if not exists public.activity_logs (
+  id uuid primary key default gen_random_uuid(),
+  period_id uuid references public.report_periods(id) on delete set null,
+  action_type text not null,
+  target_scope text not null default 'overall_meeting',
+  school_code text not null default '',
+  school_name text not null default '',
+  summary text not null,
+  details jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_activity_logs_created_at on public.activity_logs(created_at desc);
+create index if not exists idx_activity_logs_period_id on public.activity_logs(period_id);
+create index if not exists idx_activity_logs_action_type on public.activity_logs(action_type);
+
+alter table public.activity_logs enable row level security;
+grant select, insert, update, delete on table public.activity_logs to service_role;
+revoke all on table public.activity_logs from anon;
+
+-- Workload Report State (replaces browser localStorage with Supabase-only persistence)
+create table if not exists public.workload_report_states (
+  id text primary key default 'default',
+  schools_data jsonb not null default '{}'::jsonb,
+  signoff_meta jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.workload_report_states enable row level security;
+grant select, insert, update, delete on table public.workload_report_states to service_role;
+revoke all on table public.workload_report_states from anon;
+

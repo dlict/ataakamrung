@@ -546,6 +546,8 @@ export default function App() {
                 selectedDistrict={selectedDistrict}
                 onSelectDistrict={setSelectedDistrict}
                 onSelectSchool={setSelectedSchool}
+                supabaseStatus={supabaseStatus}
+                onOpenSetup={() => setIsSetupOpen(true)}
               />
             )}
 

@@ -9,22 +9,41 @@ export interface OverallExcelExportOptions {
   zebraStripes?: boolean;
   includeSection73?: boolean;
   applySection73Criteria?: boolean;
+  borderThickness?: 0 | 1 | 2 | 3;
+  colWidths?: Record<string, number>;
   totalSchoolsCount: number;
 }
 
-const THIN_BORDER: Partial<ExcelJS.Borders> = {
-  top: { style: 'thin', color: { argb: 'FFD1D5DB' } },
-  left: { style: 'thin', color: { argb: 'FFD1D5DB' } },
-  bottom: { style: 'thin', color: { argb: 'FFD1D5DB' } },
-  right: { style: 'thin', color: { argb: 'FFD1D5DB' } },
-};
+function getDataCellBorder(thickness: 0 | 1 | 2 | 3): Partial<ExcelJS.Borders> {
+  if (thickness === 0) {
+    return {
+      bottom: { style: 'hair', color: { argb: 'FFE5E7EB' } },
+    };
+  }
+  const style: ExcelJS.BorderStyle =
+    thickness === 3 ? 'thick' : thickness === 2 ? 'medium' : 'thin';
+  const color =
+    thickness === 3 ? 'FF64748B' : thickness === 2 ? 'FF94A3B8' : 'FFCBD5E1';
+  return {
+    top: { style, color: { argb: color } },
+    left: { style, color: { argb: color } },
+    bottom: { style, color: { argb: color } },
+    right: { style, color: { argb: color } },
+  };
+}
 
-const GROUP_HEADER_BORDER: Partial<ExcelJS.Borders> = {
-  top: { style: 'thin', color: { argb: 'FF9CA3AF' } },
-  left: { style: 'thin', color: { argb: 'FF9CA3AF' } },
-  bottom: { style: 'thin', color: { argb: 'FF9CA3AF' } },
-  right: { style: 'thin', color: { argb: 'FF9CA3AF' } },
-};
+function getHeaderCellBorder(thickness: 0 | 1 | 2 | 3): Partial<ExcelJS.Borders> {
+  const style: ExcelJS.BorderStyle =
+    thickness === 3 ? 'thick' : thickness === 2 ? 'medium' : 'thin';
+  const color =
+    thickness === 3 ? 'FF475569' : thickness === 2 ? 'FF64748B' : 'FF94A3B8';
+  return {
+    top: { style, color: { argb: color } },
+    left: { style, color: { argb: color } },
+    bottom: { style, color: { argb: color } },
+    right: { style, color: { argb: color } },
+  };
+}
 
 const COL_LETTERS = [
   'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J',
@@ -64,32 +83,41 @@ export async function exportOverallStaffingExcel(
     },
   });
 
-  const baseWidths = [
-    6.5,  // A: ที่
-    34,   // B: โรงเรียน / รหัส
-    16,   // C: อำเภอ
-    11.5, // D: จำนวนนักเรียน
-    9,    // E: ห้อง ว23
-    10,   // F: ผอ. (ครอง)
-    11,   // G: รอง ผอ. (ครอง)
-    10,   // H: รวมบริหาร
-    14,   // I: เกณฑ์บริหาร (ผอ./รอง)
-    12,   // J: ขาด/เกิน บริหาร
-    10,   // K: ครู (ครอง)
-    10,   // L: ครู (ว่าง)
-    10.5, // M: รวมถือจ่าย
-    11,   // N: เกณฑ์ครู ว23
-    11.5, // O: ขาด/เกิน ครู
-    10,   // P: พรก.
-    10.5, // Q: อัตราจ้าง
-    11.5, // R: รวมเสริม
-  ];
-  const widths = with73
-    ? [...baseWidths, 11, 12.5, 16] // S: เกณฑ์ 7.3, T: ขาด/เกินอัตราเสริม, U: รวมสภาพจริง
-    : [...baseWidths, 16];          // S: รวมสภาพจริง (ครู+พรก.+จ้าง)
+  const borderThickness: 0 | 1 | 2 | 3 = options.borderThickness ?? 1;
+  const dataCellBorder = getDataCellBorder(borderThickness);
+  const headerCellBorder = getHeaderCellBorder(borderThickness);
 
-  widths.forEach((w, idx) => {
-    sheet.getColumn(idx + 1).width = w;
+  const baseColEntries: Array<[string, number]> = [
+    ['seq', 6.5],
+    ['school', 34],
+    ['district', 16],
+    ['students', 11.5],
+    ['rooms', 9],
+    ['dir', 10],
+    ['dep', 11],
+    ['admin', 10],
+    ['critAdmin', 14],
+    ['diffAdmin', 12],
+    ['tea', 10],
+    ['vacTea', 10],
+    ['paidTea', 10.5],
+    ['critTea', 11],
+    ['diffTea', 11.5],
+    ['royal', 10],
+    ['contract', 10.5],
+    ['supp', 11.5],
+  ];
+  const colEntries: Array<[string, number]> = with73
+    ? [...baseColEntries, ['crit73', 11], ['diffSup', 12.5], ['reality', 16]]
+    : [...baseColEntries, ['reality', 16]];
+
+  colEntries.forEach(([key, defaultW], idx) => {
+    const customPx = options.colWidths?.[key];
+    const excelWidth =
+      typeof customPx === 'number' && Number.isFinite(customPx)
+        ? Math.max(6, Number((customPx / 7.2).toFixed(1)))
+        : defaultW;
+    sheet.getColumn(idx + 1).width = excelWidth;
   });
 
   const yearLabel = options.buddhistYear ? `ปี พ.ศ. ${options.buddhistYear}` : options.periodLabel;
@@ -156,7 +184,7 @@ export async function exportOverallStaffingExcel(
     else if (!with73 && c >= 16 && c <= 18) fillArgb = 'FFE8F0FE';
     else if (c === totalCols) fillArgb = 'FFE2E8F0';
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
-    cell.border = GROUP_HEADER_BORDER;
+    cell.border = headerCellBorder;
   }
   sheet.getRow(3).height = 24;
 
@@ -191,7 +219,7 @@ export async function exportOverallStaffingExcel(
     cell.font = { name: 'TH Sarabun New', size: 13, bold: true, color: { argb: 'FF111827' } };
     cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
-    cell.border = GROUP_HEADER_BORDER;
+    cell.border = headerCellBorder;
   });
   sheet.getRow(4).height = 34;
 
@@ -248,7 +276,7 @@ export async function exportOverallStaffingExcel(
       };
       cell.alignment = { vertical: 'middle', horizontal: align, wrapText: col === 2 };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: baseFillArgb } };
-      cell.border = THIN_BORDER;
+      cell.border = dataCellBorder;
       if (numFmt) cell.numFmt = numFmt;
       return cell;
     };
@@ -541,13 +569,13 @@ export async function exportOverallStaffingExcel(
 
   for (let c = 1; c <= totalCols; c += 1) {
     const cell = grandRow.getCell(c);
-    cell.font = { name: 'TH Sarabun New', size: 14, bold: true, color: { argb: 'FF111827' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3F4F6' } };
+    cell.font = { name: 'TH Sarabun New', size: 14, bold: true, color: { argb: 'FF0F172A' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDBEAFE' } };
     cell.border = {
-      top: { style: 'medium', color: { argb: 'FF111827' } },
-      bottom: { style: 'double', color: { argb: 'FF111827' } },
-      left: { style: 'thin', color: { argb: 'FFD1D5DB' } },
-      right: { style: 'thin', color: { argb: 'FFD1D5DB' } },
+      top: { style: 'medium', color: { argb: 'FF1E3A8A' } },
+      bottom: { style: 'double', color: { argb: 'FF1E3A8A' } },
+      left: dataCellBorder.left ?? { style: 'thin', color: { argb: 'FF93C5FD' } },
+      right: dataCellBorder.right ?? { style: 'thin', color: { argb: 'FF93C5FD' } },
     };
     if (c >= 4 && c !== 9) {
       const colLetter = COL_LETTERS[c - 1];
@@ -571,11 +599,11 @@ export async function exportOverallStaffingExcel(
       if (signedCols.has(c)) {
         cell.numFmt = '+#,##0;-#,##0;0';
         if (resVal < 0) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-          cell.font = { ...cell.font, color: { argb: 'FFB91C1C' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFECACA' } };
+          cell.font = { ...cell.font, color: { argb: 'FF991B1B' } };
         } else if (resVal > 0) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
-          cell.font = { ...cell.font, color: { argb: 'FF15803D' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFBBF7D0' } };
+          cell.font = { ...cell.font, color: { argb: 'FF14532D' } };
         }
       } else {
         cell.numFmt = '#,##0';

@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowDown,
   ArrowDownUp,
   ArrowUp,
+  Columns3,
+  Database,
   FileSpreadsheet,
+  History,
   Maximize2,
   Minimize2,
   Minus,
@@ -12,7 +15,8 @@ import {
   Search,
   SlidersHorizontal,
 } from 'lucide-react';
-import type { ReportPeriod, SchoolStaffingRecord } from '../types/staffing';
+import type { ReportPeriod, SchoolStaffingRecord, SupabaseStatus } from '../types/staffing';
+import { parseJsonResponse } from '../utils/api';
 import { getRelatedBranchGroupCodes } from '../utils/branchGrouping';
 import { formatNumber, formatSigned } from '../utils/formatters';
 import { exportOverallStaffingExcel } from '../utils/overallExcelExport';
@@ -24,6 +28,7 @@ import {
   type ComputedOverallSchool,
   type OverallSimulationOverride,
 } from '../utils/overallStaffingModel';
+import { ActivityLogDrawer } from './ActivityLogDrawer';
 
 interface OverallMeetingViewProps {
   records: SchoolStaffingRecord[];
@@ -37,6 +42,8 @@ interface OverallMeetingViewProps {
   selectedDistrict: string;
   onSelectDistrict: (district: string) => void;
   onSelectSchool: (school: SchoolStaffingRecord) => void;
+  supabaseStatus?: SupabaseStatus | null;
+  onOpenSetup?: () => void;
 }
 
 type StatusFilter =
@@ -88,10 +95,71 @@ const BASE_STATUS_OPTIONS: ReadonlyArray<{ value: StatusFilter; label: string }>
   { value: 'reality_neg', label: 'รวมสภาพจริงขาด (< 0)' },
 ];
 
+type BorderThickness = 0 | 1 | 2 | 3;
+
+const DEFAULT_COL_WIDTHS: Record<string, number> = {
+  seq: 66,
+  school: 270,
+  district: 112,
+  students: 82,
+  rooms: 68,
+  dir: 74,
+  dep: 84,
+  admin: 74,
+  critAdmin: 102,
+  diffAdmin: 84,
+  tea: 74,
+  vacTea: 74,
+  paidTea: 78,
+  critTea: 80,
+  diffTea: 84,
+  royal: 68,
+  contract: 78,
+  supp: 82,
+  crit73: 80,
+  diffSup: 90,
+  reality: 124,
+};
+
+const EDITABLE_FIELD_LABELS: Record<EditableField, string> = {
+  actual_director: 'ผอ. (ครอง)',
+  actual_deputy: 'รอง ผอ. (ครอง)',
+  actual_teacher: 'ครู (ครอง)',
+  vacant_teacher: 'ครู (ว่าง)',
+  criteria_teacher: 'เกณฑ์ครู ว23',
+  royal_decree_teacher: 'พรก.',
+  contract_teacher: 'อัตราจ้าง',
+  support_criteria: 'เกณฑ์ข้อ 7.3',
+};
+
+const BORDER_OPTIONS: ReadonlyArray<{ value: BorderThickness; label: string }> = [
+  { value: 0, label: 'ไม่มี' },
+  { value: 1, label: 'บาง' },
+  { value: 2, label: 'กลาง' },
+  { value: 3, label: 'หนา' },
+];
+
 function getDiffCellStyle(val: number): string {
   if (val < 0) return 'bg-[#FEE2E2]/85 text-[#B91C1C] font-semibold';
   if (val > 0) return 'bg-[#DCFCE7]/85 text-[#15803D] font-semibold';
   return 'text-[#4B5563]';
+}
+
+function getFooterDiffCellStyle(val: number): string {
+  if (val < 0) return 'bg-[#FCA5A5] text-[#991B1B] font-bold';
+  if (val > 0) return 'bg-[#86EFAC] text-[#14532D] font-bold';
+  return 'bg-[#BFDBFE] text-[#1E3A8A] font-semibold';
+}
+
+function getTableGridBorderClass(thickness: BorderThickness): string {
+  if (thickness === 0) return '';
+  if (thickness === 2) {
+    return '[&_th]:border-2 [&_th]:border-[#94A3B8] [&_td]:border-2 [&_td]:border-[#94A3B8]';
+  }
+  if (thickness === 3) {
+    return '[&_th]:border-[3px] [&_th]:border-[#64748B] [&_td]:border-[3px] [&_td]:border-[#64748B]';
+  }
+  return '[&_th]:border [&_th]:border-[#CBD5E1] [&_td]:border [&_td]:border-[#CBD5E1]';
 }
 
 export function OverallMeetingView({
@@ -106,6 +174,8 @@ export function OverallMeetingView({
   selectedDistrict,
   onSelectDistrict,
   onSelectSchool,
+  supabaseStatus = null,
+  onOpenSetup,
 }: OverallMeetingViewProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [search, setSearch] = useState('');
@@ -116,6 +186,8 @@ export function OverallMeetingView({
   const [density, setDensity] = useState<DensityMode>('normal');
   const [tableZoom, setTableZoom] = useState<number>(100);
   const [fontSizePx, setFontSizePx] = useState<number>(13);
+  const [borderThickness, setBorderThickness] = useState<BorderThickness>(1);
+  const [colWidths, setColWidths] = useState<Record<string, number>>({});
   const [showFilters, setShowFilters] = useState(true);
   const [includeSection73, setIncludeSection73] = useState(false);
   const [applySection73Criteria, setApplySection73Criteria] = useState(false);
@@ -128,6 +200,11 @@ export function OverallMeetingView({
     draft: string;
   } | null>(null);
   const [exportingExcel, setExportingExcel] = useState(false);
+  const [isLogOpen, setIsLogOpen] = useState(false);
+  const [supabaseStateReady, setSupabaseStateReady] = useState(true);
+
+  const hydratedPeriodRef = useRef<string | null>(null);
+  const hasStateEditsRef = useRef(false);
 
   const statusOptions = useMemo(() => {
     if (!includeSection73) return BASE_STATUS_OPTIONS;
@@ -165,11 +242,164 @@ export function OverallMeetingView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isFullscreen, editingCell]);
 
-  // Clear simulation overrides when period changes
+  // Load persisted simulation overrides and UI settings from Supabase when period changes
   useEffect(() => {
-    setSimOverrides({});
+    if (!selectedPeriodId) return;
+    let cancelled = false;
+    hydratedPeriodRef.current = null;
+    hasStateEditsRef.current = false;
     setEditingCell(null);
-  }, [selectedPeriodId]);
+    setSimOverrides({});
+
+    async function loadOverallState() {
+      try {
+        const res = await fetch(`/api/overall-state/${encodeURIComponent(selectedPeriodId)}`);
+        if (!res.ok) {
+          if (!cancelled) {
+            hydratedPeriodRef.current = selectedPeriodId;
+          }
+          return;
+        }
+        const data = await parseJsonResponse<{
+          ready?: boolean;
+          sim_overrides?: Record<string, OverallSimulationOverride>;
+          ui_settings?: {
+            fontSizePx?: number;
+            tableZoom?: number;
+            borderThickness?: number;
+            density?: DensityMode;
+            zebraStripes?: boolean;
+            includeSection73?: boolean;
+            applySection73Criteria?: boolean;
+            colWidths?: Record<string, number>;
+          };
+        }>(res);
+        if (cancelled) return;
+
+        const isReady = data.ready !== false;
+        setSupabaseStateReady(isReady);
+
+        if (isReady && !hasStateEditsRef.current) {
+          if (data.sim_overrides && typeof data.sim_overrides === 'object') {
+            setSimOverrides(data.sim_overrides);
+          }
+          const ui = data.ui_settings;
+          if (ui && typeof ui === 'object') {
+            if (typeof ui.fontSizePx === 'number') {
+              setFontSizePx(Math.max(10, Math.min(24, Math.round(ui.fontSizePx))));
+            }
+            if (typeof ui.tableZoom === 'number') {
+              setTableZoom(Math.max(50, Math.min(160, Math.round(ui.tableZoom))));
+            }
+            if (
+              ui.borderThickness === 0 ||
+              ui.borderThickness === 1 ||
+              ui.borderThickness === 2 ||
+              ui.borderThickness === 3
+            ) {
+              setBorderThickness(ui.borderThickness);
+            }
+            if (ui.density === 'compact' || ui.density === 'normal' || ui.density === 'wide') {
+              setDensity(ui.density);
+            }
+            if (typeof ui.zebraStripes === 'boolean') {
+              setZebraStripes(ui.zebraStripes);
+            }
+            if (typeof ui.includeSection73 === 'boolean') {
+              setIncludeSection73(ui.includeSection73);
+            }
+            if (typeof ui.applySection73Criteria === 'boolean') {
+              setApplySection73Criteria(ui.applySection73Criteria);
+            }
+            if (ui.colWidths && typeof ui.colWidths === 'object' && !Array.isArray(ui.colWidths)) {
+              setColWidths(ui.colWidths);
+            }
+          }
+        }
+        hydratedPeriodRef.current = selectedPeriodId;
+      } catch {
+        if (!cancelled) {
+          hydratedPeriodRef.current = selectedPeriodId;
+        }
+      }
+    }
+
+    loadOverallState();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPeriodId, supabaseStatus?.overallStateReady]);
+
+  // Auto-save simulation overrides and UI settings to Supabase (debounced)
+  useEffect(() => {
+    if (
+      !selectedPeriodId ||
+      !supabaseStateReady ||
+      hydratedPeriodRef.current !== selectedPeriodId ||
+      !hasStateEditsRef.current
+    ) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      fetch(`/api/overall-state/${encodeURIComponent(selectedPeriodId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sim_overrides: simOverrides,
+          ui_settings: {
+            fontSizePx,
+            tableZoom,
+            borderThickness,
+            density,
+            zebraStripes,
+            includeSection73,
+            applySection73Criteria,
+            colWidths,
+          },
+        }),
+      }).catch(() => {
+        // Ignore transient network errors
+      });
+    }, 450);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    selectedPeriodId,
+    supabaseStateReady,
+    simOverrides,
+    fontSizePx,
+    tableZoom,
+    borderThickness,
+    density,
+    zebraStripes,
+    includeSection73,
+    applySection73Criteria,
+    colWidths,
+  ]);
+
+  const recordLog = useCallback(
+    (payload: {
+      action_type: string;
+      summary: string;
+      school_code?: string;
+      school_name?: string;
+      details?: Record<string, unknown>;
+    }) => {
+      fetch('/api/logs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          period_id: selectedPeriodId || null,
+          target_scope: 'overall_meeting',
+          ...payload,
+        }),
+      }).catch(() => {
+        // Non-blocking audit log write
+      });
+    },
+    [selectedPeriodId]
+  );
 
   const relatedBranchCodes = useMemo(
     () => getRelatedBranchGroupCodes(allPeriodRecords),
@@ -301,6 +531,89 @@ export function OverallMeetingView({
   }, [computedSchools]);
 
   const modifiedCount = Object.keys(simOverrides).length;
+  const hasCustomColWidths = Object.keys(colWidths).length > 0;
+
+  const visibleColKeys = useMemo(() => {
+    const base = [
+      'seq',
+      'school',
+      'district',
+      'students',
+      'rooms',
+      'dir',
+      'dep',
+      'admin',
+      'critAdmin',
+      'diffAdmin',
+      'tea',
+      'vacTea',
+      'paidTea',
+      'critTea',
+      'diffTea',
+      'royal',
+      'contract',
+      'supp',
+    ];
+    return includeSection73 ? [...base, 'crit73', 'diffSup', 'reality'] : [...base, 'reality'];
+  }, [includeSection73]);
+
+  function getColWidth(key: string): number {
+    return colWidths[key] ?? DEFAULT_COL_WIDTHS[key] ?? 84;
+  }
+
+  const totalTableWidth = useMemo(
+    () => visibleColKeys.reduce((sum, key) => sum + (colWidths[key] ?? DEFAULT_COL_WIDTHS[key] ?? 84), 0),
+    [visibleColKeys, colWidths]
+  );
+
+  function handleStartColResize(colKey: string, e: React.MouseEvent<HTMLSpanElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startWidth = getColWidth(colKey);
+    const zoomScale = Math.max(0.5, tableZoom / 100);
+    let latestWidth = startWidth;
+
+    const onMouseMove = (moveEvent: MouseEvent) => {
+      const delta = (moveEvent.clientX - startX) / zoomScale;
+      latestWidth = Math.max(44, Math.min(520, Math.round(startWidth + delta)));
+      hasStateEditsRef.current = true;
+      setColWidths((prev) => ({
+        ...prev,
+        [colKey]: latestWidth,
+      }));
+    };
+
+    const onMouseUp = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      if (latestWidth !== startWidth) {
+        recordLog({
+          action_type: 'table_layout_change',
+          summary: `ปรับความกว้างคอลัมน์ "${colKey}" เป็น ${latestWidth}px`,
+          details: { colKey, from: startWidth, to: latestWidth },
+        });
+      }
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  }
+
+  function handleResetSingleColWidth(colKey: string) {
+    if (colWidths[colKey] === undefined) return;
+    hasStateEditsRef.current = true;
+    setColWidths((prev) => {
+      const next = { ...prev };
+      delete next[colKey];
+      return next;
+    });
+    recordLog({
+      action_type: 'table_layout_change',
+      summary: `คืนค่าความกว้างคอลัมน์ "${colKey}" เป็นค่าเริ่มต้น`,
+      details: { colKey },
+    });
+  }
 
   function handleSort(field: SortField) {
     if (sortField === field) {
@@ -337,8 +650,15 @@ export function OverallMeetingView({
     }
   }
 
-  function updateSimField(schoolCode: string, field: EditableField, value: number) {
+  function updateSimField(
+    schoolCode: string,
+    field: EditableField,
+    value: number,
+    schoolName?: string,
+    prevValue?: number
+  ) {
     const safeVal = Math.max(0, Math.round(Number.isFinite(value) ? value : 0));
+    hasStateEditsRef.current = true;
     setSimOverrides((prev) => ({
       ...prev,
       [schoolCode]: {
@@ -346,13 +666,55 @@ export function OverallMeetingView({
         [field]: safeVal,
       },
     }));
+
+    if (prevValue === undefined || prevValue !== safeVal) {
+      const targetName =
+        schoolName ||
+        records.find((r) => r.school_code === schoolCode)?.school_name ||
+        schoolCode;
+      const fieldLabel = EDITABLE_FIELD_LABELS[field] ?? field;
+      recordLog({
+        action_type: 'sim_edit',
+        school_code: schoolCode,
+        school_name: targetName,
+        summary: `ปรับค่าจำลอง "${fieldLabel}" ของ ${targetName}: ${
+          prevValue !== undefined ? `${prevValue} → ` : ''
+        }${safeVal}`,
+        details: { field, from: prevValue ?? null, to: safeVal },
+      });
+    }
   }
 
   function commitInlineEdit() {
     if (!editingCell) return;
     const parsed = Number(editingCell.draft);
     if (Number.isFinite(parsed) && parsed >= 0) {
-      updateSimField(editingCell.schoolCode, editingCell.field, parsed);
+      const rec = records.find((r) => r.school_code === editingCell.schoolCode);
+      const computedPrev = rec
+        ? computeOverallSchool(rec, simOverrides[rec.school_code], {
+            includeSection73,
+            applySection73Criteria,
+          })
+        : null;
+      const prevMap: Partial<Record<EditableField, number>> = computedPrev
+        ? {
+            actual_director: computedPrev.actualDirector,
+            actual_deputy: computedPrev.actualDeputy,
+            actual_teacher: computedPrev.actualTeacher,
+            vacant_teacher: computedPrev.vacantTeacher,
+            criteria_teacher: computedPrev.criteriaTeacher,
+            royal_decree_teacher: computedPrev.royalDecreeTeacher,
+            contract_teacher: computedPrev.contractTeacher,
+            support_criteria: computedPrev.supportCriteria,
+          }
+        : {};
+      updateSimField(
+        editingCell.schoolCode,
+        editingCell.field,
+        parsed,
+        rec?.school_name,
+        prevMap[editingCell.field]
+      );
     }
     setEditingCell(null);
   }
@@ -371,7 +733,21 @@ export function OverallMeetingView({
         zebraStripes,
         includeSection73,
         applySection73Criteria,
+        borderThickness,
+        colWidths,
         totalSchoolsCount: computedSchools.length,
+      });
+      recordLog({
+        action_type: 'excel_export',
+        summary: `ส่งออกไฟล์ Excel ตารางอัตรากำลังภาพรวม (${formatNumber(
+          computedSchools.length
+        )} โรงเรียน · ${periodLabel})`,
+        details: {
+          schoolsCount: computedSchools.length,
+          includeSection73,
+          borderThickness,
+          districtFilter: selectedDistrict,
+        },
       });
     } finally {
       setExportingExcel(false);
@@ -487,7 +863,13 @@ export function OverallMeetingView({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              updateSimField(item.schoolCode, field, Math.max(0, value - 1));
+              updateSimField(
+                item.schoolCode,
+                field,
+                Math.max(0, value - 1),
+                item.schoolName,
+                value
+              );
             }}
             aria-label="ลด 1"
             className="inline-flex h-5 w-5 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#4B5563] hover:bg-[#F3F4F6]"
@@ -520,7 +902,7 @@ export function OverallMeetingView({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              updateSimField(item.schoolCode, field, value + 1);
+              updateSimField(item.schoolCode, field, value + 1, item.schoolName, value);
             }}
             aria-label="เพิ่ม 1"
             className="inline-flex h-5 w-5 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#4B5563] hover:bg-[#F3F4F6]"
@@ -529,6 +911,22 @@ export function OverallMeetingView({
           </button>
         )}
       </div>
+    );
+  }
+
+  function renderResizeHandle(colKey: string) {
+    return (
+      <span
+        role="separator"
+        aria-orientation="vertical"
+        title="ลากเพื่อปรับขนาดคอลัมน์ · ดับเบิลคลิกเพื่อคืนค่าเริ่มต้น"
+        onMouseDown={(e) => handleStartColResize(colKey, e)}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          handleResetSingleColWidth(colKey);
+        }}
+        className="absolute top-0 right-0 z-10 h-full w-2 cursor-col-resize select-none transition-colors hover:bg-[#1E3A8A]/35"
+      />
     );
   }
 
@@ -589,13 +987,31 @@ export function OverallMeetingView({
             {modifiedCount > 0 && (
               <button
                 type="button"
-                onClick={() => setSimOverrides({})}
+                onClick={() => {
+                  const count = Object.keys(simOverrides).length;
+                  hasStateEditsRef.current = true;
+                  setSimOverrides({});
+                  recordLog({
+                    action_type: 'sim_reset',
+                    summary: `ล้างค่าจำลองทั้งหมด (${count} โรงเรียน)`,
+                    details: { resetCount: count },
+                  });
+                }}
                 className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[#F59E0B] bg-[#FFFBEB] px-3 text-xs sm:text-sm font-medium text-[#92400E] transition-colors hover:bg-[#FEF3C7] whitespace-nowrap"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>รีเซ็ตค่าจำลอง ({modifiedCount})</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setIsLogOpen(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3 text-xs sm:text-sm font-medium text-[#111827] transition-colors hover:bg-[#F9FAFB] whitespace-nowrap"
+            >
+              <History className="h-4 w-4 text-[#1E3A8A]" aria-hidden="true" />
+              <span>ประวัติ Log</span>
+            </button>
 
             <button
               type="button"
@@ -630,6 +1046,29 @@ export function OverallMeetingView({
             </button>
           </div>
         </div>
+
+        {/* Supabase Schema Notice if new tables are not yet created */}
+        {supabaseStatus?.tablesReady &&
+          (!supabaseStateReady ||
+            supabaseStatus.overallStateReady === false ||
+            supabaseStatus.activityLogReady === false) &&
+          onOpenSetup && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#FCD34D] bg-[#FFFBEB] px-3 py-2 text-xs text-[#92400E]">
+              <div className="flex items-center gap-2">
+                <Database className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  ยังไม่ได้สร้างตารางเก็บการตั้งค่าตารางและ Log (overall_meeting_states / activity_logs) ใน Supabase
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenSetup}
+                className="rounded bg-[#92400E] px-2.5 py-1 font-medium text-white hover:bg-[#78350F]"
+              >
+                ดูคำสั่ง SQL ตั้งค่า
+              </button>
+            </div>
+          )}
 
         {/* Filters & Table Appearance Bar */}
         {showFilters && (
@@ -724,31 +1163,68 @@ export function OverallMeetingView({
                   <input
                     type="checkbox"
                     checked={zebraStripes}
-                    onChange={(e) => setZebraStripes(e.target.checked)}
+                    onChange={(e) => {
+                      hasStateEditsRef.current = true;
+                      setZebraStripes(e.target.checked);
+                    }}
                     className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
                   />
                   <span>สีแถวสลับ</span>
                 </label>
+
+                {/* Border Thickness Control */}
+                <div className="inline-flex h-9 items-center gap-0.5 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-0.5">
+                  <span className="px-1.5 text-xs text-[#6B7280]">เส้นตาราง:</span>
+                  {BORDER_OPTIONS.map((b) => (
+                    <button
+                      key={b.value}
+                      type="button"
+                      onClick={() => {
+                        if (borderThickness === b.value) return;
+                        hasStateEditsRef.current = true;
+                        setBorderThickness(b.value);
+                        recordLog({
+                          action_type: 'table_layout_change',
+                          summary: `ปรับความหนาเส้นตารางเป็น "${b.label}"`,
+                          details: { borderThickness: b.value },
+                        });
+                      }}
+                      className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
+                        borderThickness === b.value
+                          ? 'bg-white text-[#1E3A8A] shadow-xs font-semibold'
+                          : 'text-[#6B7280] hover:text-[#111827]'
+                      }`}
+                    >
+                      {b.label}
+                    </button>
+                  ))}
+                </div>
 
                 {/* Font Size Control */}
                 <div className="inline-flex h-9 items-center gap-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-1.5">
                   <span className="px-1 text-xs text-[#6B7280]">ตัวหนังสือ:</span>
                   <button
                     type="button"
-                    onClick={() => setFontSizePx((s) => Math.max(10, s - 1))}
+                    onClick={() => {
+                      hasStateEditsRef.current = true;
+                      setFontSizePx((s) => Math.max(10, s - 1));
+                    }}
                     disabled={fontSizePx <= 10}
                     title="ลดขนาดตัวหนังสือ"
                     className="inline-flex h-6 items-center justify-center rounded border border-[#D1D5DB] bg-white px-1.5 text-xs font-medium text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
                   >
                     ก-
                   </button>
-                  <span className="min-w-[34px] text-center font-mono-num text-xs font-semibold text-[#111827]">
+                  <span className="min-w-[30px] text-center font-mono-num text-xs font-semibold text-[#111827]">
                     {fontSizePx}
                   </span>
                   <button
                     type="button"
-                    onClick={() => setFontSizePx((s) => Math.min(22, s + 1))}
-                    disabled={fontSizePx >= 22}
+                    onClick={() => {
+                      hasStateEditsRef.current = true;
+                      setFontSizePx((s) => Math.min(24, s + 1));
+                    }}
+                    disabled={fontSizePx >= 24}
                     title="ขยายขนาดตัวหนังสือ"
                     className="inline-flex h-6 items-center justify-center rounded border border-[#D1D5DB] bg-white px-1.5 text-xs font-medium text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
                   >
@@ -756,31 +1232,53 @@ export function OverallMeetingView({
                   </button>
                 </div>
 
-                {/* Table Scale / Zoom Control */}
-                <div className="inline-flex h-9 items-center gap-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-1.5">
-                  <span className="px-1 text-xs text-[#6B7280]">ย่อ/ขยายตาราง:</span>
+                {/* Table Scale / Zoom Slider + Stepper Control */}
+                <div className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-2">
+                  <span className="text-xs text-[#6B7280]">ย่อ/ขยาย:</span>
                   <button
                     type="button"
-                    onClick={() => setTableZoom((z) => Math.max(65, z - 5))}
-                    disabled={tableZoom <= 65}
+                    onClick={() => {
+                      hasStateEditsRef.current = true;
+                      setTableZoom((z) => Math.max(50, z - 5));
+                    }}
+                    disabled={tableZoom <= 50}
                     title="ย่อตาราง"
                     aria-label="ย่อตาราง"
                     className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
                   >
                     <Minus className="h-3 w-3" aria-hidden="true" />
                   </button>
+                  <input
+                    type="range"
+                    min={50}
+                    max={160}
+                    step={5}
+                    aria-label="เลื่อนย่อขยายตาราง"
+                    value={tableZoom}
+                    onChange={(e) => {
+                      hasStateEditsRef.current = true;
+                      setTableZoom(Number(e.target.value));
+                    }}
+                    className="h-1.5 w-20 cursor-pointer accent-[#1E3A8A]"
+                  />
                   <button
                     type="button"
-                    onClick={() => setTableZoom(100)}
+                    onClick={() => {
+                      hasStateEditsRef.current = true;
+                      setTableZoom(100);
+                    }}
                     title="รีเซ็ตขนาดตาราง 100%"
-                    className="min-w-[42px] text-center font-mono-num text-xs font-semibold text-[#111827] hover:text-[#1E3A8A]"
+                    className="min-w-[38px] text-center font-mono-num text-xs font-semibold text-[#111827] hover:text-[#1E3A8A]"
                   >
                     {tableZoom}%
                   </button>
                   <button
                     type="button"
-                    onClick={() => setTableZoom((z) => Math.min(135, z + 5))}
-                    disabled={tableZoom >= 135}
+                    onClick={() => {
+                      hasStateEditsRef.current = true;
+                      setTableZoom((z) => Math.min(160, z + 5));
+                    }}
+                    disabled={tableZoom >= 160}
                     title="ขยายตาราง"
                     aria-label="ขยายตาราง"
                     className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
@@ -789,7 +1287,7 @@ export function OverallMeetingView({
                   </button>
                 </div>
 
-                {/* Density / Column Width */}
+                {/* Density / Cell Padding */}
                 <div className="hidden sm:inline-flex h-9 items-center gap-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-0.5">
                   <span className="px-1.5 text-xs text-[#6B7280]">ระยะช่อง:</span>
                   {(
@@ -802,7 +1300,10 @@ export function OverallMeetingView({
                     <button
                       key={d.id}
                       type="button"
-                      onClick={() => setDensity(d.id)}
+                      onClick={() => {
+                        hasStateEditsRef.current = true;
+                        setDensity(d.id);
+                      }}
                       className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
                         density === d.id
                           ? 'bg-white text-[#111827] shadow-xs'
@@ -813,6 +1314,24 @@ export function OverallMeetingView({
                     </button>
                   ))}
                 </div>
+
+                {hasCustomColWidths && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hasStateEditsRef.current = true;
+                      setColWidths({});
+                      recordLog({
+                        action_type: 'table_layout_change',
+                        summary: 'รีเซ็ตความกว้างคอลัมน์ทั้งหมดกลับเป็นค่าเริ่มต้น',
+                      });
+                    }}
+                    className="inline-flex h-9 items-center gap-1 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 text-xs font-medium text-[#1E3A8A] hover:bg-[#DBEAFE]"
+                  >
+                    <Columns3 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>รีเซ็ตขนาดคอลัมน์</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -831,8 +1350,16 @@ export function OverallMeetingView({
                     checked={includeSection73}
                     onChange={(e) => {
                       const next = e.target.checked;
+                      hasStateEditsRef.current = true;
                       setIncludeSection73(next);
                       setApplySection73Criteria(next);
+                      recordLog({
+                        action_type: 'section_73_toggle',
+                        summary: next
+                          ? 'เปิดนำเกณฑ์ข้อ 7.3 มารวมคิดในอัตราเสริม'
+                          : 'ปิดการนำเกณฑ์ข้อ 7.3 มาคำนวณ',
+                        details: { includeSection73: next, applySection73Criteria: next },
+                      });
                     }}
                     className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
                   />
@@ -844,7 +1371,18 @@ export function OverallMeetingView({
                     <input
                       type="checkbox"
                       checked={applySection73Criteria}
-                      onChange={(e) => setApplySection73Criteria(e.target.checked)}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        hasStateEditsRef.current = true;
+                        setApplySection73Criteria(next);
+                        recordLog({
+                          action_type: 'section_73_toggle',
+                          summary: next
+                            ? 'เปิดใช้เกณฑ์ข้อ 7.3 อัตโนมัติ (1/2/3 อัตราตามขนาด)'
+                            : 'เปลี่ยนเกณฑ์ข้อ 7.3 เป็นกำหนดเอง',
+                          details: { includeSection73, applySection73Criteria: next },
+                        });
+                      }}
                       className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
                     />
                     <span>ใช้เกณฑ์อัตโนมัติ (1/2/3 อัตราตามขนาด)</span>
@@ -853,11 +1391,12 @@ export function OverallMeetingView({
               </div>
 
               <span className="text-xs text-[#6B7280]">
+                ลากเส้นขอบขวาของหัวคอลัมน์เพื่อย่อ/ขยายขนาดแต่ละช่องเหมือน Excel ·{' '}
                 {includeSection73
                   ? applySection73Criteria
-                    ? 'นำเกณฑ์ข้อ 7.3 (1/2/3 อัตรา) เทียบกับรวมอัตราเสริม (พรก.+จ้าง) แล้ว'
-                    : 'แสดงช่องเกณฑ์ข้อ 7.3 ในอัตราเสริมแบบกำหนดเอง (ค่าเริ่มต้น 0)'
-                  : 'ไม่ใช้เกณฑ์ข้อ 7.3 — รวมสภาพจริงคำนวณจาก ขาด/เกิน ครู + พรก. + อัตราจ้าง'}
+                    ? 'นำเกณฑ์ข้อ 7.3 (1/2/3 อัตรา) เทียบกับอัตราเสริมแล้ว'
+                    : 'เกณฑ์ข้อ 7.3 กำหนดเอง'
+                  : 'ไม่ใช้เกณฑ์ข้อ 7.3'}
               </span>
             </div>
           </div>
@@ -883,9 +1422,21 @@ export function OverallMeetingView({
             }
           >
             <table
-              className="w-full border-collapse text-left"
-              style={{ fontSize: `${fontSizePx}px`, zoom: tableZoom / 100 }}
+              className={`table-fixed border-collapse text-left ${getTableGridBorderClass(
+                borderThickness
+              )}`}
+              style={{
+                width: `${totalTableWidth}px`,
+                minWidth: '100%',
+                fontSize: `${fontSizePx}px`,
+                zoom: tableZoom / 100,
+              }}
             >
+              <colgroup>
+                {visibleColKeys.map((colKey) => (
+                  <col key={colKey} style={{ width: `${getColWidth(colKey)}px` }} />
+                ))}
+              </colgroup>
               <thead
                 className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_#D1D5DB]"
                 style={{ fontSize: `${Math.max(11, fontSizePx - 1)}px` }}
@@ -921,18 +1472,21 @@ export function OverallMeetingView({
                   </th>
                 </tr>
 
-                {/* Tier 2: Column Headers */}
+                {/* Tier 2: Column Headers (Excel-like draggable right edges) */}
                 <tr className="border-b border-[#D1D5DB] bg-[#F8FAFC] text-[#374151]">
-                  <th className={`${headerPad} w-14 whitespace-nowrap`}>
+                  <th className={`${headerPad} relative whitespace-nowrap`}>
                     {renderSortHeader('seqNo', 'ที่', 'center')}
+                    {renderResizeHandle('seq')}
                   </th>
-                  <th className={`${headerPad} min-w-[230px] whitespace-nowrap`}>
+                  <th className={`${headerPad} relative whitespace-nowrap`}>
                     {renderSortHeader('schoolName', 'โรงเรียน / รหัส', 'left')}
+                    {renderResizeHandle('school')}
                   </th>
-                  <th className={`${headerPad} whitespace-nowrap`}>
+                  <th className={`${headerPad} relative whitespace-nowrap`}>
                     {renderSortHeader('district', 'อำเภอ', 'center')}
+                    {renderResizeHandle('district')}
                   </th>
-                  <th className={`${headerPad} whitespace-nowrap`}>
+                  <th className={`${headerPad} relative whitespace-nowrap`}>
                     {renderSortHeader(
                       'studentsCount',
                       <span className="block text-center">
@@ -942,8 +1496,9 @@ export function OverallMeetingView({
                       </span>,
                       'center'
                     )}
+                    {renderResizeHandle('students')}
                   </th>
-                  <th className={`${headerPad} border-r border-[#E5E7EB] whitespace-nowrap`}>
+                  <th className={`${headerPad} relative border-r border-[#E5E7EB] whitespace-nowrap`}>
                     {renderSortHeader(
                       'classroomsCount',
                       <span className="block text-center">
@@ -953,10 +1508,11 @@ export function OverallMeetingView({
                       </span>,
                       'center'
                     )}
+                    {renderResizeHandle('rooms')}
                   </th>
 
                   {/* ฝ่ายบริหาร */}
-                  <th className={`${headerPad} whitespace-nowrap`}>
+                  <th className={`${headerPad} relative whitespace-nowrap`}>
                     {renderSortHeader(
                       'actualDirector',
                       <span className="block text-center">
@@ -966,8 +1522,9 @@ export function OverallMeetingView({
                       </span>,
                       'center'
                     )}
+                    {renderResizeHandle('dir')}
                   </th>
-                  <th className={`${headerPad} whitespace-nowrap`}>
+                  <th className={`${headerPad} relative whitespace-nowrap`}>
                     {renderSortHeader(
                       'actualDeputy',
                       <span className="block text-center">
@@ -977,8 +1534,9 @@ export function OverallMeetingView({
                       </span>,
                       'center'
                     )}
+                    {renderResizeHandle('dep')}
                   </th>
-                  <th className={`${headerPad} whitespace-nowrap`}>
+                  <th className={`${headerPad} relative whitespace-nowrap`}>
                     {renderSortHeader(
                       'adminActual',
                       <span className="block text-center">
@@ -988,8 +1546,9 @@ export function OverallMeetingView({
                       </span>,
                       'center'
                     )}
+                    {renderResizeHandle('admin')}
                   </th>
-                  <th className={`${headerPad} whitespace-nowrap`}>
+                  <th className={`${headerPad} relative whitespace-nowrap`}>
                     {renderSortHeader(
                       'criteriaAdmin',
                       <span className="block text-center">
@@ -999,8 +1558,9 @@ export function OverallMeetingView({
                       </span>,
                       'center'
                     )}
+                    {renderResizeHandle('critAdmin')}
                   </th>
-                  <th className={`${headerPad} border-r border-[#E5E7EB] whitespace-nowrap`}>
+                  <th className={`${headerPad} relative border-r border-[#E5E7EB] whitespace-nowrap`}>
                     {renderSortHeader(
                       'diffAdmin',
                       <span className="block text-center">
@@ -1010,10 +1570,11 @@ export function OverallMeetingView({
                       </span>,
                       'center'
                     )}
+                    {renderResizeHandle('diffAdmin')}
                   </th>
 
                   {/* ครูผู้สอน */}
-                  <th className={`${headerPad} whitespace-nowrap`}>
+                  <th className={`${headerPad} relative whitespace-nowrap`}>
                     {renderSortHeader(
                       'actualTeacher',
                       <span className="block text-center">
@@ -1023,8 +1584,9 @@ export function OverallMeetingView({
                       </span>,
                       'center'
                     )}
+                    {renderResizeHandle('tea')}
                   </th>
-                  <th className={`${headerPad} whitespace-nowrap`}>
+                  <th className={`${headerPad} relative whitespace-nowrap`}>
                     {renderSortHeader(
                       'vacantTeacher',
                       <span className="block text-center">
@@ -1034,8 +1596,9 @@ export function OverallMeetingView({
                       </span>,
                       'center'
                     )}
+                    {renderResizeHandle('vacTea')}
                   </th>
-                  <th className={`${headerPad} whitespace-nowrap`}>
+                  <th className={`${headerPad} relative whitespace-nowrap`}>
                     {renderSortHeader(
                       'j18PaidTeacher',
                       <span className="block text-center">
@@ -1045,8 +1608,9 @@ export function OverallMeetingView({
                       </span>,
                       'center'
                     )}
+                    {renderResizeHandle('paidTea')}
                   </th>
-                  <th className={`${headerPad} whitespace-nowrap`}>
+                  <th className={`${headerPad} relative whitespace-nowrap`}>
                     {renderSortHeader(
                       'criteriaTeacher',
                       <span className="block text-center">
@@ -1056,8 +1620,9 @@ export function OverallMeetingView({
                       </span>,
                       'center'
                     )}
+                    {renderResizeHandle('critTea')}
                   </th>
-                  <th className={`${headerPad} border-r border-[#E5E7EB] whitespace-nowrap`}>
+                  <th className={`${headerPad} relative border-r border-[#E5E7EB] whitespace-nowrap`}>
                     {renderSortHeader(
                       'diffTeacher',
                       <span className="block text-center">
@@ -1067,17 +1632,20 @@ export function OverallMeetingView({
                       </span>,
                       'center'
                     )}
+                    {renderResizeHandle('diffTea')}
                   </th>
 
                   {/* อัตราเสริม (พรก./จ้าง + เกณฑ์ 7.3 เมื่อเปิดใช้) */}
-                  <th className={`${headerPad} whitespace-nowrap`}>
+                  <th className={`${headerPad} relative whitespace-nowrap`}>
                     {renderSortHeader('royalDecreeTeacher', 'พรก.', 'center')}
+                    {renderResizeHandle('royal')}
                   </th>
-                  <th className={`${headerPad} whitespace-nowrap`}>
+                  <th className={`${headerPad} relative whitespace-nowrap`}>
                     {renderSortHeader('contractTeacher', 'อัตราจ้าง', 'center')}
+                    {renderResizeHandle('contract')}
                   </th>
                   <th
-                    className={`${headerPad} ${
+                    className={`${headerPad} relative ${
                       includeSection73 ? '' : 'border-r border-[#E5E7EB]'
                     } whitespace-nowrap`}
                   >
@@ -1090,11 +1658,12 @@ export function OverallMeetingView({
                       </span>,
                       'center'
                     )}
+                    {renderResizeHandle('supp')}
                   </th>
 
                   {includeSection73 && (
                     <>
-                      <th className={`${headerPad} whitespace-nowrap`}>
+                      <th className={`${headerPad} relative whitespace-nowrap`}>
                         {renderSortHeader(
                           'supportCriteria',
                           <span className="block text-center">
@@ -1104,8 +1673,9 @@ export function OverallMeetingView({
                           </span>,
                           'center'
                         )}
+                        {renderResizeHandle('crit73')}
                       </th>
-                      <th className={`${headerPad} border-r border-[#E5E7EB] whitespace-nowrap`}>
+                      <th className={`${headerPad} relative border-r border-[#E5E7EB] whitespace-nowrap`}>
                         {renderSortHeader(
                           'diffSupport',
                           <span className="block text-center">
@@ -1115,12 +1685,13 @@ export function OverallMeetingView({
                           </span>,
                           'center'
                         )}
+                        {renderResizeHandle('diffSup')}
                       </th>
                     </>
                   )}
 
                   {/* สภาพจริง */}
-                  <th className={`${headerPad} bg-[#F1F5F9] whitespace-nowrap`}>
+                  <th className={`${headerPad} relative bg-[#F1F5F9] whitespace-nowrap`}>
                     {renderSortHeader(
                       'realityTotal',
                       <span className="block text-center">
@@ -1130,6 +1701,7 @@ export function OverallMeetingView({
                       </span>,
                       'center'
                     )}
+                    {renderResizeHandle('reality')}
                   </th>
                 </tr>
               </thead>
@@ -1387,83 +1959,83 @@ export function OverallMeetingView({
                 })}
               </tbody>
 
-              <tfoot className="sticky bottom-0 z-20 bg-[#F3F4F6] shadow-[0_-2px_0_0_#111827]">
-                <tr className="font-semibold text-[#111827]">
-                  <td colSpan={2} className="px-3 py-3">
+              <tfoot className="sticky bottom-0 z-20 bg-[#DBEAFE] shadow-[0_-2px_0_0_#1E3A8A]">
+                <tr className="font-semibold text-[#0F172A]">
+                  <td colSpan={2} className="bg-[#DBEAFE] px-3 py-3 text-[#1E3A8A]">
                     รวมทั้งหมด ({formatNumber(computedSchools.length)} โรงเรียน)
                   </td>
-                  <td className="px-2.5 py-3 text-center text-[#6B7280]">—</td>
-                  <td className="px-2.5 py-3 text-center font-mono-num">
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center text-[#334155]">—</td>
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.students)}
                   </td>
-                  <td className="border-r border-[#D1D5DB] px-2.5 py-3 text-center font-mono-num">
+                  <td className="border-r border-[#93C5FD] bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.rooms)}
                   </td>
 
-                  <td className="px-2.5 py-3 text-center font-mono-num">
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.dir)}
                   </td>
-                  <td className="px-2.5 py-3 text-center font-mono-num">
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.dep)}
                   </td>
-                  <td className="px-2.5 py-3 text-center font-mono-num">
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.admin)}
                   </td>
-                  <td className="px-2.5 py-3 text-center font-mono-num whitespace-nowrap">
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num whitespace-nowrap">
                     {formatNumber(grandTotals.critAdmin)}{' '}
-                    <span className="font-normal text-[#4B5563]">
+                    <span className="font-normal text-[#334155]">
                       ({grandTotals.critDir}/{grandTotals.critDep})
                     </span>
                   </td>
                   <td
-                    className={`border-r border-[#D1D5DB] px-2.5 py-3 text-center font-mono-num ${getDiffCellStyle(
+                    className={`border-r border-[#93C5FD] px-2.5 py-3 text-center font-mono-num ${getFooterDiffCellStyle(
                       grandTotals.diffAdmin
                     )}`}
                   >
                     {formatSigned(grandTotals.diffAdmin)}
                   </td>
 
-                  <td className="px-2.5 py-3 text-center font-mono-num">
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.tea)}
                   </td>
-                  <td className="px-2.5 py-3 text-center font-mono-num text-[#D97706]">
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num text-[#B45309]">
                     {formatNumber(grandTotals.vacTea)}
                   </td>
-                  <td className="px-2.5 py-3 text-center font-mono-num">
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.paidTea)}
                   </td>
-                  <td className="px-2.5 py-3 text-center font-mono-num">
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.critTea)}
                   </td>
                   <td
-                    className={`border-r border-[#D1D5DB] px-2.5 py-3 text-center font-mono-num ${getDiffCellStyle(
+                    className={`border-r border-[#93C5FD] px-2.5 py-3 text-center font-mono-num ${getFooterDiffCellStyle(
                       grandTotals.diffTea
                     )}`}
                   >
                     {formatSigned(grandTotals.diffTea)}
                   </td>
 
-                  <td className="px-2.5 py-3 text-center font-mono-num">
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.royal)}
                   </td>
-                  <td className="px-2.5 py-3 text-center font-mono-num">
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.contract)}
                   </td>
                   <td
                     className={`${
-                      includeSection73 ? '' : 'border-r border-[#D1D5DB]'
-                    } px-2.5 py-3 text-center font-mono-num text-[#0F766E]`}
+                      includeSection73 ? '' : 'border-r border-[#93C5FD]'
+                    } bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num text-[#0F766E]`}
                   >
                     {formatNumber(grandTotals.supp)}
                   </td>
 
                   {includeSection73 && (
                     <>
-                      <td className="px-2.5 py-3 text-center font-mono-num">
+                      <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
                         {formatNumber(grandTotals.supCrit)}
                       </td>
                       <td
-                        className={`border-r border-[#D1D5DB] px-2.5 py-3 text-center font-mono-num ${getDiffCellStyle(
+                        className={`border-r border-[#93C5FD] px-2.5 py-3 text-center font-mono-num ${getFooterDiffCellStyle(
                           grandTotals.diffSup
                         )}`}
                       >
@@ -1473,7 +2045,7 @@ export function OverallMeetingView({
                   )}
 
                   <td
-                    className={`px-2.5 py-3 text-center font-mono-num font-bold ${getDiffCellStyle(
+                    className={`px-2.5 py-3 text-center font-mono-num font-bold ${getFooterDiffCellStyle(
                       grandTotals.reality
                     )}`}
                   >
@@ -1559,14 +2131,14 @@ export function OverallMeetingView({
               );
             })}
 
-            <div className="border-t-2 border-[#111827] bg-[#F3F4F6] px-4 py-3.5 text-xs">
-              <div className="flex items-center justify-between font-semibold text-[#111827]">
+            <div className="border-t-2 border-[#1E3A8A] bg-[#DBEAFE] px-4 py-3.5 text-xs text-[#0F172A]">
+              <div className="flex items-center justify-between font-semibold text-[#1E3A8A]">
                 <span>รวมทั้งหมด ({formatNumber(computedSchools.length)} โรงเรียน)</span>
-                <span className={`rounded px-1.5 py-0.5 font-mono-num ${getDiffCellStyle(grandTotals.reality)}`}>
+                <span className={`rounded px-1.5 py-0.5 font-mono-num ${getFooterDiffCellStyle(grandTotals.reality)}`}>
                   รวมสภาพจริง {formatSigned(grandTotals.reality)}
                 </span>
               </div>
-              <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[#4B5563] tabular-nums">
+              <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[#1E293B] tabular-nums">
                 <span>นร. {formatNumber(grandTotals.students)}</span>
                 <span>บริหาร {formatSigned(grandTotals.diffAdmin)}</span>
                 <span>ครู {formatSigned(grandTotals.diffTea)}</span>
@@ -1583,6 +2155,14 @@ export function OverallMeetingView({
           </div>
         </>
       )}
+
+      <ActivityLogDrawer
+        isOpen={isLogOpen}
+        onClose={() => setIsLogOpen(false)}
+        periodId={selectedPeriodId}
+        periodLabel={periodLabel}
+        onOpenSetup={onOpenSetup}
+      />
     </section>
   );
 }

@@ -64,19 +64,6 @@ interface WorkloadReportViewProps {
   onOpenSetup?: () => void;
 }
 
-const STORAGE_SCHOOLS_KEY = 'workload_report_schools_v1';
-const STORAGE_META_KEY = 'workload_report_meta_v1';
-
-function readStoredMap(): Record<string, SavedSchoolWorkload> {
-  try {
-    const raw = localStorage.getItem(STORAGE_SCHOOLS_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as Record<string, SavedSchoolWorkload>;
-  } catch {
-    return {};
-  }
-}
-
 function formatThaiTodayDate(): string {
   const now = new Date();
   const day = now.getDate();
@@ -86,40 +73,41 @@ function formatThaiTodayDate(): string {
   return `วันที่ ${day} เดือน ${monthLabel} พ.ศ. ${buddhistYear}`;
 }
 
-function readStoredMeta(defaultYear: number): WorkloadSignOffMeta {
-  const todayThai = formatThaiTodayDate();
-  const fallback: WorkloadSignOffMeta = {
+function buildDefaultWorkloadMeta(defaultYear: number): WorkloadSignOffMeta {
+  return {
     note: `ข้อมูลนักเรียนและข้อมูลอัตรากำลังครู ณ ปัจจุบัน ทั้งนี้ ให้หักอัตราเกษียณอายุราชการ ปี ${defaultYear}`,
     signerName: 'นางสาวกชนิภา คำมาสาร',
     signerPosition: 'ผู้อำนวยการกลุ่มบริหารงานบุคคล',
-    signDate: todayThai,
+    signDate: formatThaiTodayDate(),
     fontSize: 16,
     a4Scale: 100,
   };
-  try {
-    const raw = localStorage.getItem(STORAGE_META_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<WorkloadSignOffMeta>;
-    const storedSignDate = parsed.signDate?.trim();
-    const isLegacyDefault =
-      !storedSignDate || /^วันที่ 21 เดือน ตุลาคม พ\.ศ\. \d+$/.test(storedSignDate);
-    return {
-      note: parsed.note ?? fallback.note,
-      signerName: parsed.signerName ?? fallback.signerName,
-      signerPosition: parsed.signerPosition ?? fallback.signerPosition,
-      signDate: isLegacyDefault ? todayThai : storedSignDate,
-      fontSize:
-        typeof parsed.fontSize === 'number' && parsed.fontSize >= 12 && parsed.fontSize <= 22
-          ? parsed.fontSize
-          : 16,
-      a4Scale:
-        typeof parsed.a4Scale === 'number' && parsed.a4Scale >= 75 && parsed.a4Scale <= 130
-          ? parsed.a4Scale
-          : 100,
-    };
-  } catch {
+}
+
+function parseWorkloadMeta(raw: unknown, defaultYear: number): WorkloadSignOffMeta {
+  const fallback = buildDefaultWorkloadMeta(defaultYear);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return fallback;
   }
+  const parsed = raw as Partial<WorkloadSignOffMeta>;
+  const storedSignDate = typeof parsed.signDate === 'string' ? parsed.signDate.trim() : '';
+  const isLegacyDefault =
+    !storedSignDate || /^วันที่ 21 เดือน ตุลาคม พ\.ศ\. \d+$/.test(storedSignDate);
+  return {
+    note: typeof parsed.note === 'string' ? parsed.note : fallback.note,
+    signerName: typeof parsed.signerName === 'string' ? parsed.signerName : fallback.signerName,
+    signerPosition:
+      typeof parsed.signerPosition === 'string' ? parsed.signerPosition : fallback.signerPosition,
+    signDate: isLegacyDefault ? fallback.signDate : storedSignDate,
+    fontSize:
+      typeof parsed.fontSize === 'number' && parsed.fontSize >= 12 && parsed.fontSize <= 22
+        ? parsed.fontSize
+        : 16,
+    a4Scale:
+      typeof parsed.a4Scale === 'number' && parsed.a4Scale >= 75 && parsed.a4Scale <= 130
+        ? parsed.a4Scale
+        : 100,
+  };
 }
 
 function hasAnyGradeCount(grades?: GradeCountsMap): boolean {
@@ -142,9 +130,7 @@ export function WorkloadReportView({
 }: WorkloadReportViewProps) {
   const [schoolSearch, setSchoolSearch] = useState('');
   const [selectedCode, setSelectedCode] = useState<string>('');
-  const [storedByCode, setStoredByCode] = useState<Record<string, SavedSchoolWorkload>>(
-    () => readStoredMap()
-  );
+  const [storedByCode, setStoredByCode] = useState<Record<string, SavedSchoolWorkload>>({});
   const [studentBreakdowns, setStudentBreakdowns] = useState<SchoolStudentBreakdown[]>(() => {
     if (initialBreakdownMode === 'supabase' && initialBreakdowns !== null) {
       return initialBreakdowns;
@@ -156,8 +142,11 @@ export function WorkloadReportView({
   const [breakdownSource, setBreakdownSource] = useState<'supabase' | 'preview'>(initialBreakdownMode);
   const [uploadingMis, setUploadingMis] = useState(false);
   const [meta, setMeta] = useState<WorkloadSignOffMeta>(() =>
-    readStoredMeta(buddhistYear)
+    buildDefaultWorkloadMeta(buddhistYear)
   );
+  const [workloadStateReady, setWorkloadStateReady] = useState(true);
+  const [workloadHydrated, setWorkloadHydrated] = useState(false);
+  const hasWorkloadEditsRef = useRef(false);
   const [showMetaEditor, setShowMetaEditor] = useState(true);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [calcFeedback, setCalcFeedback] = useState<{
@@ -166,6 +155,59 @@ export function WorkloadReportView({
   } | null>(null);
   const firstStudentInputRef = useRef<HTMLInputElement | null>(null);
   const formSheetRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadWorkloadState() {
+      try {
+        const res = await fetch('/api/workload-state');
+        if (!res.ok) return;
+        const data = await parseJsonResponse<{
+          ready?: boolean;
+          schools_data?: Record<string, SavedSchoolWorkload>;
+          signoff_meta?: Partial<WorkloadSignOffMeta>;
+        }>(res);
+        if (cancelled) return;
+        const isReady = data.ready !== false;
+        setWorkloadStateReady(isReady);
+        if (isReady && !hasWorkloadEditsRef.current) {
+          if (data.schools_data && typeof data.schools_data === 'object') {
+            setStoredByCode(data.schools_data);
+          }
+          if (data.signoff_meta && typeof data.signoff_meta === 'object') {
+            setMeta(parseWorkloadMeta(data.signoff_meta, buddhistYear));
+          }
+        }
+      } catch {
+        // Non-blocking fallback
+      } finally {
+        if (!cancelled) {
+          setWorkloadHydrated(true);
+        }
+      }
+    }
+    loadWorkloadState();
+    return () => {
+      cancelled = true;
+    };
+  }, [buddhistYear, supabaseStatus?.workloadStateReady]);
+
+  useEffect(() => {
+    if (!workloadHydrated || !workloadStateReady || !hasWorkloadEditsRef.current) return;
+    const timer = window.setTimeout(() => {
+      fetch('/api/workload-state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          schools_data: storedByCode,
+          signoff_meta: meta,
+        }),
+      }).catch(() => {
+        // Ignore transient network errors
+      });
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [storedByCode, meta, workloadHydrated, workloadStateReady]);
 
   useEffect(() => {
     if (initialBreakdowns === null) return;
@@ -306,6 +348,7 @@ export function WorkloadReportView({
       ? breakdownToGradeCounts(schoolBreakdown)
       : createEmptyGradeCounts();
 
+    hasWorkloadEditsRef.current = true;
     setStoredByCode((prev) => {
       const existing = prev[school.school_code];
       const current: SavedSchoolWorkload = existing
@@ -317,16 +360,10 @@ export function WorkloadReportView({
             grades: fallbackGrades,
             deductRetire: false,
           };
-      const updated = {
+      return {
         ...prev,
         [school.school_code]: updater(current),
       };
-      try {
-        localStorage.setItem(STORAGE_SCHOOLS_KEY, JSON.stringify(updated));
-      } catch {
-        // Ignore storage quota issues
-      }
-      return updated;
     });
   }
 
@@ -411,28 +448,17 @@ export function WorkloadReportView({
   function handleResetCurrentSchool() {
     if (!school) return;
     setCalcFeedback(null);
+    hasWorkloadEditsRef.current = true;
     setStoredByCode((prev) => {
       const next = { ...prev };
       delete next[school.school_code];
-      try {
-        localStorage.setItem(STORAGE_SCHOOLS_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore storage errors
-      }
       return next;
     });
   }
 
   function updateMeta(patch: Partial<WorkloadSignOffMeta>) {
-    setMeta((prev) => {
-      const next = { ...prev, ...patch };
-      try {
-        localStorage.setItem(STORAGE_META_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore storage errors
-      }
-      return next;
-    });
+    hasWorkloadEditsRef.current = true;
+    setMeta((prev) => ({ ...prev, ...patch }));
   }
 
   async function handleExportExcel() {
@@ -482,6 +508,7 @@ export function WorkloadReportView({
           )
           .map((r) => r.school_code)
       );
+      hasWorkloadEditsRef.current = true;
       setStoredByCode((prev) => {
         const next: Record<string, SavedSchoolWorkload> = {};
         for (const [code, entry] of Object.entries(prev)) {
@@ -496,11 +523,6 @@ export function WorkloadReportView({
           } else {
             next[code] = entry;
           }
-        }
-        try {
-          localStorage.setItem(STORAGE_SCHOOLS_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore storage quota issues
         }
         return next;
       });
@@ -788,6 +810,17 @@ export function WorkloadReportView({
                 <span>ยังไม่ได้สร้างตาราง SchoolMIS ใน Supabase (ดู SQL)</span>
               </button>
             ) : null}
+
+            {supabaseStatus?.tablesReady && !workloadStateReady && onOpenSetup && (
+              <button
+                type="button"
+                onClick={onOpenSetup}
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#B45309] hover:underline"
+              >
+                <Database className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>ยังไม่ได้สร้างตารางบันทึกแบบฟอร์มปริมาณงานใน Supabase (ดู SQL)</span>
+              </button>
+            )}
           </div>
 
           <button

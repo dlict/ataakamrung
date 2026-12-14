@@ -94,6 +94,9 @@ interface SupabaseStatus {
   configured: boolean;
   tablesReady: boolean;
   studentBreakdownReady?: boolean;
+  overallStateReady?: boolean;
+  activityLogReady?: boolean;
+  workloadStateReady?: boolean;
   mode: 'supabase' | 'preview';
   message: string;
   diagnostic?: {
@@ -259,6 +262,48 @@ alter table public.school_student_breakdowns enable row level security;
 
 grant select, insert, update, delete on table public.school_student_breakdowns to service_role;
 revoke all on table public.school_student_breakdowns from anon;
+
+create table if not exists public.overall_meeting_states (
+  period_id uuid primary key references public.report_periods(id) on delete cascade,
+  sim_overrides jsonb not null default '{}'::jsonb,
+  ui_settings jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.overall_meeting_states enable row level security;
+grant select, insert, update, delete on table public.overall_meeting_states to service_role;
+revoke all on table public.overall_meeting_states from anon;
+
+create table if not exists public.activity_logs (
+  id uuid primary key default gen_random_uuid(),
+  period_id uuid references public.report_periods(id) on delete set null,
+  action_type text not null,
+  target_scope text not null default 'overall_meeting',
+  school_code text not null default '',
+  school_name text not null default '',
+  summary text not null,
+  details jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_activity_logs_created_at on public.activity_logs(created_at desc);
+create index if not exists idx_activity_logs_period_id on public.activity_logs(period_id);
+create index if not exists idx_activity_logs_action_type on public.activity_logs(action_type);
+
+alter table public.activity_logs enable row level security;
+grant select, insert, update, delete on table public.activity_logs to service_role;
+revoke all on table public.activity_logs from anon;
+
+create table if not exists public.workload_report_states (
+  id text primary key default 'default',
+  schools_data jsonb not null default '{}'::jsonb,
+  signoff_meta jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.workload_report_states enable row level security;
+grant select, insert, update, delete on table public.workload_report_states to service_role;
+revoke all on table public.workload_report_states from anon;
 `;
 
 const UUID_REGEX =
@@ -524,15 +569,20 @@ async function checkSupabaseStatus(): Promise<SupabaseStatus> {
       };
     }
 
-    const { error: bdErr } = await client
-      .from('school_student_breakdowns')
-      .select('id')
-      .limit(1);
+    const [bdRes, overallStateRes, logRes, workloadRes] = await Promise.all([
+      client.from('school_student_breakdowns').select('id').limit(1),
+      client.from('overall_meeting_states').select('period_id').limit(1),
+      client.from('activity_logs').select('id').limit(1),
+      client.from('workload_report_states').select('id').limit(1),
+    ]);
 
     return {
       configured: true,
       tablesReady: true,
-      studentBreakdownReady: !bdErr,
+      studentBreakdownReady: !bdRes.error,
+      overallStateReady: !overallStateRes.error,
+      activityLogReady: !logRes.error,
+      workloadStateReady: !workloadRes.error,
       mode: 'supabase',
       message: 'เชื่อมต่อฐานข้อมูล Supabase พร้อมใช้งาน',
       diagnostic: {
@@ -698,6 +748,119 @@ function sanitizeStudentBreakdowns(
   });
 }
 
+const SIM_OVERRIDE_FIELDS = [
+  'actual_director',
+  'actual_deputy',
+  'actual_teacher',
+  'vacant_teacher',
+  'criteria_teacher',
+  'royal_decree_teacher',
+  'contract_teacher',
+  'support_criteria',
+] as const;
+
+function sanitizeSimOverrides(raw: unknown): Record<string, Record<string, number>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, Record<string, number>> = {};
+  const entries = Object.entries(raw as Record<string, unknown>).slice(0, 1000);
+  for (const [rawCode, val] of entries) {
+    const schoolCode = sanitizeText(rawCode, 32);
+    if (!schoolCode || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const obj = val as Record<string, unknown>;
+    const cleaned: Record<string, number> = {};
+    for (const field of SIM_OVERRIDE_FIELDS) {
+      if (obj[field] !== undefined && obj[field] !== null && obj[field] !== '') {
+        const num = Number(obj[field]);
+        if (Number.isFinite(num)) {
+          cleaned[field] = Math.max(0, Math.min(10000, Math.round(num)));
+        }
+      }
+    }
+    if (Object.keys(cleaned).length > 0) {
+      result[schoolCode] = cleaned;
+    }
+  }
+  return result;
+}
+
+function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const s = raw as Record<string, unknown>;
+  const colWidths: Record<string, number> = {};
+  if (s.colWidths && typeof s.colWidths === 'object' && !Array.isArray(s.colWidths)) {
+    for (const [k, v] of Object.entries(s.colWidths as Record<string, unknown>).slice(0, 40)) {
+      const key = sanitizeText(k, 32);
+      const num = Number(v);
+      if (key && Number.isFinite(num)) {
+        colWidths[key] = Math.max(44, Math.min(600, Math.round(num)));
+      }
+    }
+  }
+  const density = s.density === 'compact' || s.density === 'wide' ? s.density : 'normal';
+  const borderRaw = Number(s.borderThickness);
+  const borderThickness =
+    borderRaw === 0 || borderRaw === 1 || borderRaw === 2 || borderRaw === 3 ? borderRaw : 1;
+
+  return {
+    fontSizePx:
+      typeof s.fontSizePx === 'number' && Number.isFinite(s.fontSizePx)
+        ? Math.max(10, Math.min(24, Math.round(s.fontSizePx)))
+        : 13,
+    tableZoom:
+      typeof s.tableZoom === 'number' && Number.isFinite(s.tableZoom)
+        ? Math.max(50, Math.min(160, Math.round(s.tableZoom)))
+        : 100,
+    borderThickness,
+    density,
+    zebraStripes: s.zebraStripes !== undefined ? Boolean(s.zebraStripes) : true,
+    includeSection73: Boolean(s.includeSection73),
+    applySection73Criteria: Boolean(s.applySection73Criteria),
+    colWidths,
+  };
+}
+
+function sanitizeLogDetails(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  try {
+    const serialized = JSON.stringify(raw);
+    if (serialized.length > 16000) {
+      return { note: 'รายละเอียดถูกย่อเนื่องจากขนาดข้อมูล' };
+    }
+    return JSON.parse(serialized) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+async function writeActivityLog(
+  client: SupabaseClient,
+  entry: {
+    period_id?: string | null;
+    action_type: string;
+    target_scope?: string;
+    school_code?: string;
+    school_name?: string;
+    summary: string;
+    details?: Record<string, unknown>;
+  }
+): Promise<void> {
+  try {
+    const periodId =
+      entry.period_id && UUID_REGEX.test(entry.period_id) ? entry.period_id : null;
+    await client.from('activity_logs').insert({
+      period_id: periodId,
+      action_type: sanitizeText(entry.action_type, 64) || 'event',
+      target_scope: sanitizeText(entry.target_scope, 64) || 'system',
+      school_code: sanitizeText(entry.school_code, 32),
+      school_name: sanitizeText(entry.school_name, 200),
+      summary: sanitizeText(entry.summary, 500) || 'บันทึกกิจกรรม',
+      details: sanitizeLogDetails(entry.details),
+    });
+  } catch {
+    // Non-blocking if activity_logs table has not been created yet
+  }
+}
+
 function verifySameOrigin(
   req: express.Request,
   res: express.Response,
@@ -810,6 +973,11 @@ export function createApiApp(): Express {
       if (error) {
         throw new Error(error.message);
       }
+      await writeActivityLog(client, {
+        action_type: 'periods_clear',
+        target_scope: 'periods',
+        summary: 'ล้างข้อมูลงวดอัตรากำลังทั้งหมด',
+      });
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
@@ -1011,6 +1179,19 @@ export function createApiApp(): Express {
         }
       }
 
+      await writeActivityLog(client, {
+        period_id: periodRow.id,
+        action_type: existing ? 'period_overwrite' : 'period_upload',
+        target_scope: 'periods',
+        summary: `${existing ? 'อัปเดต' : 'นำเข้า'}ข้อมูลงวด ${monthLabel} พ.ศ. ${buddhistYear} (${records.length} โรงเรียน)`,
+        details: {
+          buddhist_year: buddhistYear,
+          month_number: monthNumber,
+          source_filename: sourceFilename,
+          total_schools: records.length,
+        },
+      });
+
       res.status(201).json({ period: periodRow });
     } catch (err) {
       res.status(500).json({
@@ -1038,6 +1219,12 @@ export function createApiApp(): Express {
       if (error) {
         throw new Error(error.message);
       }
+      await writeActivityLog(client, {
+        action_type: 'period_delete',
+        target_scope: 'periods',
+        summary: `ลบข้อมูลงวดรหัส ${id}`,
+        details: { deleted_period_id: id },
+      });
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
@@ -1069,6 +1256,12 @@ export function createApiApp(): Express {
       if (error) {
         throw new Error(error.message);
       }
+      await writeActivityLog(client, {
+        action_type: 'year_delete',
+        target_scope: 'periods',
+        summary: `ลบข้อมูลงวดทั้งหมดของปี พ.ศ. ${year}`,
+        details: { buddhist_year: year },
+      });
       res.json({ ok: true, deletedYear: year });
     } catch (err) {
       res.status(500).json({
@@ -1179,6 +1372,13 @@ export function createApiApp(): Express {
         throw new Error(fetchErr.message);
       }
 
+      await writeActivityLog(client, {
+        action_type: 'period_upload',
+        target_scope: 'workload_report',
+        summary: `นำเข้าข้อมูล SchoolMIS เริ่มต้น (2569-2) จำนวน ${(savedRows ?? seedPayload).length} โรงเรียน`,
+        details: { semester: '2569-2', count: (savedRows ?? seedPayload).length },
+      });
+
       res.status(201).json({
         ok: true,
         mode: 'supabase',
@@ -1248,6 +1448,13 @@ export function createApiApp(): Express {
       if (fetchErr) {
         throw new Error(fetchErr.message);
       }
+
+      await writeActivityLog(client, {
+        action_type: 'period_upload',
+        target_scope: 'workload_report',
+        summary: `นำเข้าไฟล์ SchoolMIS "${sourceFilename}" (${records.length} โรงเรียน)`,
+        details: { semester, sourceFilename, count: records.length },
+      });
 
       res.status(201).json({
         ok: true,
@@ -1321,6 +1528,303 @@ export function createApiApp(): Express {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'ลบข้อมูลนักเรียนแยกชั้นไม่สำเร็จ',
+      });
+    }
+  });
+
+  // Overall Meeting State (Supabase-only persistence per period)
+  app.get('/api/overall-state/:periodId', async (req, res) => {
+    try {
+      const { periodId } = req.params;
+      if (!UUID_REGEX.test(periodId)) {
+        res.status(400).json({ error: 'รหัสงวดข้อมูลไม่ถูกต้อง' });
+        return;
+      }
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.overallStateReady) {
+        res.json({
+          mode: status.mode,
+          ready: false,
+          sim_overrides: {},
+          ui_settings: {},
+        });
+        return;
+      }
+
+      const client = getSupabaseClient()!;
+      const { data, error } = await client
+        .from('overall_meeting_states')
+        .select('sim_overrides, ui_settings, updated_at')
+        .eq('period_id', periodId)
+        .maybeSingle();
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      res.json({
+        mode: 'supabase',
+        ready: true,
+        sim_overrides: data?.sim_overrides ?? {},
+        ui_settings: data?.ui_settings ?? {},
+        updated_at: data?.updated_at ?? null,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดการตั้งค่าและค่าจำลองได้',
+      });
+    }
+  });
+
+  app.put('/api/overall-state/:periodId', async (req, res) => {
+    try {
+      const { periodId } = req.params;
+      if (!UUID_REGEX.test(periodId)) {
+        res.status(400).json({ error: 'รหัสงวดข้อมูลไม่ถูกต้อง' });
+        return;
+      }
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.overallStateReady) {
+        res.status(503).json({
+          ready: false,
+          error: 'ยังไม่ได้สร้างตาราง overall_meeting_states ใน Supabase กรุณารัน SQL ในหน้าตั้งค่า Supabase',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const simOverrides = sanitizeSimOverrides(body.sim_overrides);
+      const uiSettings = sanitizeUiSettings(body.ui_settings);
+      const updatedAt = new Date().toISOString();
+
+      const client = getSupabaseClient()!;
+      const { error } = await client.from('overall_meeting_states').upsert(
+        {
+          period_id: periodId,
+          sim_overrides: simOverrides,
+          ui_settings: uiSettings,
+          updated_at: updatedAt,
+        },
+        { onConflict: 'period_id' }
+      );
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      res.json({ ok: true, ready: true, updated_at: updatedAt });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'บันทึกสถานะลง Supabase ไม่สำเร็จ',
+      });
+    }
+  });
+
+  // Activity Logs (Supabase-only)
+  app.get('/api/logs', async (req, res) => {
+    try {
+      const periodId = sanitizeText(req.query.periodId, 64);
+      const limitRaw = Number(req.query.limit);
+      const limit = Number.isFinite(limitRaw)
+        ? Math.max(1, Math.min(300, Math.round(limitRaw)))
+        : 120;
+
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.activityLogReady) {
+        res.json({
+          mode: status.mode,
+          ready: false,
+          logs: [],
+        });
+        return;
+      }
+
+      const client = getSupabaseClient()!;
+      let query = client
+        .from('activity_logs')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(limit);
+
+      if (periodId && UUID_REGEX.test(periodId)) {
+        query = query.eq('period_id', periodId);
+      }
+
+      const { data, error } = await query;
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      res.json({
+        mode: 'supabase',
+        ready: true,
+        logs: data ?? [],
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดประวัติ Log ได้',
+      });
+    }
+  });
+
+  app.post('/api/logs', async (req, res) => {
+    try {
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.activityLogReady) {
+        res.status(202).json({ ok: false, ready: false });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const periodIdRaw = sanitizeText(body.period_id, 64);
+      const periodId = periodIdRaw && UUID_REGEX.test(periodIdRaw) ? periodIdRaw : null;
+      const actionType = sanitizeText(body.action_type, 64);
+      const targetScope = sanitizeText(body.target_scope, 64) || 'overall_meeting';
+      const schoolCode = sanitizeText(body.school_code, 32);
+      const schoolName = sanitizeText(body.school_name, 200);
+      const summary = sanitizeText(body.summary, 500);
+      const details = sanitizeLogDetails(body.details);
+
+      if (!actionType || !summary) {
+        res.status(400).json({ error: 'ข้อมูล Log ไม่ครบถ้วน' });
+        return;
+      }
+
+      const client = getSupabaseClient()!;
+      const { data, error } = await client
+        .from('activity_logs')
+        .insert({
+          period_id: periodId,
+          action_type: actionType,
+          target_scope: targetScope,
+          school_code: schoolCode,
+          school_name: schoolName,
+          summary,
+          details,
+        })
+        .select()
+        .single();
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      res.status(201).json({ ok: true, ready: true, log: data });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'บันทึก Log ลง Supabase ไม่สำเร็จ',
+      });
+    }
+  });
+
+  app.delete('/api/logs', async (_req, res) => {
+    try {
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.activityLogReady) {
+        res.status(503).json({ error: 'ยังไม่ได้สร้างตาราง activity_logs ใน Supabase' });
+        return;
+      }
+
+      const client = getSupabaseClient()!;
+      const { error } = await client.from('activity_logs').delete().not('id', 'is', null);
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'ล้างประวัติ Log ไม่สำเร็จ',
+      });
+    }
+  });
+
+  // Workload Report State (Supabase-only replacement for localStorage)
+  app.get('/api/workload-state', async (_req, res) => {
+    try {
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.workloadStateReady) {
+        res.json({
+          mode: status.mode,
+          ready: false,
+          schools_data: {},
+          signoff_meta: {},
+        });
+        return;
+      }
+
+      const client = getSupabaseClient()!;
+      const { data, error } = await client
+        .from('workload_report_states')
+        .select('schools_data, signoff_meta, updated_at')
+        .eq('id', 'default')
+        .maybeSingle();
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      res.json({
+        mode: 'supabase',
+        ready: true,
+        schools_data: data?.schools_data ?? {},
+        signoff_meta: data?.signoff_meta ?? {},
+        updated_at: data?.updated_at ?? null,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลแบบรายงานปริมาณงานได้',
+      });
+    }
+  });
+
+  app.put('/api/workload-state', async (req, res) => {
+    try {
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.workloadStateReady) {
+        res.status(503).json({
+          ready: false,
+          error: 'ยังไม่ได้สร้างตาราง workload_report_states ใน Supabase',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const schoolsData =
+        body.schools_data && typeof body.schools_data === 'object' && !Array.isArray(body.schools_data)
+          ? body.schools_data
+          : {};
+      const signoffMeta =
+        body.signoff_meta && typeof body.signoff_meta === 'object' && !Array.isArray(body.signoff_meta)
+          ? body.signoff_meta
+          : {};
+
+      const serializedSize = JSON.stringify(schoolsData).length + JSON.stringify(signoffMeta).length;
+      if (serializedSize > 5_000_000) {
+        res.status(400).json({ error: 'ขนาดข้อมูลแบบรายงานปริมาณงานเกินขีดจำกัด' });
+        return;
+      }
+
+      const updatedAt = new Date().toISOString();
+      const client = getSupabaseClient()!;
+      const { error } = await client.from('workload_report_states').upsert(
+        {
+          id: 'default',
+          schools_data: schoolsData,
+          signoff_meta: signoffMeta,
+          updated_at: updatedAt,
+        },
+        { onConflict: 'id' }
+      );
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      res.json({ ok: true, ready: true, updated_at: updatedAt });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'บันทึกข้อมูลแบบรายงานปริมาณงานลง Supabase ไม่สำเร็จ',
       });
     }
   });
