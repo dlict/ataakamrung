@@ -109,6 +109,9 @@ export function OverallMeetingView({
   const [sortAsc, setSortAsc] = useState(true);
   const [zebraStripes, setZebraStripes] = useState(true);
   const [density, setDensity] = useState<DensityMode>('normal');
+  const [tableZoom, setTableZoom] = useState<number>(100);
+  const [fontSizePx, setFontSizePx] = useState<number>(13);
+  const [showFilters, setShowFilters] = useState(true);
   const [quickStepperMode, setQuickStepperMode] = useState(false);
   const [expandedMainCodes, setExpandedMainCodes] = useState<Set<string>>(() => new Set());
   const [simOverrides, setSimOverrides] = useState<Record<string, OverallSimulationOverride>>({});
@@ -401,7 +404,7 @@ export function OverallMeetingView({
               setEditingCell(null);
             }
           }}
-          className="w-14 rounded border border-[#1E3A8A] bg-white px-1 py-0.5 text-right font-mono-num text-[13px] text-[#111827] focus:outline-none"
+          className="w-14 rounded border border-[#1E3A8A] bg-white px-1 py-0.5 text-center font-mono-num text-[#111827] focus:outline-none"
         />
       );
     }
@@ -418,7 +421,7 @@ export function OverallMeetingView({
     }
 
     return (
-      <div className="inline-flex items-center justify-end gap-1">
+      <div className="inline-flex items-center justify-center gap-1">
         {quickStepperMode && (
           <button
             type="button"
@@ -443,7 +446,7 @@ export function OverallMeetingView({
             });
           }}
           title="คลิกเพื่อแก้ไขตัวเลขจำลอง"
-          className={`rounded px-1 py-0.5 font-mono-num transition-colors hover:bg-[#E0E7FF]/70 ${
+          className={`rounded px-1.5 py-0.5 font-mono-num transition-colors hover:bg-[#E0E7FF]/70 ${
             options?.bold ? 'font-semibold' : ''
           } ${options?.textClass ?? 'text-[#111827]'}`}
         >
@@ -494,6 +497,14 @@ export function OverallMeetingView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowFilters((prev) => !prev)}
+              className="inline-flex h-9 items-center gap-1 rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm font-medium text-[#4B5563] transition-colors hover:bg-[#F9FAFB] hover:text-[#111827] whitespace-nowrap"
+            >
+              <span>{showFilters ? 'ย่อแถบเครื่องมือ' : 'ขยายแถบเครื่องมือ'}</span>
+            </button>
+
             {isDefaultOrder && mainGroupCount > 0 && (
               <button
                 type="button"
@@ -559,127 +570,189 @@ export function OverallMeetingView({
         </div>
 
         {/* Filters & Table Appearance Bar */}
-        <div className="flex flex-col gap-2.5 xl:flex-row xl:items-center xl:justify-between">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search
-                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="ค้นหาโรงเรียน / รหัส..."
-                className="h-9 w-52 rounded-md border border-[#D1D5DB] bg-white pl-8 pr-2.5 text-xs sm:text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#1E3A8A] focus:outline-none"
-              />
-            </div>
+        {showFilters && (
+          <div className="flex flex-col gap-2.5 xl:flex-row xl:items-center xl:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="ค้นหาโรงเรียน / รหัส..."
+                  className="h-9 w-48 rounded-md border border-[#D1D5DB] bg-white pl-8 pr-2.5 text-xs sm:text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#1E3A8A] focus:outline-none"
+                />
+              </div>
 
-            {periods.length > 0 && (
+              {periods.length > 0 && (
+                <select
+                  aria-label="เลือกงวดข้อมูล"
+                  value={selectedPeriodId}
+                  onChange={(e) => onSelectPeriod(e.target.value)}
+                  className="h-9 rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                >
+                  {periods.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.month_label} {p.buddhist_year}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               <select
-                aria-label="เลือกงวดข้อมูล"
-                value={selectedPeriodId}
-                onChange={(e) => onSelectPeriod(e.target.value)}
+                aria-label="กรองตามอำเภอ"
+                value={selectedDistrict}
+                onChange={(e) => onSelectDistrict(e.target.value)}
                 className="h-9 rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
               >
-                {periods.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.month_label} {p.buddhist_year}
+                <option value="all">ทุกอำเภอ</option>
+                {districts.map((d) => (
+                  <option key={d} value={d}>
+                    อ.{d}
                   </option>
                 ))}
               </select>
-            )}
 
-            <select
-              aria-label="กรองตามอำเภอ"
-              value={selectedDistrict}
-              onChange={(e) => onSelectDistrict(e.target.value)}
-              className="h-9 rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
-            >
-              <option value="all">ทุกอำเภอ</option>
-              {districts.map((d) => (
-                <option key={d} value={d}>
-                  อ.{d}
-                </option>
-              ))}
-            </select>
+              <select
+                aria-label="กรองตามสถานะ"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                className="h-9 rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+              >
+                {STATUS_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
 
-            <select
-              aria-label="กรองตามสถานะ"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-              className="h-9 rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
-            >
-              {STATUS_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              {sortField !== 'seqNo' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSortField('seqNo');
+                    setSortAsc(true);
+                  }}
+                  className="inline-flex h-9 items-center rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-2.5 text-xs font-medium text-[#4B5563] hover:text-[#111827]"
+                >
+                  คืนค่าลำดับเดิม
+                </button>
+              )}
+            </div>
 
-            {sortField !== 'seqNo' && (
+            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-[13px] text-[#4B5563]">
               <button
                 type="button"
-                onClick={() => {
-                  setSortField('seqNo');
-                  setSortAsc(true);
-                }}
-                className="inline-flex h-9 items-center rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-2.5 text-xs font-medium text-[#4B5563] hover:text-[#111827]"
+                onClick={() => setQuickStepperMode((prev) => !prev)}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 font-medium transition-colors whitespace-nowrap ${
+                  quickStepperMode
+                    ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A]'
+                    : 'border-[#D1D5DB] bg-white text-[#374151] hover:bg-[#F9FAFB]'
+                }`}
               >
-                คืนค่าลำดับเดิม
+                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>โหมด +/-</span>
               </button>
-            )}
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-[13px] text-[#4B5563]">
-            <button
-              type="button"
-              onClick={() => setQuickStepperMode((prev) => !prev)}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 font-medium transition-colors whitespace-nowrap ${
-                quickStepperMode
-                  ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A]'
-                  : 'border-[#D1D5DB] bg-white text-[#374151] hover:bg-[#F9FAFB]'
-              }`}
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>โหมดกด +/- รวดเร็วในตาราง</span>
-            </button>
+              <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-2.5 select-none">
+                <input
+                  type="checkbox"
+                  checked={zebraStripes}
+                  onChange={(e) => setZebraStripes(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
+                />
+                <span>สีแถวสลับ</span>
+              </label>
 
-            <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-2.5 select-none">
-              <input
-                type="checkbox"
-                checked={zebraStripes}
-                onChange={(e) => setZebraStripes(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
-              />
-              <span>สีแถวสลับ</span>
-            </label>
-
-            <div className="hidden sm:inline-flex h-9 items-center gap-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-0.5">
-              <span className="px-2 text-xs text-[#6B7280]">ความกว้าง:</span>
-              {(
-                [
-                  { id: 'compact', label: 'แคบ' },
-                  { id: 'normal', label: 'พอดี' },
-                  { id: 'wide', label: 'กว้าง' },
-                ] as const
-              ).map((d) => (
+              {/* Font Size Control */}
+              <div className="inline-flex h-9 items-center gap-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-1.5">
+                <span className="px-1 text-xs text-[#6B7280]">ตัวหนังสือ:</span>
                 <button
-                  key={d.id}
                   type="button"
-                  onClick={() => setDensity(d.id)}
-                  className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
-                    density === d.id
-                      ? 'bg-white text-[#111827] shadow-xs'
-                      : 'text-[#6B7280] hover:text-[#111827]'
-                  }`}
+                  onClick={() => setFontSizePx((s) => Math.max(10, s - 1))}
+                  disabled={fontSizePx <= 10}
+                  title="ลดขนาดตัวหนังสือ"
+                  className="inline-flex h-6 items-center justify-center rounded border border-[#D1D5DB] bg-white px-1.5 text-xs font-medium text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
                 >
-                  {d.label}
+                  ก-
                 </button>
-              ))}
+                <span className="min-w-[34px] text-center font-mono-num text-xs font-semibold text-[#111827]">
+                  {fontSizePx}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFontSizePx((s) => Math.min(22, s + 1))}
+                  disabled={fontSizePx >= 22}
+                  title="ขยายขนาดตัวหนังสือ"
+                  className="inline-flex h-6 items-center justify-center rounded border border-[#D1D5DB] bg-white px-1.5 text-xs font-medium text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
+                >
+                  ก+
+                </button>
+              </div>
+
+              {/* Table Scale / Zoom Control */}
+              <div className="inline-flex h-9 items-center gap-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-1.5">
+                <span className="px-1 text-xs text-[#6B7280]">ย่อ/ขยายตาราง:</span>
+                <button
+                  type="button"
+                  onClick={() => setTableZoom((z) => Math.max(65, z - 5))}
+                  disabled={tableZoom <= 65}
+                  title="ย่อตาราง"
+                  aria-label="ย่อตาราง"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
+                >
+                  <Minus className="h-3 w-3" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTableZoom(100)}
+                  title="รีเซ็ตขนาดตาราง 100%"
+                  className="min-w-[42px] text-center font-mono-num text-xs font-semibold text-[#111827] hover:text-[#1E3A8A]"
+                >
+                  {tableZoom}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTableZoom((z) => Math.min(135, z + 5))}
+                  disabled={tableZoom >= 135}
+                  title="ขยายตาราง"
+                  aria-label="ขยายตาราง"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </div>
+
+              {/* Density / Column Width */}
+              <div className="hidden sm:inline-flex h-9 items-center gap-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-0.5">
+                <span className="px-1.5 text-xs text-[#6B7280]">ระยะช่อง:</span>
+                {(
+                  [
+                    { id: 'compact', label: 'แคบ' },
+                    { id: 'normal', label: 'พอดี' },
+                    { id: 'wide', label: 'กว้าง' },
+                  ] as const
+                ).map((d) => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => setDensity(d.id)}
+                    className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
+                      density === d.id
+                        ? 'bg-white text-[#111827] shadow-xs'
+                        : 'text-[#6B7280] hover:text-[#111827]'
+                    }`}
+                  >
+                    {d.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Empty State */}
@@ -700,10 +773,16 @@ export function OverallMeetingView({
                 : 'hidden md:block max-h-[74vh] overflow-auto'
             }
           >
-            <table className="w-full border-collapse text-left text-[13px]">
-              <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_#D1D5DB]">
+            <table
+              className="w-full border-collapse text-left"
+              style={{ fontSize: `${fontSizePx}px`, zoom: tableZoom / 100 }}
+            >
+              <thead
+                className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_#D1D5DB]"
+                style={{ fontSize: `${Math.max(11, fontSizePx - 1)}px` }}
+              >
                 {/* Tier 1: Section Group Headers */}
-                <tr className="border-b border-[#D1D5DB] text-[12px] font-semibold text-[#1E3A8A]">
+                <tr className="border-b border-[#D1D5DB] font-semibold text-[#1E3A8A]">
                   <th
                     colSpan={5}
                     className="border-r border-[#D1D5DB] bg-[#EBF3FA] px-3 py-2 text-center"
@@ -734,36 +813,36 @@ export function OverallMeetingView({
                 </tr>
 
                 {/* Tier 2: Column Headers */}
-                <tr className="border-b border-[#D1D5DB] bg-[#F8FAFC] text-[12px] text-[#374151]">
+                <tr className="border-b border-[#D1D5DB] bg-[#F8FAFC] text-[#374151]">
                   <th className={`${headerPad} w-14 whitespace-nowrap`}>
-                    {renderSortHeader('seqNo', 'ที่', 'left')}
+                    {renderSortHeader('seqNo', 'ที่', 'center')}
                   </th>
                   <th className={`${headerPad} min-w-[230px] whitespace-nowrap`}>
                     {renderSortHeader('schoolName', 'โรงเรียน / รหัส', 'left')}
                   </th>
                   <th className={`${headerPad} whitespace-nowrap`}>
-                    {renderSortHeader('district', 'อำเภอ', 'left')}
+                    {renderSortHeader('district', 'อำเภอ', 'center')}
                   </th>
                   <th className={`${headerPad} whitespace-nowrap`}>
                     {renderSortHeader(
                       'studentsCount',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         จำนวน
                         <br />
                         นักเรียน
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
                   <th className={`${headerPad} border-r border-[#E5E7EB] whitespace-nowrap`}>
                     {renderSortHeader(
                       'classroomsCount',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         ห้อง
                         <br />
                         ว23
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
 
@@ -771,56 +850,56 @@ export function OverallMeetingView({
                   <th className={`${headerPad} whitespace-nowrap`}>
                     {renderSortHeader(
                       'actualDirector',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         ผอ.
                         <br />
                         (ครอง)
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
                   <th className={`${headerPad} whitespace-nowrap`}>
                     {renderSortHeader(
                       'actualDeputy',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         รอง ผอ.
                         <br />
                         (ครอง)
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
                   <th className={`${headerPad} whitespace-nowrap`}>
                     {renderSortHeader(
                       'adminActual',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         รวม
                         <br />
                         บริหาร
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
                   <th className={`${headerPad} whitespace-nowrap`}>
                     {renderSortHeader(
                       'criteriaAdmin',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         เกณฑ์บริหาร
                         <br />
                         (ผอ./รอง)
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
                   <th className={`${headerPad} border-r border-[#E5E7EB] whitespace-nowrap`}>
                     {renderSortHeader(
                       'diffAdmin',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         ขาด/เกิน
                         <br />
                         บริหาร
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
 
@@ -828,56 +907,56 @@ export function OverallMeetingView({
                   <th className={`${headerPad} whitespace-nowrap`}>
                     {renderSortHeader(
                       'actualTeacher',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         ครู
                         <br />
                         (ครอง)
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
                   <th className={`${headerPad} whitespace-nowrap`}>
                     {renderSortHeader(
                       'vacantTeacher',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         ครู
                         <br />
                         (ว่าง)
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
                   <th className={`${headerPad} whitespace-nowrap`}>
                     {renderSortHeader(
                       'j18PaidTeacher',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         รวม
                         <br />
                         ถือจ่าย
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
                   <th className={`${headerPad} whitespace-nowrap`}>
                     {renderSortHeader(
                       'criteriaTeacher',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         เกณฑ์ครู
                         <br />
                         ว23
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
                   <th className={`${headerPad} border-r border-[#E5E7EB] whitespace-nowrap`}>
                     {renderSortHeader(
                       'diffTeacher',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         ขาด/เกิน
                         <br />
                         ครู
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
 
@@ -885,34 +964,34 @@ export function OverallMeetingView({
                   <th className={`${headerPad} whitespace-nowrap`}>
                     {renderSortHeader(
                       'supportActual',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         ลูกจ้าง
                         <br />
                         มีอยู่จริง
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
                   <th className={`${headerPad} whitespace-nowrap`}>
                     {renderSortHeader(
                       'supportCriteria',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         เกณฑ์
                         <br />
                         ลูกจ้าง
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
                   <th className={`${headerPad} border-r border-[#E5E7EB] whitespace-nowrap`}>
                     {renderSortHeader(
                       'diffSupport',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         ขาด/เกิน
                         <br />
                         ลูกจ้าง
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
 
@@ -920,12 +999,12 @@ export function OverallMeetingView({
                   <th className={`${headerPad} bg-[#F1F5F9] whitespace-nowrap`}>
                     {renderSortHeader(
                       'realityTotal',
-                      <span className="block text-right">
+                      <span className="block text-center">
                         รวมสภาพจริง
                         <br />
                         (ครู+ลูกจ้าง)
                       </span>,
-                      'right'
+                      'center'
                     )}
                   </th>
                 </tr>
@@ -956,11 +1035,13 @@ export function OverallMeetingView({
                         ? 'bg-[#F1F5F9]/60 hover:bg-[#E2E8F0]/55'
                         : 'bg-white hover:bg-[#F8FAFC]';
 
+                  const subFontSize = `${Math.max(10, fontSizePx - 2)}px`;
+
                   return (
                     <tr key={rowItem.key} className={`transition-colors ${rowBgClass}`}>
                       {/* Col 1: ที่ */}
-                      <td className={`${cellPad} font-mono-num text-[#6B7280] whitespace-nowrap`}>
-                        <div className="inline-flex items-center gap-1.5">
+                      <td className={`${cellPad} text-center font-mono-num text-[#6B7280] whitespace-nowrap`}>
+                        <div className="inline-flex items-center justify-center gap-1.5">
                           {isGroupSummary ? (
                             <>
                               <span>{data.isFlagged ? `*${data.seqNo}` : data.seqNo}</span>
@@ -978,11 +1059,11 @@ export function OverallMeetingView({
                               </button>
                             </>
                           ) : isMainOnly ? (
-                            <span className="pl-2 text-base text-[#D97706]" aria-hidden="true">
+                            <span className="text-base text-[#D97706]" aria-hidden="true">
                               •
                             </span>
                           ) : isBranch ? (
-                            <span className="pl-2 text-sm text-[#B45309]" aria-hidden="true">
+                            <span className="text-sm text-[#B45309]" aria-hidden="true">
                               ↳
                             </span>
                           ) : (
@@ -1005,7 +1086,10 @@ export function OverallMeetingView({
                                 ? `สาขา: ${data.schoolName}`
                                 : data.schoolName}
                           </div>
-                          <div className="mt-0.5 font-mono-num text-[11px] text-[#6B7280]">
+                          <div
+                            className="mt-0.5 font-mono-num text-[#6B7280]"
+                            style={{ fontSize: subFontSize }}
+                          >
                             {isGroupSummary ? (
                               <>
                                 {data.schoolCode} ·{' '}
@@ -1029,24 +1113,24 @@ export function OverallMeetingView({
                       </td>
 
                       {/* Col 3: อำเภอ */}
-                      <td className={`${cellPad} text-[#4B5563] whitespace-nowrap`}>
+                      <td className={`${cellPad} text-center text-[#4B5563] whitespace-nowrap`}>
                         {data.district}
                       </td>
 
                       {/* Col 4: จำนวนนักเรียน */}
-                      <td className={`${cellPad} text-right font-mono-num font-medium text-[#111827]`}>
+                      <td className={`${cellPad} text-center font-mono-num font-medium text-[#111827]`}>
                         {formatNumber(data.studentsCount)}
                       </td>
 
                       {/* Col 5: ห้อง ว23 */}
                       <td
-                        className={`${cellPad} border-r border-[#E5E7EB] text-right font-mono-num text-[#4B5563]`}
+                        className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num text-[#4B5563]`}
                       >
                         {formatNumber(data.classroomsCount)}
                       </td>
 
                       {/* Col 6: ผอ. (ครอง) */}
-                      <td className={`${cellPad} text-right`}>
+                      <td className={`${cellPad} text-center`}>
                         {renderEditableNumericCell(data, 'actual_director', data.actualDirector, {
                           editable: canEditRow,
                           extraText:
@@ -1055,7 +1139,7 @@ export function OverallMeetingView({
                       </td>
 
                       {/* Col 7: รอง ผอ. (ครอง) */}
-                      <td className={`${cellPad} text-right`}>
+                      <td className={`${cellPad} text-center`}>
                         {renderEditableNumericCell(data, 'actual_deputy', data.actualDeputy, {
                           editable: canEditRow,
                           extraText:
@@ -1064,21 +1148,21 @@ export function OverallMeetingView({
                       </td>
 
                       {/* Col 8: รวมบริหาร */}
-                      <td className={`${cellPad} text-right font-mono-num font-semibold text-[#111827]`}>
+                      <td className={`${cellPad} text-center font-mono-num font-semibold text-[#111827]`}>
                         {formatNumber(data.adminActual)}
                       </td>
 
                       {/* Col 9: เกณฑ์บริหาร (ผอ./รอง) */}
-                      <td className={`${cellPad} text-right font-mono-num text-[#4B5563] whitespace-nowrap`}>
+                      <td className={`${cellPad} text-center font-mono-num text-[#4B5563] whitespace-nowrap`}>
                         {formatNumber(data.criteriaAdmin)}{' '}
-                        <span className="text-[11px] text-[#6B7280]">
+                        <span className="text-[#6B7280]" style={{ fontSize: subFontSize }}>
                           ({data.criteriaDirector}/{data.criteriaDeputy})
                         </span>
                       </td>
 
                       {/* Col 10: ขาด/เกิน บริหาร */}
                       <td
-                        className={`${cellPad} border-r border-[#E5E7EB] text-right font-mono-num ${getDiffCellStyle(
+                        className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num ${getDiffCellStyle(
                           data.diffAdmin
                         )}`}
                       >
@@ -1086,7 +1170,7 @@ export function OverallMeetingView({
                       </td>
 
                       {/* Col 11: ครู (ครอง) */}
-                      <td className={`${cellPad} text-right`}>
+                      <td className={`${cellPad} text-center`}>
                         {renderEditableNumericCell(data, 'actual_teacher', data.actualTeacher, {
                           editable: canEditRow,
                           bold: true,
@@ -1094,7 +1178,7 @@ export function OverallMeetingView({
                       </td>
 
                       {/* Col 12: ครู (ว่าง) */}
-                      <td className={`${cellPad} text-right`}>
+                      <td className={`${cellPad} text-center`}>
                         {renderEditableNumericCell(data, 'vacant_teacher', data.vacantTeacher, {
                           editable: canEditRow,
                           bold: data.vacantTeacher > 0,
@@ -1104,12 +1188,12 @@ export function OverallMeetingView({
                       </td>
 
                       {/* Col 13: รวมถือจ่าย */}
-                      <td className={`${cellPad} text-right font-mono-num text-[#374151]`}>
+                      <td className={`${cellPad} text-center font-mono-num text-[#374151]`}>
                         {formatNumber(data.j18PaidTeacher)}
                       </td>
 
                       {/* Col 14: เกณฑ์ครู ว23 */}
-                      <td className={`${cellPad} text-right`}>
+                      <td className={`${cellPad} text-center`}>
                         {renderEditableNumericCell(data, 'criteria_teacher', data.criteriaTeacher, {
                           editable: canEditRow,
                           textClass: 'text-[#374151]',
@@ -1118,7 +1202,7 @@ export function OverallMeetingView({
 
                       {/* Col 15: ขาด/เกิน ครู */}
                       <td
-                        className={`${cellPad} border-r border-[#E5E7EB] text-right font-mono-num ${getDiffCellStyle(
+                        className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num ${getDiffCellStyle(
                           data.diffTeacher
                         )}`}
                       >
@@ -1126,7 +1210,7 @@ export function OverallMeetingView({
                       </td>
 
                       {/* Col 16: ลูกจ้าง มีอยู่จริง */}
-                      <td className={`${cellPad} text-right`}>
+                      <td className={`${cellPad} text-center`}>
                         {renderEditableNumericCell(data, 'support_actual', data.supportActual, {
                           editable: canEditRow,
                           bold: data.supportActual > 0,
@@ -1134,7 +1218,7 @@ export function OverallMeetingView({
                       </td>
 
                       {/* Col 17: เกณฑ์ ลูกจ้าง */}
-                      <td className={`${cellPad} text-right`}>
+                      <td className={`${cellPad} text-center`}>
                         {renderEditableNumericCell(data, 'support_criteria', data.supportCriteria, {
                           editable: canEditRow,
                           textClass: 'text-[#374151]',
@@ -1143,7 +1227,7 @@ export function OverallMeetingView({
 
                       {/* Col 18: ขาด/เกิน ลูกจ้าง */}
                       <td
-                        className={`${cellPad} border-r border-[#E5E7EB] text-right font-mono-num ${getDiffCellStyle(
+                        className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num ${getDiffCellStyle(
                           data.diffSupport
                         )}`}
                       >
@@ -1152,7 +1236,7 @@ export function OverallMeetingView({
 
                       {/* Col 19: รวมสภาพจริง (ครู+ลูกจ้าง) */}
                       <td
-                        className={`${cellPad} text-right font-mono-num ${getDiffCellStyle(
+                        className={`${cellPad} text-center font-mono-num ${getDiffCellStyle(
                           data.realityTotal
                         )}`}
                       >
@@ -1165,68 +1249,68 @@ export function OverallMeetingView({
 
               <tfoot className="sticky bottom-0 z-20 bg-[#F3F4F6] shadow-[0_-2px_0_0_#111827]">
                 <tr className="font-semibold text-[#111827]">
-                  <td colSpan={2} className="px-3 py-3 text-sm">
+                  <td colSpan={2} className="px-3 py-3">
                     รวมทั้งหมด ({formatNumber(computedSchools.length)} โรงเรียน)
                   </td>
                   <td className="px-2.5 py-3 text-center text-[#6B7280]">—</td>
-                  <td className="px-2.5 py-3 text-right font-mono-num">
+                  <td className="px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.students)}
                   </td>
-                  <td className="border-r border-[#D1D5DB] px-2.5 py-3 text-right font-mono-num">
+                  <td className="border-r border-[#D1D5DB] px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.rooms)}
                   </td>
 
-                  <td className="px-2.5 py-3 text-right font-mono-num">
+                  <td className="px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.dir)}
                   </td>
-                  <td className="px-2.5 py-3 text-right font-mono-num">
+                  <td className="px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.dep)}
                   </td>
-                  <td className="px-2.5 py-3 text-right font-mono-num">
+                  <td className="px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.admin)}
                   </td>
-                  <td className="px-2.5 py-3 text-right font-mono-num whitespace-nowrap">
+                  <td className="px-2.5 py-3 text-center font-mono-num whitespace-nowrap">
                     {formatNumber(grandTotals.critAdmin)}{' '}
                     <span className="font-normal text-[#4B5563]">
                       ({grandTotals.critDir}/{grandTotals.critDep})
                     </span>
                   </td>
                   <td
-                    className={`border-r border-[#D1D5DB] px-2.5 py-3 text-right font-mono-num ${getDiffCellStyle(
+                    className={`border-r border-[#D1D5DB] px-2.5 py-3 text-center font-mono-num ${getDiffCellStyle(
                       grandTotals.diffAdmin
                     )}`}
                   >
                     {formatSigned(grandTotals.diffAdmin)}
                   </td>
 
-                  <td className="px-2.5 py-3 text-right font-mono-num">
+                  <td className="px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.tea)}
                   </td>
-                  <td className="px-2.5 py-3 text-right font-mono-num text-[#D97706]">
+                  <td className="px-2.5 py-3 text-center font-mono-num text-[#D97706]">
                     {formatNumber(grandTotals.vacTea)}
                   </td>
-                  <td className="px-2.5 py-3 text-right font-mono-num">
+                  <td className="px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.paidTea)}
                   </td>
-                  <td className="px-2.5 py-3 text-right font-mono-num">
+                  <td className="px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.critTea)}
                   </td>
                   <td
-                    className={`border-r border-[#D1D5DB] px-2.5 py-3 text-right font-mono-num ${getDiffCellStyle(
+                    className={`border-r border-[#D1D5DB] px-2.5 py-3 text-center font-mono-num ${getDiffCellStyle(
                       grandTotals.diffTea
                     )}`}
                   >
                     {formatSigned(grandTotals.diffTea)}
                   </td>
 
-                  <td className="px-2.5 py-3 text-right font-mono-num">
+                  <td className="px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.supAct)}
                   </td>
-                  <td className="px-2.5 py-3 text-right font-mono-num">
+                  <td className="px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.supCrit)}
                   </td>
                   <td
-                    className={`border-r border-[#D1D5DB] px-2.5 py-3 text-right font-mono-num ${getDiffCellStyle(
+                    className={`border-r border-[#D1D5DB] px-2.5 py-3 text-center font-mono-num ${getDiffCellStyle(
                       grandTotals.diffSup
                     )}`}
                   >
@@ -1234,7 +1318,7 @@ export function OverallMeetingView({
                   </td>
 
                   <td
-                    className={`px-2.5 py-3 text-right font-mono-num font-bold ${getDiffCellStyle(
+                    className={`px-2.5 py-3 text-center font-mono-num font-bold ${getDiffCellStyle(
                       grandTotals.reality
                     )}`}
                   >
@@ -1246,7 +1330,10 @@ export function OverallMeetingView({
           </div>
 
           {/* Mobile Card List */}
-          <div className="divide-y divide-[#F3F4F6] md:hidden overflow-y-auto flex-1">
+          <div
+            className="divide-y divide-[#F3F4F6] md:hidden overflow-y-auto flex-1"
+            style={{ fontSize: `${fontSizePx}px` }}
+          >
             {displayRows.map((rowItem) => {
               const isGroupSummary = rowItem.kind === 'group_summary';
               const data = isGroupSummary ? rowItem.combined : rowItem.item;

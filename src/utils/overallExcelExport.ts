@@ -240,23 +240,23 @@ export async function exportOverallStaffingExcel(
     if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
       const startR = opts.formulaSourceRows[0];
       const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
-      setCell(4, { formula: `SUM(D${startR}:D${endR})`, result: d.studentsCount }, 'right', '#,##0');
-      setCell(5, { formula: `SUM(E${startR}:E${endR})`, result: d.classroomsCount }, 'right', '#,##0');
-      setCell(6, { formula: `SUM(F${startR}:F${endR})`, result: d.actualDirector }, 'right', '#,##0');
-      setCell(7, { formula: `SUM(G${startR}:G${endR})`, result: d.actualDeputy }, 'right', '#,##0');
+      setCell(4, { formula: `SUM(D${startR}:D${endR})`, result: d.studentsCount }, 'center', '#,##0');
+      setCell(5, { formula: `SUM(E${startR}:E${endR})`, result: d.classroomsCount }, 'center', '#,##0');
+      setCell(6, { formula: `SUM(F${startR}:F${endR})`, result: d.actualDirector }, 'center', '#,##0');
+      setCell(7, { formula: `SUM(G${startR}:G${endR})`, result: d.actualDeputy }, 'center', '#,##0');
     } else {
-      setCell(4, d.studentsCount, 'right', '#,##0');
-      setCell(5, d.classroomsCount, 'right', '#,##0');
+      setCell(4, d.studentsCount, 'center', '#,##0');
+      setCell(5, d.classroomsCount, 'center', '#,##0');
       setCell(
         6,
         dirSuffix ? `${d.actualDirector}${dirSuffix}` : d.actualDirector,
-        'right',
+        'center',
         dirSuffix ? undefined : '#,##0'
       );
       setCell(
         7,
         depSuffix ? `${d.actualDeputy}${depSuffix}` : d.actualDeputy,
-        'right',
+        'center',
         depSuffix ? undefined : '#,##0'
       );
     }
@@ -265,40 +265,40 @@ export async function exportOverallStaffingExcel(
     if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
       const startR = opts.formulaSourceRows[0];
       const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
-      setCell(8, { formula: `SUM(H${startR}:H${endR})`, result: d.adminActual }, 'right', '#,##0');
+      setCell(8, { formula: `SUM(H${startR}:H${endR})`, result: d.adminActual }, 'center', '#,##0');
     } else {
-      setCell(8, { formula: `F${rowNum}+G${rowNum}`, result: d.adminActual }, 'right', '#,##0');
+      setCell(8, { formula: `F${rowNum}+G${rowNum}`, result: d.adminActual }, 'center', '#,##0');
     }
 
     // Col 9: เกณฑ์บริหาร (ผอ./รอง) — store text label `3 (2/1)` matching visual table
     setCell(9, `${d.criteriaAdmin} (${d.criteriaDirector}/${d.criteriaDeputy})`, 'center');
 
     // Col 10: ขาด/เกิน บริหาร
-    const diffAdminCell = setCell(10, d.diffAdmin, 'right');
+    const diffAdminCell = setCell(10, d.diffAdmin, 'center');
     setSignedTone(diffAdminCell, d.diffAdmin);
 
     // Col 11-15: ครูผู้สอน
     if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
       const startR = opts.formulaSourceRows[0];
       const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
-      setCell(11, { formula: `SUM(K${startR}:K${endR})`, result: d.actualTeacher }, 'right', '#,##0');
-      setCell(12, { formula: `SUM(L${startR}:L${endR})`, result: d.vacantTeacher }, 'right', '#,##0');
-      setCell(13, { formula: `K${rowNum}+L${rowNum}`, result: d.j18PaidTeacher }, 'right', '#,##0');
-      setCell(14, { formula: `SUM(N${startR}:N${endR})`, result: d.criteriaTeacher }, 'right', '#,##0');
+      setCell(11, { formula: `SUM(K${startR}:K${endR})`, result: d.actualTeacher }, 'center', '#,##0');
+      setCell(12, { formula: `SUM(L${startR}:L${endR})`, result: d.vacantTeacher }, 'center', '#,##0');
+      setCell(13, { formula: `K${rowNum}+L${rowNum}`, result: d.j18PaidTeacher }, 'center', '#,##0');
+      setCell(14, { formula: `SUM(N${startR}:N${endR})`, result: d.criteriaTeacher }, 'center', '#,##0');
     } else {
-      setCell(11, d.actualTeacher, 'right', '#,##0');
-      const vacCell = setCell(12, d.vacantTeacher, 'right', '#,##0');
+      setCell(11, d.actualTeacher, 'center', '#,##0');
+      const vacCell = setCell(12, d.vacantTeacher, 'center', '#,##0');
       if (d.vacantTeacher > 0) {
         vacCell.font = { ...vacCell.font, bold: true, color: { argb: 'FFB45309' } };
       }
-      setCell(13, { formula: `K${rowNum}+L${rowNum}`, result: d.j18PaidTeacher }, 'right', '#,##0');
-      setCell(14, d.criteriaTeacher, 'right', '#,##0');
+      setCell(13, { formula: `K${rowNum}+L${rowNum}`, result: d.j18PaidTeacher }, 'center', '#,##0');
+      setCell(14, d.criteriaTeacher, 'center', '#,##0');
     }
 
     const diffTeaCell = setCell(
       15,
       { formula: `K${rowNum}-N${rowNum}`, result: d.diffTeacher },
-      'right'
+      'center'
     );
     setSignedTone(diffTeaCell, d.diffTeacher);
 
@@ -306,16 +306,16 @@ export async function exportOverallStaffingExcel(
     if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
       const startR = opts.formulaSourceRows[0];
       const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
-      setCell(16, { formula: `SUM(P${startR}:P${endR})`, result: d.supportActual }, 'right', '#,##0');
-      setCell(17, { formula: `SUM(Q${startR}:Q${endR})`, result: d.supportCriteria }, 'right', '#,##0');
+      setCell(16, { formula: `SUM(P${startR}:P${endR})`, result: d.supportActual }, 'center', '#,##0');
+      setCell(17, { formula: `SUM(Q${startR}:Q${endR})`, result: d.supportCriteria }, 'center', '#,##0');
     } else {
-      setCell(16, d.supportActual, 'right', '#,##0');
-      setCell(17, d.supportCriteria, 'right', '#,##0');
+      setCell(16, d.supportActual, 'center', '#,##0');
+      setCell(17, d.supportCriteria, 'center', '#,##0');
     }
     const diffSupportCell = setCell(
       18,
       { formula: `P${rowNum}-Q${rowNum}`, result: d.diffSupport },
-      'right'
+      'center'
     );
     setSignedTone(diffSupportCell, d.diffSupport);
 
@@ -323,7 +323,7 @@ export async function exportOverallStaffingExcel(
     const realityCell = setCell(
       19,
       { formula: `O${rowNum}+R${rowNum}`, result: d.realityTotal },
-      'right'
+      'center'
     );
     setSignedTone(realityCell, d.realityTotal);
   }
@@ -514,7 +514,7 @@ export async function exportOverallStaffingExcel(
       } else {
         cell.value = { formula: buildLeafSumFormula(colLetter), result: resVal };
       }
-      cell.alignment = { vertical: 'middle', horizontal: 'right' };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
       if (c === 10 || c === 15 || c === 18 || c === 19) {
         cell.numFmt = '+#,##0;-#,##0;0';
         if (resVal < 0) {
