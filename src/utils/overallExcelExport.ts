@@ -37,7 +37,7 @@ export async function exportOverallStaffingExcel(
   options: OverallExcelExportOptions
 ): Promise<void> {
   const with73 = Boolean(options.includeSection73);
-  const totalCols = with73 ? 22 : 19;
+  const totalCols = with73 ? 21 : 19;
   const lastColLetter = COL_LETTERS[totalCols - 1];
 
   const workbook = new ExcelJS.Workbook();
@@ -85,8 +85,8 @@ export async function exportOverallStaffingExcel(
     11.5, // R: รวมเสริม
   ];
   const widths = with73
-    ? [...baseWidths, 11.5, 11, 12, 16] // S: ลูกจ้างจริง, T: เกณฑ์ลูกจ้าง, U: ขาด/เกินลูกจ้าง, V: รวมสภาพจริง
-    : [...baseWidths, 16];              // S: รวมสภาพจริง (ครู+พรก.+จ้าง)
+    ? [...baseWidths, 11, 12.5, 16] // S: เกณฑ์ 7.3, T: ขาด/เกินอัตราเสริม, U: รวมสภาพจริง
+    : [...baseWidths, 16];          // S: รวมสภาพจริง (ครู+พรก.+จ้าง)
 
   widths.forEach((w, idx) => {
     sheet.getColumn(idx + 1).width = w;
@@ -99,9 +99,9 @@ export async function exportOverallStaffingExcel(
       : 'ทุกอำเภอ';
   const mode73Text = with73
     ? options.applySection73Criteria
-      ? 'รวมข้อ 7.3 (คิดเกณฑ์ 1/2/3)'
-      : 'รวมข้อ 7.3 (ไม่คิดเกณฑ์อัตโนมัติ)'
-    : 'ไม่รวมข้อ 7.3';
+      ? 'รวมเกณฑ์ข้อ 7.3 (1/2/3 อัตรา) ในอัตราเสริม'
+      : 'เปิดช่องเกณฑ์ข้อ 7.3 ในอัตราเสริม (ค่าเริ่มต้น 0)'
+    : 'ไม่รวมเกณฑ์ข้อ 7.3';
 
   // Row 1: Title
   sheet.mergeCells(`A1:${lastColLetter}1`);
@@ -127,9 +127,8 @@ export async function exportOverallStaffingExcel(
         { range: 'A3:E3', label: 'ข้อมูลพื้นฐานสถานศึกษา' },
         { range: 'F3:J3', label: 'ฝ่ายบริหารสถานศึกษา' },
         { range: 'K3:O3', label: 'ครูผู้สอน' },
-        { range: 'P3:R3', label: 'อัตราเสริม (พรก./จ้าง)' },
-        { range: 'S3:U3', label: 'ลูกจ้าง / สนับสนุน (ข้อ 7.3)' },
-        { range: 'V3:V3', label: 'สภาพจริง' },
+        { range: 'P3:T3', label: 'อัตราเสริม (พรก./จ้าง + เกณฑ์ 7.3)' },
+        { range: 'U3:U3', label: 'สภาพจริง' },
       ]
     : [
         { range: 'A3:E3', label: 'ข้อมูลพื้นฐานสถานศึกษา' },
@@ -153,8 +152,8 @@ export async function exportOverallStaffingExcel(
     const cell = sheet.getCell(3, c);
     let fillArgb = 'FFEBF3FA';
     if (c >= 6 && c <= 10) fillArgb = 'FFE8F0FE';
-    else if (c >= 16 && c <= 18) fillArgb = 'FFE8F0FE';
-    else if (with73 && c >= 19 && c <= 21) fillArgb = 'FFEBF3FA';
+    else if (with73 && c >= 16 && c <= 20) fillArgb = 'FFE8F0FE';
+    else if (!with73 && c >= 16 && c <= 18) fillArgb = 'FFE8F0FE';
     else if (c === totalCols) fillArgb = 'FFE2E8F0';
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
     cell.border = GROUP_HEADER_BORDER;
@@ -183,7 +182,7 @@ export async function exportOverallStaffingExcel(
     'รวม\nอัตราเสริม',
   ];
   const colHeaders = with73
-    ? [...baseHeaders, 'ลูกจ้าง\nมีอยู่จริง', 'เกณฑ์\nลูกจ้าง', 'ขาด/เกิน\nลูกจ้าง', 'รวมสภาพจริง\n(ครู+เสริม+ลูกจ้าง)']
+    ? [...baseHeaders, 'เกณฑ์\nข้อ 7.3', 'ขาด/เกิน\nอัตราเสริม', 'รวมสภาพจริง\n(ครู+เสริม-เกณฑ์7.3)']
     : [...baseHeaders, 'รวมสภาพจริง\n(ครู+พรก.+จ้าง)'];
 
   colHeaders.forEach((h, idx) => {
@@ -339,22 +338,20 @@ export async function exportOverallStaffingExcel(
       if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
         const startR = opts.formulaSourceRows[0];
         const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
-        setCell(19, { formula: `SUM(S${startR}:S${endR})`, result: d.supportActual }, 'center', '#,##0');
-        setCell(20, { formula: `SUM(T${startR}:T${endR})`, result: d.supportCriteria }, 'center', '#,##0');
+        setCell(19, { formula: `SUM(S${startR}:S${endR})`, result: d.supportCriteria }, 'center', '#,##0');
       } else {
-        setCell(19, d.supportActual, 'center', '#,##0');
-        setCell(20, d.supportCriteria, 'center', '#,##0');
+        setCell(19, d.supportCriteria, 'center', '#,##0');
       }
       const diffSupCell = setCell(
-        21,
-        { formula: `S${rowNum}-T${rowNum}`, result: d.diffSupport },
+        20,
+        { formula: `R${rowNum}-S${rowNum}`, result: d.diffSupport },
         'center'
       );
       setSignedTone(diffSupCell, d.diffSupport);
 
       const realityCell = setCell(
-        22,
-        { formula: `O${rowNum}+R${rowNum}+U${rowNum}`, result: d.realityTotal },
+        21,
+        { formula: `O${rowNum}+T${rowNum}`, result: d.realityTotal },
         'center'
       );
       setSignedTone(realityCell, d.realityTotal);
@@ -457,7 +454,6 @@ export async function exportOverallStaffingExcel(
       acc.royal += x.royalDecreeTeacher;
       acc.contract += x.contractTeacher;
       acc.supp += x.supplementTotal;
-      acc.supAct += x.supportActual;
       acc.supCrit += x.supportCriteria;
       acc.diffSup += x.diffSupport;
       acc.reality += x.realityTotal;
@@ -481,7 +477,6 @@ export async function exportOverallStaffingExcel(
       royal: 0,
       contract: 0,
       supp: 0,
-      supAct: 0,
       supCrit: 0,
       diffSup: 0,
       reality: 0,
@@ -530,10 +525,9 @@ export async function exportOverallStaffingExcel(
     18: grandTotals.supp,
     ...(with73
       ? {
-          19: grandTotals.supAct,
-          20: grandTotals.supCrit,
-          21: grandTotals.diffSup,
-          22: grandTotals.reality,
+          19: grandTotals.supCrit,
+          20: grandTotals.diffSup,
+          21: grandTotals.reality,
         }
       : {
           19: grandTotals.reality,
@@ -543,7 +537,7 @@ export async function exportOverallStaffingExcel(
   grandRow.getCell(9).value = `${grandTotals.critAdmin} (${grandTotals.critDir}/${grandTotals.critDep})`;
   grandRow.getCell(9).alignment = { vertical: 'middle', horizontal: 'center' };
 
-  const signedCols = new Set(with73 ? [10, 15, 21, 22] : [10, 15, 19]);
+  const signedCols = new Set(with73 ? [10, 15, 20, 21] : [10, 15, 19]);
 
   for (let c = 1; c <= totalCols; c += 1) {
     const cell = grandRow.getCell(c);
@@ -562,10 +556,10 @@ export async function exportOverallStaffingExcel(
         cell.value = { formula: `K${totalRowNum}-N${totalRowNum}`, result: resVal };
       } else if (c === 18) {
         cell.value = { formula: `P${totalRowNum}+Q${totalRowNum}`, result: resVal };
+      } else if (with73 && c === 20) {
+        cell.value = { formula: `R${totalRowNum}-S${totalRowNum}`, result: resVal };
       } else if (with73 && c === 21) {
-        cell.value = { formula: `S${totalRowNum}-T${totalRowNum}`, result: resVal };
-      } else if (with73 && c === 22) {
-        cell.value = { formula: `O${totalRowNum}+R${totalRowNum}+U${totalRowNum}`, result: resVal };
+        cell.value = { formula: `O${totalRowNum}+T${totalRowNum}`, result: resVal };
       } else if (!with73 && c === 19) {
         cell.value = { formula: `O${totalRowNum}+R${totalRowNum}`, result: resVal };
       } else if (c === 6 || c === 7) {

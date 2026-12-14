@@ -69,7 +69,6 @@ type SortField =
   | 'royalDecreeTeacher'
   | 'contractTeacher'
   | 'supplementTotal'
-  | 'supportActual'
   | 'supportCriteria'
   | 'diffSupport'
   | 'realityTotal';
@@ -132,7 +131,7 @@ export function OverallMeetingView({
     if (!includeSection73) return BASE_STATUS_OPTIONS;
     return [
       ...BASE_STATUS_OPTIONS.slice(0, -1),
-      { value: 'diff_support_neg' as const, label: 'ขาดลูกจ้าง ข้อ 7.3 (< 0)' },
+      { value: 'diff_support_neg' as const, label: 'ขาดอัตราเสริมเทียบเกณฑ์ 7.3 (< 0)' },
       BASE_STATUS_OPTIONS[BASE_STATUS_OPTIONS.length - 1],
     ];
   }, [includeSection73]);
@@ -142,7 +141,7 @@ export function OverallMeetingView({
     if (!includeSection73 && statusFilter === 'diff_support_neg') {
       setStatusFilter('all');
     }
-    if (!includeSection73 && (sortField === 'supportActual' || sortField === 'supportCriteria' || sortField === 'diffSupport')) {
+    if (!includeSection73 && (sortField === 'supportCriteria' || sortField === 'diffSupport')) {
       setSortField('seqNo');
       setSortAsc(true);
     }
@@ -258,7 +257,6 @@ export function OverallMeetingView({
         acc.royal += x.royalDecreeTeacher;
         acc.contract += x.contractTeacher;
         acc.supp += x.supplementTotal;
-        acc.supAct += x.supportActual;
         acc.supCrit += x.supportCriteria;
         acc.diffSup += x.diffSupport;
         acc.reality += x.realityTotal;
@@ -282,7 +280,6 @@ export function OverallMeetingView({
         royal: 0,
         contract: 0,
         supp: 0,
-        supAct: 0,
         supCrit: 0,
         diffSup: 0,
         reality: 0,
@@ -540,10 +537,11 @@ export function OverallMeetingView({
               ตารางสรุปอัตรากำลังภาพรวม {buddhistYear ? `ปี พ.ศ. ${buddhistYear}` : periodLabel}
             </h1>
             <p className="mt-0.5 text-xs sm:text-sm text-[#6B7280]">
-              แสดง {formatNumber(computedSchools.length)} โรงเรียน (รวมสาขาไว้ในโรงเรียนหลัก) ·
-              รวมสภาพจริง = ขาด/เกิน ครู + พรก. + อัตราจ้าง
-              {includeSection73 ? ' + ขาด/เกิน ข้อ 7.3' : ' (ไม่นำข้อ 7.3 มาคำนวณ)'} ·
-              คลิกที่ตัวเลขเพื่อแก้ไขจำลอง หรือคลิกชื่อโรงเรียนเพื่อดูรายละเอียด
+              แสดง {formatNumber(computedSchools.length)} โรงเรียน (รวมสาขาไว้ในโรงเรียนหลัก) ·{' '}
+              {includeSection73
+                ? 'รวมสภาพจริง = ขาด/เกิน ครู + (รวมอัตราเสริม − เกณฑ์ข้อ 7.3)'
+                : 'รวมสภาพจริง = ขาด/เกิน ครู + พรก. + อัตราจ้าง (ไม่นำข้อ 7.3 มาคำนวณ)'}{' '}
+              · คลิกที่ตัวเลขเพื่อแก้ไขจำลอง หรือคลิกชื่อโรงเรียนเพื่อดูรายละเอียด
             </p>
           </div>
 
@@ -808,21 +806,25 @@ export function OverallMeetingView({
             {/* Section 7.3 Opt-in Controls Row */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#F3F4F6] pt-2.5 text-xs sm:text-[13px]">
               <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => setIncludeSection73((prev) => !prev)}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                <label
+                  className={`inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border px-3 text-xs font-medium transition-colors select-none whitespace-nowrap ${
                     includeSection73
                       ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A]'
                       : 'border-[#D1D5DB] bg-white text-[#374151] hover:bg-[#F9FAFB]'
                   }`}
                 >
-                  <span>
-                    {includeSection73
-                      ? 'เปิดใช้ข้อมูลข้อ 7.3 (ลูกจ้างทุกโรงเรียน) · คลิกเพื่อปิด'
-                      : '+ เรียกใช้ข้อมูลข้อ 7.3 (ลูกจ้างทุกโรงเรียน)'}
-                  </span>
-                </button>
+                  <input
+                    type="checkbox"
+                    checked={includeSection73}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setIncludeSection73(next);
+                      setApplySection73Criteria(next);
+                    }}
+                    className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
+                  />
+                  <span>นำเกณฑ์ข้อ 7.3 (1/2/3 อัตรา) มารวมคิดในอัตราเสริม</span>
+                </label>
 
                 {includeSection73 && (
                   <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[#374151] select-none">
@@ -832,7 +834,7 @@ export function OverallMeetingView({
                       onChange={(e) => setApplySection73Criteria(e.target.checked)}
                       className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
                     />
-                    <span>คิดเกณฑ์ข้อ 7.3 อัตโนมัติ (1/2/3 อัตรา)</span>
+                    <span>ใช้เกณฑ์อัตโนมัติ (1/2/3 อัตราตามขนาด)</span>
                   </label>
                 )}
               </div>
@@ -840,9 +842,9 @@ export function OverallMeetingView({
               <span className="text-xs text-[#6B7280]">
                 {includeSection73
                   ? applySection73Criteria
-                    ? 'กำลังแสดงข้อ 7.3 พร้อมเกณฑ์ 1/2/3 อัตรา'
-                    : 'กำลังแสดงข้อ 7.3 แบบไม่คิดเกณฑ์ข้อ 7.3 อัตโนมัติ (เกณฑ์เริ่มต้น 0)'
-                  : 'ไม่ใช้ข้อมูลและเกณฑ์ข้อ 7.3 — รวมสภาพจริงคำนวณจาก ขาด/เกิน ครู + พรก. + อัตราจ้าง'}
+                    ? 'นำเกณฑ์ข้อ 7.3 (1/2/3 อัตรา) เทียบกับรวมอัตราเสริม (พรก.+จ้าง) แล้ว'
+                    : 'แสดงช่องเกณฑ์ข้อ 7.3 ในอัตราเสริมแบบกำหนดเอง (ค่าเริ่มต้น 0)'
+                  : 'ไม่ใช้เกณฑ์ข้อ 7.3 — รวมสภาพจริงคำนวณจาก ขาด/เกิน ครู + พรก. + อัตราจ้าง'}
               </span>
             </div>
           </div>
@@ -896,19 +898,11 @@ export function OverallMeetingView({
                     ครูผู้สอน
                   </th>
                   <th
-                    colSpan={3}
+                    colSpan={includeSection73 ? 5 : 3}
                     className="border-r border-[#D1D5DB] bg-[#E8F0FE] px-3 py-2 text-center"
                   >
-                    อัตราเสริม (พรก. / จ้าง)
+                    {includeSection73 ? 'อัตราเสริม (พรก. / จ้าง + เกณฑ์ 7.3)' : 'อัตราเสริม (พรก. / จ้าง)'}
                   </th>
-                  {includeSection73 && (
-                    <th
-                      colSpan={3}
-                      className="border-r border-[#D1D5DB] bg-[#EBF3FA] px-3 py-2 text-center"
-                    >
-                      ลูกจ้าง / สนับสนุน (ข้อ 7.3)
-                    </th>
-                  )}
                   <th className="bg-[#E2E8F0] px-3 py-2 text-center text-[#111827]">
                     สภาพจริง
                   </th>
@@ -1062,14 +1056,18 @@ export function OverallMeetingView({
                     )}
                   </th>
 
-                  {/* อัตราเสริม (พรก./จ้าง) */}
+                  {/* อัตราเสริม (พรก./จ้าง + เกณฑ์ 7.3 เมื่อเปิดใช้) */}
                   <th className={`${headerPad} whitespace-nowrap`}>
                     {renderSortHeader('royalDecreeTeacher', 'พรก.', 'center')}
                   </th>
                   <th className={`${headerPad} whitespace-nowrap`}>
                     {renderSortHeader('contractTeacher', 'อัตราจ้าง', 'center')}
                   </th>
-                  <th className={`${headerPad} border-r border-[#E5E7EB] whitespace-nowrap`}>
+                  <th
+                    className={`${headerPad} ${
+                      includeSection73 ? '' : 'border-r border-[#E5E7EB]'
+                    } whitespace-nowrap`}
+                  >
                     {renderSortHeader(
                       'supplementTotal',
                       <span className="block text-center">
@@ -1081,27 +1079,15 @@ export function OverallMeetingView({
                     )}
                   </th>
 
-                  {/* ข้อ 7.3 (optional) */}
                   {includeSection73 && (
                     <>
-                      <th className={`${headerPad} whitespace-nowrap`}>
-                        {renderSortHeader(
-                          'supportActual',
-                          <span className="block text-center">
-                            ลูกจ้าง
-                            <br />
-                            มีอยู่จริง
-                          </span>,
-                          'center'
-                        )}
-                      </th>
                       <th className={`${headerPad} whitespace-nowrap`}>
                         {renderSortHeader(
                           'supportCriteria',
                           <span className="block text-center">
                             เกณฑ์
                             <br />
-                            ลูกจ้าง
+                            ข้อ 7.3
                           </span>,
                           'center'
                         )}
@@ -1112,7 +1098,7 @@ export function OverallMeetingView({
                           <span className="block text-center">
                             ขาด/เกิน
                             <br />
-                            ลูกจ้าง
+                            อัตราเสริม
                           </span>,
                           'center'
                         )}
@@ -1127,7 +1113,7 @@ export function OverallMeetingView({
                       <span className="block text-center">
                         รวมสภาพจริง
                         <br />
-                        {includeSection73 ? '(ครู+เสริม+ลูกจ้าง)' : '(ครู+พรก.+จ้าง)'}
+                        {includeSection73 ? '(ครู+เสริม-เกณฑ์7.3)' : '(ครู+พรก.+จ้าง)'}
                       </span>,
                       'center'
                     )}
@@ -1334,7 +1320,7 @@ export function OverallMeetingView({
                         {formatSigned(data.diffTeacher)}
                       </td>
 
-                      {/* Col 16-18: พรก. / อัตราจ้าง / รวมอัตราเสริม */}
+                      {/* Col 16-20: พรก. / อัตราจ้าง / รวมอัตราเสริม (+ เกณฑ์ 7.3 และ ขาด/เกินอัตราเสริม) */}
                       <td className={`${cellPad} text-center`}>
                         {renderEditableNumericCell(data, 'royal_decree_teacher', data.royalDecreeTeacher, {
                           editable: canEditRow,
@@ -1348,22 +1334,17 @@ export function OverallMeetingView({
                         })}
                       </td>
                       <td
-                        className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num font-semibold ${
+                        className={`${cellPad} ${
+                          includeSection73 ? '' : 'border-r border-[#E5E7EB]'
+                        } text-center font-mono-num font-semibold ${
                           data.supplementTotal > 0 ? 'text-[#0F766E]' : 'text-[#9CA3AF]'
                         }`}
                       >
                         {formatNumber(data.supplementTotal)}
                       </td>
 
-                      {/* ข้อ 7.3 (optional) */}
                       {includeSection73 && (
                         <>
-                          <td className={`${cellPad} text-center`}>
-                            {renderEditableNumericCell(data, 'support_actual', data.supportActual, {
-                              editable: canEditRow,
-                              bold: data.supportActual > 0,
-                            })}
-                          </td>
                           <td className={`${cellPad} text-center`}>
                             {renderEditableNumericCell(data, 'support_criteria', data.supportCriteria, {
                               editable: canEditRow,
@@ -1455,15 +1436,16 @@ export function OverallMeetingView({
                   <td className="px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.contract)}
                   </td>
-                  <td className="border-r border-[#D1D5DB] px-2.5 py-3 text-center font-mono-num text-[#0F766E]">
+                  <td
+                    className={`${
+                      includeSection73 ? '' : 'border-r border-[#D1D5DB]'
+                    } px-2.5 py-3 text-center font-mono-num text-[#0F766E]`}
+                  >
                     {formatNumber(grandTotals.supp)}
                   </td>
 
                   {includeSection73 && (
                     <>
-                      <td className="px-2.5 py-3 text-center font-mono-num">
-                        {formatNumber(grandTotals.supAct)}
-                      </td>
                       <td className="px-2.5 py-3 text-center font-mono-num">
                         {formatNumber(grandTotals.supCrit)}
                       </td>
@@ -1547,7 +1529,7 @@ export function OverallMeetingView({
                     </span>
                     {includeSection73 && (
                       <span>
-                        ลูกจ้าง {data.supportActual}/{data.supportCriteria} ({formatSigned(data.diffSupport)})
+                        เกณฑ์ 7.3 {data.supportCriteria} ({formatSigned(data.diffSupport)})
                       </span>
                     )}
                     {isGroupSummary && (
@@ -1578,7 +1560,11 @@ export function OverallMeetingView({
                 <span>
                   พรก.{formatNumber(grandTotals.royal)} + จ้าง{formatNumber(grandTotals.contract)}
                 </span>
-                {includeSection73 && <span>ลูกจ้าง {formatSigned(grandTotals.diffSup)}</span>}
+                {includeSection73 && (
+                  <span>
+                    เกณฑ์ 7.3: {formatNumber(grandTotals.supCrit)} ({formatSigned(grandTotals.diffSup)})
+                  </span>
+                )}
               </div>
             </div>
           </div>

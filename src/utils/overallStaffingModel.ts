@@ -12,7 +12,6 @@ export interface OverallSimulationOverride {
   criteria_teacher?: number;
   royal_decree_teacher?: number;
   contract_teacher?: number;
-  support_actual?: number;
   support_criteria?: number;
 }
 
@@ -49,7 +48,7 @@ export interface ComputedOverallSchool {
   royalDecreeTeacher: number;
   contractTeacher: number;
   supplementTotal: number;
-  supportActual: number;
+  includeSection73: boolean;
   supportCriteria: number;
   diffSupport: number;
   realityTotal: number;
@@ -125,17 +124,21 @@ export function computeOverallSchool(
   const contractTeacher = override?.contract_teacher ?? r.contract_teacher;
   const supplementTotal = royalDecreeTeacher + contractTeacher;
 
-  const supportActual = options.includeSection73 ? (override?.support_actual ?? 0) : 0;
   const supportCriteria =
     options.includeSection73 && options.applySection73Criteria
       ? (override?.support_criteria ?? getDefaultSupportCriteria(r.students_count))
       : options.includeSection73
         ? (override?.support_criteria ?? 0)
         : 0;
-  const diffSupport = options.includeSection73 ? supportActual - supportCriteria : 0;
+  // เมื่อเปิดใช้เกณฑ์ข้อ 7.3 ให้นำเกณฑ์ 7.3 มาเทียบกับรวมอัตราเสริม (พรก. + อัตราจ้าง) โดยตรง
+  const diffSupport = options.includeSection73 ? supplementTotal - supportCriteria : 0;
 
-  // Option ข: รวมสภาพจริง = ขาด/เกิน ครู + พรก. + อัตราจ้าง (+ ผลต่างข้อ 7.3 เฉพาะเมื่อเปิดใช้งาน)
-  const realityTotal = diffTeacher + supplementTotal + diffSupport;
+  // รวมสภาพจริง:
+  // - ปิดข้อ 7.3: ขาด/เกิน ครู + รวมอัตราเสริม (พรก. + อัตราจ้าง)
+  // - เปิดข้อ 7.3: ขาด/เกิน ครู + (รวมอัตราเสริม - เกณฑ์ 7.3)
+  const realityTotal = options.includeSection73
+    ? diffTeacher + diffSupport
+    : diffTeacher + supplementTotal;
 
   const isModified = Boolean(override && Object.keys(override).length > 0);
 
@@ -167,7 +170,7 @@ export function computeOverallSchool(
     royalDecreeTeacher,
     contractTeacher,
     supplementTotal,
-    supportActual,
+    includeSection73: options.includeSection73,
     supportCriteria,
     diffSupport,
     realityTotal,
@@ -203,10 +206,12 @@ export function combineComputedOverallSchools(
   const contractTeacher = sum((x) => x.contractTeacher);
   const supplementTotal = royalDecreeTeacher + contractTeacher;
 
-  const supportActual = sum((x) => x.supportActual);
+  const includeSection73 = items.some((x) => x.includeSection73);
   const supportCriteria = sum((x) => x.supportCriteria);
-  const diffSupport = supportActual - supportCriteria;
-  const realityTotal = diffTeacher + supplementTotal + diffSupport;
+  const diffSupport = includeSection73 ? supplementTotal - supportCriteria : 0;
+  const realityTotal = includeSection73
+    ? diffTeacher + diffSupport
+    : diffTeacher + supplementTotal;
 
   return {
     ...main,
@@ -230,7 +235,7 @@ export function combineComputedOverallSchools(
     royalDecreeTeacher,
     contractTeacher,
     supplementTotal,
-    supportActual,
+    includeSection73,
     supportCriteria,
     diffSupport,
     realityTotal,
