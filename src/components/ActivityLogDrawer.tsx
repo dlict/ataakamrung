@@ -14,6 +14,9 @@ interface ActivityLogDrawerProps {
 const ACTION_LABELS: Record<string, { label: string; cls: string }> = {
   sim_edit: { label: 'แก้ไขจำลอง', cls: 'bg-[#EFF6FF] text-[#1E3A8A]' },
   sim_reset: { label: 'รีเซ็ตจำลอง', cls: 'bg-[#FEF3C7] text-[#92400E]' },
+  position_transfer: { label: 'ตัดโอนตำแหน่ง', cls: 'bg-[#FEF3C7] text-[#92400E]' },
+  position_transfer_undo: { label: 'ยกเลิกตัดโอน', cls: 'bg-[#FEE2E2] text-[#B91C1C]' },
+  school_note_edit: { label: 'บันทึกหมายเหตุ', cls: 'bg-[#EFF6FF] text-[#1E3A8A]' },
   section_73_toggle: { label: 'เกณฑ์ข้อ 7.3', cls: 'bg-[#E0E7FF] text-[#3730A3]' },
   excel_export: { label: 'ส่งออก Excel', cls: 'bg-[#DCFCE7] text-[#166534]' },
   table_layout_change: { label: 'ปรับตาราง', cls: 'bg-[#F3F4F6] text-[#374151]' },

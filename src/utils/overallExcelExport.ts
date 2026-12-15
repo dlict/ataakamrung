@@ -1,5 +1,11 @@
 import ExcelJS from 'exceljs';
-import type { ComputedOverallSchool, OverallDisplayRow } from './overallStaffingModel';
+import {
+  buildTransferAdjustmentsMap,
+  TRANSFER_POSITION_LABELS,
+  type ComputedOverallSchool,
+  type OverallDisplayRow,
+  type PositionTransfer,
+} from './overallStaffingModel';
 
 export interface OverallExcelExportOptions {
   periodLabel: string;
@@ -13,6 +19,8 @@ export interface OverallExcelExportOptions {
   borderThickness?: 0 | 1 | 2 | 3;
   colWidths?: Record<string, number>;
   totalSchoolsCount: number;
+  transfers?: readonly PositionTransfer[];
+  schoolNotes?: Record<string, string>;
 }
 
 const ZEBRA_EXCEL_FILLS: Record<string, string> = {
@@ -67,8 +75,13 @@ export async function exportOverallStaffingExcel(
   options: OverallExcelExportOptions
 ): Promise<void> {
   const with73 = Boolean(options.includeSection73);
-  const totalCols = with73 ? 21 : 19;
+  const realityCol = with73 ? 21 : 19;
+  const noteCol = with73 ? 22 : 20;
+  const totalCols = noteCol;
   const lastColLetter = COL_LETTERS[totalCols - 1];
+  const transfers = options.transfers ?? [];
+  const schoolNotes = options.schoolNotes ?? {};
+  const transferAdjMap = buildTransferAdjustmentsMap(transfers);
 
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'สพป.แม่ฮ่องสอน เขต 1';
@@ -119,8 +132,8 @@ export async function exportOverallStaffingExcel(
     ['supp', 11.5],
   ];
   const colEntries: Array<[string, number]> = with73
-    ? [...baseColEntries, ['crit73', 11], ['diffSup', 12.5], ['reality', 16]]
-    : [...baseColEntries, ['reality', 16]];
+    ? [...baseColEntries, ['crit73', 11], ['diffSup', 12.5], ['reality', 16], ['note', 34]]
+    : [...baseColEntries, ['reality', 16], ['note', 34]];
 
   colEntries.forEach(([key, defaultW], idx) => {
     const customPx = options.colWidths?.[key];
@@ -168,6 +181,7 @@ export async function exportOverallStaffingExcel(
         { range: 'K3:O3', label: 'ครูผู้สอน' },
         { range: 'P3:T3', label: 'อัตราเสริม (พรก./จ้าง + เกณฑ์ 7.3)' },
         { range: 'U3:U3', label: 'สภาพจริง' },
+        { range: 'V3:V3', label: 'หมายเหตุ' },
       ]
     : [
         { range: 'A3:E3', label: 'ข้อมูลพื้นฐานสถานศึกษา' },
@@ -175,6 +189,7 @@ export async function exportOverallStaffingExcel(
         { range: 'K3:O3', label: 'ครูผู้สอน' },
         { range: 'P3:R3', label: 'อัตราเสริม (พรก./จ้าง)' },
         { range: 'S3:S3', label: 'สภาพจริง' },
+        { range: 'T3:T3', label: 'หมายเหตุ' },
       ];
 
   for (const grp of tier1Groups) {
@@ -193,7 +208,8 @@ export async function exportOverallStaffingExcel(
     if (c >= 6 && c <= 10) fillArgb = 'FFE8F0FE';
     else if (with73 && c >= 16 && c <= 20) fillArgb = 'FFE8F0FE';
     else if (!with73 && c >= 16 && c <= 18) fillArgb = 'FFE8F0FE';
-    else if (c === totalCols) fillArgb = 'FFE2E8F0';
+    else if (c === realityCol) fillArgb = 'FFE2E8F0';
+    else if (c === noteCol) fillArgb = 'FFF8FAFC';
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
     cell.border = headerCellBorder;
   }
@@ -221,8 +237,8 @@ export async function exportOverallStaffingExcel(
     'รวม\nอัตราเสริม',
   ];
   const colHeaders = with73
-    ? [...baseHeaders, 'เกณฑ์\nข้อ 7.3', 'ขาด/เกิน\nอัตราเสริม', 'รวมสภาพจริง\n(ครู+เสริม-เกณฑ์7.3)']
-    : [...baseHeaders, 'รวมสภาพจริง\n(ครู+พรก.+จ้าง)'];
+    ? [...baseHeaders, 'เกณฑ์\nข้อ 7.3', 'ขาด/เกิน\nอัตราเสริม', 'รวมสภาพจริง\n(ครู+เสริม-เกณฑ์7.3)', 'หมายเหตุ / บันทึก']
+    : [...baseHeaders, 'รวมสภาพจริง\n(ครู+พรก.+จ้าง)', 'หมายเหตุ / บันทึก'];
 
   colHeaders.forEach((h, idx) => {
     const cell = sheet.getCell(4, idx + 1);
@@ -239,6 +255,38 @@ export async function exportOverallStaffingExcel(
   let leafDisplayIndex = 0;
   const leafRowNumbers: number[] = [];
 
+  const schoolNameByCode = new Map<string, string>();
+  for (const s of uniqueSchools) {
+    schoolNameByCode.set(s.schoolCode, s.schoolName);
+  }
+
+  function buildExcelNoteText(codes: string[]): string {
+    const lines: string[] = [];
+    for (const code of codes) {
+      const adj = transferAdjMap.get(code);
+      if (adj) {
+        for (const t of adj.outgoing) {
+          const reason = t.note ? ` (${t.note})` : '';
+          lines.push(
+            `โอนออก -${t.quantity} ${TRANSFER_POSITION_LABELS[t.positionType]} → ${t.toSchoolName}${reason}`
+          );
+        }
+        for (const t of adj.incoming) {
+          const reason = t.note ? ` (${t.note})` : '';
+          lines.push(
+            `รับโอน +${t.quantity} ${TRANSFER_POSITION_LABELS[t.positionType]} ← ${t.fromSchoolName}${reason}`
+          );
+        }
+      }
+      const custom = schoolNotes[code]?.trim();
+      if (custom) {
+        const prefix = codes.length > 1 ? `[${schoolNameByCode.get(code) ?? code}] ` : '';
+        lines.push(`${prefix}${custom}`);
+      }
+    }
+    return lines.join('\n');
+  }
+
   function writeDataRow(
     rowNum: number,
     opts: {
@@ -249,11 +297,13 @@ export async function exportOverallStaffingExcel(
       rowTone: 'normal' | 'zebra' | 'main_only' | 'branch' | 'group_expanded';
       isLeaf: boolean;
       formulaSourceRows?: number[];
+      noteText?: string;
     }
   ) {
     const d = opts.data;
     const row = sheet.getRow(rowNum);
-    row.height = 24;
+    const noteLineCount = opts.noteText ? opts.noteText.split('\n').length : 0;
+    row.height = noteLineCount > 1 ? Math.max(24, noteLineCount * 16 + 8) : 24;
     if (opts.isLeaf) {
       leafRowNumbers.push(rowNum);
     }
@@ -280,17 +330,22 @@ export async function exportOverallStaffingExcel(
       cell.value = val;
       cell.font = {
         name: 'TH Sarabun New',
-        size: 13,
+        size: col === noteCol ? 12 : 13,
         bold:
-          opts.rowTone === 'group_expanded' ||
-          col === 8 ||
-          col === 10 ||
-          col === 15 ||
-          col === 18 ||
-          col === totalCols,
-        color: { argb: 'FF111827' },
+          col !== noteCol &&
+          (opts.rowTone === 'group_expanded' ||
+            col === 8 ||
+            col === 10 ||
+            col === 15 ||
+            col === 18 ||
+            col === realityCol),
+        color: { argb: col === noteCol && !opts.noteText ? 'FF9CA3AF' : 'FF111827' },
       };
-      cell.alignment = { vertical: 'middle', horizontal: align, wrapText: col === 2 };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: align,
+        wrapText: col === 2 || col === noteCol,
+      };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: baseFillArgb } };
       cell.border = dataCellBorder;
       if (numFmt) cell.numFmt = numFmt;
@@ -401,6 +456,8 @@ export async function exportOverallStaffingExcel(
       );
       setSignedTone(realityCell, d.realityTotal);
     }
+
+    setCell(noteCol, opts.noteText ? opts.noteText : '—', opts.noteText ? 'left' : 'center');
   }
 
   for (const rowItem of displayRows) {
@@ -408,6 +465,8 @@ export async function exportOverallStaffingExcel(
       leafDisplayIndex += 1;
       const isZebra = Boolean(options.zebraStripes) && leafDisplayIndex % 2 === 0;
       const branchLabel = `รวม ${rowItem.branches.length} สาขา`;
+      const groupCodes = [rowItem.main.schoolCode, ...rowItem.branches.map((b) => b.schoolCode)];
+      const groupNoteText = buildExcelNoteText(groupCodes);
       if (rowItem.expanded) {
         const subRowStart = currentRow + 1;
         const subRowEnd = currentRow + 1 + rowItem.branches.length;
@@ -421,6 +480,7 @@ export async function exportOverallStaffingExcel(
           rowTone: 'group_expanded',
           isLeaf: false,
           formulaSourceRows: subRows,
+          noteText: groupNoteText,
         });
       } else {
         writeDataRow(currentRow, {
@@ -430,6 +490,7 @@ export async function exportOverallStaffingExcel(
           data: rowItem.combined,
           rowTone: isZebra ? 'zebra' : 'normal',
           isLeaf: true,
+          noteText: groupNoteText,
         });
       }
       currentRow += 1;
@@ -441,6 +502,7 @@ export async function exportOverallStaffingExcel(
         data: rowItem.item,
         rowTone: 'main_only',
         isLeaf: true,
+        noteText: buildExcelNoteText([rowItem.item.schoolCode]),
       });
       currentRow += 1;
     } else if (rowItem.kind === 'branch') {
@@ -451,6 +513,7 @@ export async function exportOverallStaffingExcel(
         data: rowItem.item,
         rowTone: 'branch',
         isLeaf: true,
+        noteText: buildExcelNoteText([rowItem.item.schoolCode]),
       });
       currentRow += 1;
     } else {
@@ -463,6 +526,7 @@ export async function exportOverallStaffingExcel(
         data: rowItem.item,
         rowTone: isZebra ? 'zebra' : 'normal',
         isLeaf: true,
+        noteText: buildExcelNoteText([rowItem.item.schoolCode]),
       });
       currentRow += 1;
     }
@@ -591,7 +655,7 @@ export async function exportOverallStaffingExcel(
       left: dataCellBorder.left ?? { style: 'thin', color: { argb: 'FF93C5FD' } },
       right: dataCellBorder.right ?? { style: 'thin', color: { argb: 'FF93C5FD' } },
     };
-    if (c >= 4) {
+    if (c >= 4 && c < noteCol) {
       const colLetter = COL_LETTERS[c - 1];
       const resVal = numericTotalValues[c] ?? 0;
       if (c === 8) {
@@ -632,6 +696,139 @@ export async function exportOverallStaffingExcel(
       } else {
         cell.numFmt = '#,##0';
       }
+    } else if (c === noteCol) {
+      const totalQty = transfers.reduce((sum, t) => sum + t.quantity, 0);
+      cell.value =
+        transfers.length > 0
+          ? `ตัดโอนรวม ${transfers.length} รายการ (${totalQty} อัตรา)`
+          : '—';
+      cell.alignment = { vertical: 'middle', horizontal: transfers.length > 0 ? 'left' : 'center' };
+    }
+  }
+
+  if (transfers.length > 0) {
+    const transferSheet = workbook.addWorksheet('รายการตัดโอนตำแหน่ง', {
+      views: [{ state: 'frozen', ySplit: 3 }],
+      pageSetup: {
+        paperSize: 9,
+        orientation: 'landscape',
+        fitToPage: true,
+        fitToWidth: 1,
+        fitToHeight: 0,
+      },
+    });
+
+    transferSheet.columns = [
+      { width: 7 },
+      { width: 32 },
+      { width: 32 },
+      { width: 22 },
+      { width: 15 },
+      { width: 38 },
+      { width: 22 },
+    ];
+
+    transferSheet.mergeCells('A1:G1');
+    const tTitle = transferSheet.getCell('A1');
+    tTitle.value = `รายการตัดโอนย้ายตำแหน่ง · ${yearLabel} (${options.periodLabel})`;
+    tTitle.font = { name: 'TH Sarabun New', size: 17, bold: true, color: { argb: 'FF111827' } };
+    tTitle.alignment = { vertical: 'middle', horizontal: 'left' };
+    transferSheet.getRow(1).height = 26;
+
+    transferSheet.mergeCells('A2:G2');
+    const tSub = transferSheet.getCell('A2');
+    const totalTransferQty = transfers.reduce((sum, t) => sum + t.quantity, 0);
+    tSub.value = `รวมทั้งสิ้น ${transfers.length} รายการ (${totalTransferQty} อัตรา) · สพป.แม่ฮ่องสอน เขต 1`;
+    tSub.font = { name: 'TH Sarabun New', size: 13, color: { argb: 'FF4B5563' } };
+    tSub.alignment = { vertical: 'middle', horizontal: 'left' };
+    transferSheet.getRow(2).height = 20;
+
+    const tHeaders = [
+      'ที่',
+      'โรงเรียนต้นทาง (โอนออก)',
+      'โรงเรียนปลายทาง (รับโอน)',
+      'ประเภทตำแหน่ง',
+      'จำนวน (อัตรา)',
+      'หมายเหตุ / เหตุผล',
+      'วันที่บันทึก',
+    ];
+    tHeaders.forEach((h, idx) => {
+      const cell = transferSheet.getCell(3, idx + 1);
+      cell.value = h;
+      cell.font = { name: 'TH Sarabun New', size: 13, bold: true, color: { argb: 'FF111827' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F0FE' } };
+      cell.border = headerCellBorder;
+    });
+    transferSheet.getRow(3).height = 28;
+
+    transfers.forEach((t, idx) => {
+      const rNum = 4 + idx;
+      const r = transferSheet.getRow(rNum);
+      r.height = 24;
+      const createdText = (() => {
+        try {
+          return new Date(t.createdAt).toLocaleString('th-TH', {
+            dateStyle: 'short',
+            timeStyle: 'short',
+          });
+        } catch {
+          return t.createdAt;
+        }
+      })();
+      const vals: Array<[ExcelJS.CellValue, 'left' | 'center']> = [
+        [idx + 1, 'center'],
+        [`${t.fromSchoolName} (${t.fromSchoolCode})`, 'left'],
+        [`${t.toSchoolName} (${t.toSchoolCode})`, 'left'],
+        [TRANSFER_POSITION_LABELS[t.positionType], 'center'],
+        [t.quantity, 'center'],
+        [t.note || '—', t.note ? 'left' : 'center'],
+        [createdText, 'center'],
+      ];
+      vals.forEach(([val, align], cIdx) => {
+        const cell = r.getCell(cIdx + 1);
+        cell.value = val;
+        cell.font = { name: 'TH Sarabun New', size: 13, color: { argb: 'FF111827' } };
+        cell.alignment = { vertical: 'middle', horizontal: align, wrapText: true };
+        cell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: idx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF' },
+        };
+        cell.border = dataCellBorder;
+        if (cIdx === 4) {
+          cell.numFmt = '#,##0';
+          cell.font = { ...cell.font, bold: true, color: { argb: 'FF1D4ED8' } };
+        }
+      });
+    });
+
+    const tTotalRowNum = 4 + transfers.length;
+    const tTotalRow = transferSheet.getRow(tTotalRowNum);
+    tTotalRow.height = 24;
+    transferSheet.mergeCells(`A${tTotalRowNum}:D${tTotalRowNum}`);
+    tTotalRow.getCell(1).value = `รวมทั้งหมด (${transfers.length} รายการ)`;
+    tTotalRow.getCell(1).alignment = { vertical: 'middle', horizontal: 'left' };
+    tTotalRow.getCell(5).value = {
+      formula: `SUM(E4:E${tTotalRowNum - 1})`,
+      result: totalTransferQty,
+    };
+    tTotalRow.getCell(5).numFmt = '#,##0';
+    tTotalRow.getCell(5).alignment = { vertical: 'middle', horizontal: 'center' };
+    tTotalRow.getCell(6).value = '—';
+    tTotalRow.getCell(6).alignment = { vertical: 'middle', horizontal: 'center' };
+    tTotalRow.getCell(7).value = '—';
+    tTotalRow.getCell(7).alignment = { vertical: 'middle', horizontal: 'center' };
+    for (let c = 1; c <= 7; c += 1) {
+      const cell = tTotalRow.getCell(c);
+      cell.font = { name: 'TH Sarabun New', size: 13, bold: true, color: { argb: 'FF0F172A' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDBEAFE' } };
+      cell.border = {
+        top: { style: 'medium', color: { argb: 'FF1E3A8A' } },
+        bottom: { style: 'double', color: { argb: 'FF1E3A8A' } },
+        left: dataCellBorder.left ?? { style: 'thin', color: { argb: 'FF93C5FD' } },
+        right: dataCellBorder.right ?? { style: 'thin', color: { argb: 'FF93C5FD' } },
+      };
     }
   }
 

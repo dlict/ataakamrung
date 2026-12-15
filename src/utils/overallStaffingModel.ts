@@ -4,6 +4,48 @@ import {
   isBranchSchool,
 } from './branchGrouping';
 
+export type TransferPositionType =
+  | 'vacant_teacher'
+  | 'actual_teacher'
+  | 'royal_decree_teacher'
+  | 'contract_teacher'
+  | 'actual_deputy'
+  | 'actual_director';
+
+export const TRANSFER_POSITION_LABELS: Record<TransferPositionType, string> = {
+  vacant_teacher: 'ครู (ว่าง จ.18)',
+  actual_teacher: 'ครู (ครอง)',
+  royal_decree_teacher: 'พรก.',
+  contract_teacher: 'อัตราจ้าง',
+  actual_deputy: 'รอง ผอ. (ครอง)',
+  actual_director: 'ผอ. (ครอง)',
+};
+
+export interface PositionTransfer {
+  id: string;
+  fromSchoolCode: string;
+  fromSchoolName: string;
+  toSchoolCode: string;
+  toSchoolName: string;
+  positionType: TransferPositionType;
+  quantity: number;
+  note: string;
+  createdAt: string;
+}
+
+export interface SchoolTransferAdjustment {
+  actual_director: number;
+  actual_deputy: number;
+  actual_teacher: number;
+  vacant_teacher: number;
+  royal_decree_teacher: number;
+  contract_teacher: number;
+  outCount: number;
+  inCount: number;
+  outgoing: PositionTransfer[];
+  incoming: PositionTransfer[];
+}
+
 export interface OverallSimulationOverride {
   actual_director?: number;
   actual_deputy?: number;
@@ -23,6 +65,9 @@ export interface OverallComputeOptions {
 export interface ComputedOverallSchool {
   record: SchoolStaffingRecord;
   isModified: boolean;
+  hasTransfers: boolean;
+  transferOutCount: number;
+  transferInCount: number;
   seqNo: number;
   isFlagged: boolean;
   schoolCode: string;
@@ -98,31 +143,83 @@ export function getDefaultSupportCriteria(studentsCount: number): number {
   return 1;
 }
 
+export function buildTransferAdjustmentsMap(
+  transfers: readonly PositionTransfer[]
+): Map<string, SchoolTransferAdjustment> {
+  const map = new Map<string, SchoolTransferAdjustment>();
+  const ensure = (code: string): SchoolTransferAdjustment => {
+    let entry = map.get(code);
+    if (!entry) {
+      entry = {
+        actual_director: 0,
+        actual_deputy: 0,
+        actual_teacher: 0,
+        vacant_teacher: 0,
+        royal_decree_teacher: 0,
+        contract_teacher: 0,
+        outCount: 0,
+        inCount: 0,
+        outgoing: [],
+        incoming: [],
+      };
+      map.set(code, entry);
+    }
+    return entry;
+  };
+
+  for (const t of transfers) {
+    if (!t.fromSchoolCode || !t.toSchoolCode || t.fromSchoolCode === t.toSchoolCode) continue;
+    const qty = Math.max(0, Math.round(t.quantity));
+    if (qty <= 0) continue;
+
+    const from = ensure(t.fromSchoolCode);
+    from[t.positionType] -= qty;
+    from.outCount += qty;
+    from.outgoing.push(t);
+
+    const to = ensure(t.toSchoolCode);
+    to[t.positionType] += qty;
+    to.inCount += qty;
+    to.incoming.push(t);
+  }
+
+  return map;
+}
+
 export function computeOverallSchool(
   r: SchoolStaffingRecord,
   override?: OverallSimulationOverride,
   options: OverallComputeOptions = {
     includeSection73: false,
     applySection73Criteria: false,
-  }
+  },
+  transferAdj?: SchoolTransferAdjustment
 ): ComputedOverallSchool {
   const defaultVacantDirector = Math.max(0, r.j18_paid_director - r.actual_director);
-  const actualDirector = override?.actual_director ?? r.actual_director;
+  const baseActualDirector = override?.actual_director ?? r.actual_director;
   const vacantDirector =
     override?.actual_director !== undefined
-      ? actualDirector >= r.actual_director
-        ? Math.max(0, defaultVacantDirector - (actualDirector - r.actual_director))
+      ? baseActualDirector >= r.actual_director
+        ? Math.max(0, defaultVacantDirector - (baseActualDirector - r.actual_director))
         : defaultVacantDirector
       : defaultVacantDirector;
+  const actualDirector = Math.max(
+    0,
+    baseActualDirector + (transferAdj?.actual_director ?? 0)
+  );
 
   const defaultVacantDeputy = Math.max(0, r.j18_paid_deputy - r.actual_deputy);
-  const actualDeputy = override?.actual_deputy ?? r.actual_deputy;
+  const baseActualDeputy = override?.actual_deputy ?? r.actual_deputy;
   const vacantDeputy =
     override?.actual_deputy !== undefined
-      ? actualDeputy >= r.actual_deputy
-        ? Math.max(0, defaultVacantDeputy - (actualDeputy - r.actual_deputy))
+      ? baseActualDeputy >= r.actual_deputy
+        ? Math.max(0, defaultVacantDeputy - (baseActualDeputy - r.actual_deputy))
         : defaultVacantDeputy
       : defaultVacantDeputy;
+  const actualDeputy = Math.max(
+    0,
+    baseActualDeputy + (transferAdj?.actual_deputy ?? 0)
+  );
 
   const adminActual = actualDirector + actualDeputy;
   const vacantAdmin = vacantDirector + vacantDeputy;
@@ -133,14 +230,30 @@ export function computeOverallSchool(
   const diffAdmin = j18PaidAdmin - criteriaAdmin;
 
   const defaultVacantTeacher = Math.max(0, r.j18_paid_teacher - r.actual_teacher);
-  const actualTeacher = override?.actual_teacher ?? r.actual_teacher;
-  const vacantTeacher = override?.vacant_teacher ?? defaultVacantTeacher;
+  const baseActualTeacher = override?.actual_teacher ?? r.actual_teacher;
+  const baseVacantTeacher = override?.vacant_teacher ?? defaultVacantTeacher;
+  const actualTeacher = Math.max(
+    0,
+    baseActualTeacher + (transferAdj?.actual_teacher ?? 0)
+  );
+  const vacantTeacher = Math.max(
+    0,
+    baseVacantTeacher + (transferAdj?.vacant_teacher ?? 0)
+  );
   const j18PaidTeacher = actualTeacher + vacantTeacher;
   const criteriaTeacher = override?.criteria_teacher ?? r.criteria_teacher;
   const diffTeacher = j18PaidTeacher - criteriaTeacher;
 
-  const royalDecreeTeacher = override?.royal_decree_teacher ?? r.royal_decree_teacher;
-  const contractTeacher = override?.contract_teacher ?? r.contract_teacher;
+  const royalDecreeTeacher = Math.max(
+    0,
+    (override?.royal_decree_teacher ?? r.royal_decree_teacher) +
+      (transferAdj?.royal_decree_teacher ?? 0)
+  );
+  const contractTeacher = Math.max(
+    0,
+    (override?.contract_teacher ?? r.contract_teacher) +
+      (transferAdj?.contract_teacher ?? 0)
+  );
   const supplementTotal = royalDecreeTeacher + contractTeacher;
 
   const supportCriteria =
@@ -160,10 +273,16 @@ export function computeOverallSchool(
     : diffTeacher + supplementTotal;
 
   const isModified = Boolean(override && Object.keys(override).length > 0);
+  const transferOutCount = transferAdj?.outCount ?? 0;
+  const transferInCount = transferAdj?.inCount ?? 0;
+  const hasTransfers = transferOutCount > 0 || transferInCount > 0;
 
   return {
     record: r,
     isModified,
+    hasTransfers,
+    transferOutCount,
+    transferInCount,
     seqNo: r.seq_no,
     isFlagged: r.is_flagged,
     schoolCode: r.school_code,
@@ -240,6 +359,9 @@ export function combineComputedOverallSchools(
   return {
     ...main,
     isModified: items.some((x) => x.isModified),
+    hasTransfers: items.some((x) => x.hasTransfers),
+    transferOutCount: sum((x) => x.transferOutCount),
+    transferInCount: sum((x) => x.transferInCount),
     studentsCount,
     classroomsCount,
     actualDirector,

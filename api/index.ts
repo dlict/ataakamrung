@@ -849,6 +849,74 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
     }
   }
 
+  const allowedTransferPositions = new Set([
+    'vacant_teacher',
+    'actual_teacher',
+    'royal_decree_teacher',
+    'contract_teacher',
+    'actual_deputy',
+    'actual_director',
+  ]);
+  const transfers: Array<{
+    id: string;
+    fromSchoolCode: string;
+    fromSchoolName: string;
+    toSchoolCode: string;
+    toSchoolName: string;
+    positionType: string;
+    quantity: number;
+    note: string;
+    createdAt: string;
+  }> = [];
+  if (Array.isArray(s.transfers)) {
+    for (const item of s.transfers.slice(0, 300)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const obj = item as Record<string, unknown>;
+      const id = sanitizeText(obj.id, 64);
+      const fromSchoolCode = sanitizeText(obj.fromSchoolCode, 32);
+      const fromSchoolName = sanitizeText(obj.fromSchoolName, 160);
+      const toSchoolCode = sanitizeText(obj.toSchoolCode, 32);
+      const toSchoolName = sanitizeText(obj.toSchoolName, 160);
+      const positionType = typeof obj.positionType === 'string' ? obj.positionType.trim() : '';
+      const qtyRaw = Number(obj.quantity);
+      const quantity = Number.isFinite(qtyRaw) ? Math.max(1, Math.min(100, Math.round(qtyRaw))) : 0;
+      const note = sanitizeText(obj.note, 500);
+      const createdAt = sanitizeText(obj.createdAt, 64) || new Date().toISOString();
+      if (
+        !id ||
+        !fromSchoolCode ||
+        !toSchoolCode ||
+        fromSchoolCode === toSchoolCode ||
+        !allowedTransferPositions.has(positionType) ||
+        quantity <= 0
+      ) {
+        continue;
+      }
+      transfers.push({
+        id,
+        fromSchoolCode,
+        fromSchoolName: fromSchoolName || fromSchoolCode,
+        toSchoolCode,
+        toSchoolName: toSchoolName || toSchoolCode,
+        positionType,
+        quantity,
+        note,
+        createdAt,
+      });
+    }
+  }
+
+  const schoolNotes: Record<string, string> = {};
+  if (s.schoolNotes && typeof s.schoolNotes === 'object' && !Array.isArray(s.schoolNotes)) {
+    for (const [k, v] of Object.entries(s.schoolNotes as Record<string, unknown>).slice(0, 500)) {
+      const code = sanitizeText(k, 32);
+      const text = sanitizeText(v, 500);
+      if (code && text) {
+        schoolNotes[code] = text;
+      }
+    }
+  }
+
   return {
     fontSizePx:
       typeof s.fontSizePx === 'number' && Number.isFinite(s.fontSizePx)
@@ -866,6 +934,8 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
     includeSection73: Boolean(s.includeSection73),
     applySection73Criteria: Boolean(s.applySection73Criteria),
     colWidths,
+    transfers,
+    schoolNotes,
   };
 }
 

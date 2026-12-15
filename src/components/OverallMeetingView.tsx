@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   ArrowDown,
   ArrowDownUp,
+  ArrowRightLeft,
   ArrowUp,
   ChevronDown,
   ChevronUp,
   Columns3,
   Database,
+  Edit3,
   FileSpreadsheet,
   History,
   ListOrdered,
@@ -35,14 +37,18 @@ import {
 import { formatNumber, formatSigned } from '../utils/formatters';
 import { exportOverallStaffingExcel } from '../utils/overallExcelExport';
 import {
+  buildTransferAdjustmentsMap,
   computeOverallSchool,
   flattenOverallUnitsToDisplayRows,
   getUnitDisplayItem,
   groupOverallSchools,
+  TRANSFER_POSITION_LABELS,
   type ComputedOverallSchool,
   type OverallSimulationOverride,
+  type PositionTransfer,
 } from '../utils/overallStaffingModel';
 import { ActivityLogDrawer } from './ActivityLogDrawer';
+import { PositionTransferModal } from './PositionTransferModal';
 
 interface OverallMeetingViewProps {
   records: SchoolStaffingRecord[];
@@ -196,6 +202,7 @@ const DEFAULT_COL_WIDTHS: Record<string, number> = {
   crit73: 80,
   diffSup: 90,
   reality: 124,
+  note: 230,
 };
 
 const EDITABLE_FIELD_LABELS: Record<EditableField, string> = {
@@ -331,13 +338,22 @@ export function OverallMeetingView({
   const [quickStepperMode, setQuickStepperMode] = useState(false);
   const [expandedMainCodes, setExpandedMainCodes] = useState<Set<string>>(() => new Set());
   const [simOverrides, setSimOverrides] = useState<Record<string, OverallSimulationOverride>>({});
+  const [transfers, setTransfers] = useState<PositionTransfer[]>([]);
+  const [schoolNotes, setSchoolNotes] = useState<Record<string, string>>({});
   const [editingCell, setEditingCell] = useState<{
     schoolCode: string;
     field: EditableField;
     draft: string;
   } | null>(null);
+  const [editingNoteCell, setEditingNoteCell] = useState<{
+    schoolCode: string;
+    schoolName: string;
+    draft: string;
+  } | null>(null);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [isLogOpen, setIsLogOpen] = useState(false);
+  const [isTransferOpen, setIsTransferOpen] = useState(false);
+  const [transferPreselectCode, setTransferPreselectCode] = useState<string | null>(null);
   const [supabaseStateReady, setSupabaseStateReady] = useState(true);
 
   const hydratedPeriodRef = useRef<string | null>(null);
@@ -410,6 +426,8 @@ export function OverallMeetingView({
       if (e.key === 'Escape') {
         if (editingCell) {
           setEditingCell(null);
+        } else if (editingNoteCell) {
+          setEditingNoteCell(null);
         } else {
           setIsFullscreen(false);
         }
@@ -417,7 +435,7 @@ export function OverallMeetingView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullscreen, editingCell]);
+  }, [isFullscreen, editingCell, editingNoteCell]);
 
   // Load persisted simulation overrides and UI settings from Supabase when period changes
   useEffect(() => {
@@ -426,7 +444,10 @@ export function OverallMeetingView({
     hydratedPeriodRef.current = null;
     hasStateEditsRef.current = false;
     setEditingCell(null);
+    setEditingNoteCell(null);
     setSimOverrides({});
+    setTransfers([]);
+    setSchoolNotes({});
 
     async function loadOverallState() {
       try {
@@ -451,6 +472,8 @@ export function OverallMeetingView({
             includeSection73?: boolean;
             applySection73Criteria?: boolean;
             colWidths?: Record<string, number>;
+            transfers?: PositionTransfer[];
+            schoolNotes?: Record<string, string>;
           };
         }>(res);
         if (cancelled) return;
@@ -516,6 +539,12 @@ export function OverallMeetingView({
             if (ui.colWidths && typeof ui.colWidths === 'object' && !Array.isArray(ui.colWidths)) {
               setColWidths(ui.colWidths);
             }
+            if (Array.isArray(ui.transfers)) {
+              setTransfers(ui.transfers);
+            }
+            if (ui.schoolNotes && typeof ui.schoolNotes === 'object' && !Array.isArray(ui.schoolNotes)) {
+              setSchoolNotes(ui.schoolNotes);
+            }
           }
         }
         hydratedPeriodRef.current = selectedPeriodId;
@@ -560,6 +589,8 @@ export function OverallMeetingView({
             includeSection73,
             applySection73Criteria,
             colWidths,
+            transfers,
+            schoolNotes,
           },
         }),
       }).catch(() => {
@@ -582,6 +613,8 @@ export function OverallMeetingView({
     includeSection73,
     applySection73Criteria,
     colWidths,
+    transfers,
+    schoolNotes,
   ]);
 
   const recordLog = useCallback(
@@ -612,16 +645,42 @@ export function OverallMeetingView({
     [allPeriodRecords]
   );
 
+  const transferAdjMap = useMemo(
+    () => buildTransferAdjustmentsMap(transfers),
+    [transfers]
+  );
+
+  const allPeriodComputedSchools = useMemo(
+    () =>
+      allPeriodRecords.map((r) =>
+        computeOverallSchool(
+          r,
+          simOverrides[r.school_code],
+          {
+            includeSection73,
+            applySection73Criteria,
+          },
+          transferAdjMap.get(r.school_code)
+        )
+      ),
+    [allPeriodRecords, simOverrides, includeSection73, applySection73Criteria, transferAdjMap]
+  );
+
   // 1) คำนวณข้อมูลรายโรงเรียน + รวมโรงเรียนหลักกับโรงเรียนสาขาเข้าด้วยกันก่อนทุกครั้ง
   const groupedUnits = useMemo(() => {
     const computedAll = records.map((r) =>
-      computeOverallSchool(r, simOverrides[r.school_code], {
-        includeSection73,
-        applySection73Criteria,
-      })
+      computeOverallSchool(
+        r,
+        simOverrides[r.school_code],
+        {
+          includeSection73,
+          applySection73Criteria,
+        },
+        transferAdjMap.get(r.school_code)
+      )
     );
     return groupOverallSchools(computedAll);
-  }, [records, simOverrides, includeSection73, applySection73Criteria]);
+  }, [records, simOverrides, includeSection73, applySection73Criteria, transferAdjMap]);
 
   const unitCriteriaCounts = useMemo(() => {
     let surplus = 0;
@@ -820,7 +879,9 @@ export function OverallMeetingView({
       'contract',
       'supp',
     ];
-    return includeSection73 ? [...base, 'crit73', 'diffSup', 'reality'] : [...base, 'reality'];
+    return includeSection73
+      ? [...base, 'crit73', 'diffSup', 'reality', 'note']
+      : [...base, 'reality', 'note'];
   }, [includeSection73]);
 
   function getColWidth(key: string): number {
@@ -1085,6 +1146,143 @@ export function OverallMeetingView({
     setEditingCell(null);
   }
 
+  function commitNoteEdit() {
+    if (!editingNoteCell) return;
+    const trimmed = editingNoteCell.draft.trim();
+    const prevText = schoolNotes[editingNoteCell.schoolCode] ?? '';
+    if (trimmed !== prevText) {
+      hasStateEditsRef.current = true;
+      setSchoolNotes((prev) => {
+        const next = { ...prev };
+        if (trimmed) {
+          next[editingNoteCell.schoolCode] = trimmed;
+        } else {
+          delete next[editingNoteCell.schoolCode];
+        }
+        return next;
+      });
+      recordLog({
+        action_type: 'school_note_edit',
+        school_code: editingNoteCell.schoolCode,
+        school_name: editingNoteCell.schoolName,
+        summary: trimmed
+          ? `บันทึกหมายเหตุ "${editingNoteCell.schoolName}": ${trimmed}`
+          : `ล้างหมายเหตุ "${editingNoteCell.schoolName}"`,
+        details: { from: prevText, to: trimmed },
+      });
+    }
+    setEditingNoteCell(null);
+  }
+
+  function handleCreateTransfer(payload: Omit<PositionTransfer, 'id' | 'createdAt'>) {
+    const id =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `tr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const nextItem: PositionTransfer = {
+      ...payload,
+      id,
+      createdAt: new Date().toISOString(),
+    };
+    hasStateEditsRef.current = true;
+    setTransfers((prev) => [...prev, nextItem]);
+    recordLog({
+      action_type: 'position_transfer',
+      school_code: payload.fromSchoolCode,
+      school_name: payload.fromSchoolName,
+      summary: `ตัดโอน ${TRANSFER_POSITION_LABELS[payload.positionType]} ${payload.quantity} อัตรา: ${payload.fromSchoolName} → ${payload.toSchoolName}${
+        payload.note ? ` (หมายเหตุ: ${payload.note})` : ''
+      }`,
+      details: { transfer: nextItem },
+    });
+  }
+
+  function handleUpdateTransferNote(id: string, nextNote: string) {
+    const target = transfers.find((t) => t.id === id);
+    if (!target || target.note === nextNote) return;
+    hasStateEditsRef.current = true;
+    setTransfers((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, note: nextNote } : t))
+    );
+    recordLog({
+      action_type: 'school_note_edit',
+      school_code: target.fromSchoolCode,
+      school_name: target.fromSchoolName,
+      summary: `แก้ไขหมายเหตุการตัดโอน (${target.fromSchoolName} → ${target.toSchoolName}): ${
+        nextNote || 'ล้างหมายเหตุ'
+      }`,
+      details: { transferId: id, from: target.note, to: nextNote },
+    });
+  }
+
+  function handleDeleteTransfer(id: string) {
+    const target = transfers.find((t) => t.id === id);
+    if (!target) return;
+    hasStateEditsRef.current = true;
+    setTransfers((prev) => prev.filter((t) => t.id !== id));
+    recordLog({
+      action_type: 'position_transfer_undo',
+      school_code: target.fromSchoolCode,
+      school_name: target.fromSchoolName,
+      summary: `ยกเลิกตัดโอน ${TRANSFER_POSITION_LABELS[target.positionType]} ${target.quantity} อัตรา (${target.fromSchoolName} → ${target.toSchoolName})`,
+      details: { deletedTransfer: target },
+    });
+  }
+
+  function handleClearAllTransfers() {
+    if (transfers.length === 0) return;
+    const count = transfers.length;
+    hasStateEditsRef.current = true;
+    setTransfers([]);
+    recordLog({
+      action_type: 'position_transfer_undo',
+      summary: `ล้างรายการตัดโอนย้ายตำแหน่งทั้งหมด (${count} รายการ)`,
+      details: { clearedCount: count },
+    });
+  }
+
+  function openTransferModalForSchool(schoolCode?: string | null) {
+    setTransferPreselectCode(schoolCode ?? null);
+    setIsTransferOpen(true);
+  }
+
+  function getNoteDisplayForCodes(schoolCodes: readonly string[]) {
+    const transferLines: Array<{ id: string; dir: 'out' | 'in'; text: string; note: string }> = [];
+    const customNotes: Array<{ code: string; schoolName: string; text: string }> = [];
+
+    for (const code of schoolCodes) {
+      const adj = transferAdjMap.get(code);
+      if (adj) {
+        for (const t of adj.outgoing) {
+          transferLines.push({
+            id: `out-${t.id}`,
+            dir: 'out',
+            text: `โอนออก -${t.quantity} (${TRANSFER_POSITION_LABELS[t.positionType]}) → ${t.toSchoolName}`,
+            note: t.note,
+          });
+        }
+        for (const t of adj.incoming) {
+          transferLines.push({
+            id: `in-${t.id}`,
+            dir: 'in',
+            text: `รับโอน +${t.quantity} (${TRANSFER_POSITION_LABELS[t.positionType]}) ← ${t.fromSchoolName}`,
+            note: t.note,
+          });
+        }
+      }
+      const custom = schoolNotes[code];
+      if (custom) {
+        const matched = allPeriodRecords.find((r) => r.school_code === code);
+        customNotes.push({
+          code,
+          schoolName: matched?.school_name ?? code,
+          text: custom,
+        });
+      }
+    }
+    return { transferLines, customNotes };
+  }
+
   async function handleExportExcel() {
     if (computedSchools.length === 0 || exportingExcel) return;
     setExportingExcel(true);
@@ -1105,6 +1303,8 @@ export function OverallMeetingView({
         borderThickness,
         colWidths,
         totalSchoolsCount: computedSchools.length,
+        transfers,
+        schoolNotes,
       });
       recordLog({
         action_type: 'excel_export',
@@ -1116,6 +1316,7 @@ export function OverallMeetingView({
           includeSection73,
           borderThickness,
           districtFilter: selectedDistrict,
+          transfersCount: transfers.length,
         },
       });
     } finally {
@@ -1382,6 +1583,23 @@ export function OverallMeetingView({
                 <span>รีเซ็ตค่าจำลอง ({modifiedCount})</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => openTransferModalForSchool(null)}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                transfers.length > 0
+                  ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A] hover:bg-[#DBEAFE]'
+                  : 'border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F9FAFB]'
+              }`}
+            >
+              <ArrowRightLeft className="h-4 w-4 text-[#1E3A8A]" aria-hidden="true" />
+              <span>
+                {transfers.length > 0
+                  ? `ตัดโอนตำแหน่ง (${formatNumber(transfers.length)})`
+                  : 'ตัดโอนตำแหน่ง'}
+              </span>
+            </button>
 
             <button
               type="button"
@@ -2099,8 +2317,11 @@ export function OverallMeetingView({
                   >
                     {includeSection73 ? 'อัตราเสริม (พรก. / จ้าง + เกณฑ์ 7.3)' : 'อัตราเสริม (พรก. / จ้าง)'}
                   </th>
-                  <th className="bg-[#E2E8F0] px-3 py-2 text-center text-[#111827]">
+                  <th className="border-r border-[#D1D5DB] bg-[#E2E8F0] px-3 py-2 text-center text-[#111827]">
                     สภาพจริง
+                  </th>
+                  <th className="bg-[#F8FAFC] px-3 py-2 text-center text-[#374151]">
+                    หมายเหตุ
                   </th>
                 </tr>
 
@@ -2323,7 +2544,7 @@ export function OverallMeetingView({
                   )}
 
                   {/* สภาพจริง */}
-                  <th className={`${headerPad} relative bg-[#F1F5F9] whitespace-nowrap`}>
+                  <th className={`${headerPad} relative border-r border-[#E5E7EB] bg-[#F1F5F9] whitespace-nowrap`}>
                     {renderSortHeader(
                       'realityTotal',
                       <span className="block text-center">
@@ -2334,6 +2555,12 @@ export function OverallMeetingView({
                       'center'
                     )}
                     {renderResizeHandle('reality')}
+                  </th>
+
+                  {/* หมายเหตุ / บันทึก */}
+                  <th className={`${headerPad} relative bg-[#F8FAFC] text-left font-medium text-[#374151] whitespace-nowrap`}>
+                    หมายเหตุ / บันทึก
+                    {renderResizeHandle('note')}
                   </th>
                 </tr>
               </thead>
@@ -2406,42 +2633,75 @@ export function OverallMeetingView({
 
                       {/* Col 2: โรงเรียน / รหัส */}
                       <td className={cellPad}>
-                        <button
-                          type="button"
-                          onClick={() => onSelectSchool(data.record)}
-                          className="text-left group"
-                        >
-                          <div className="font-medium text-[#111827] group-hover:text-[#1E3A8A] group-hover:underline">
-                            {isMainOnly
-                              ? `เฉพาะโรงเรียนหลัก: ${data.schoolName}`
-                              : isBranch
-                                ? `สาขา: ${data.schoolName}`
-                                : data.schoolName}
-                          </div>
-                          <div
-                            className="mt-0.5 font-mono-num text-[#6B7280]"
-                            style={{ fontSize: subFontSize }}
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onSelectSchool(data.record)}
+                            className="min-w-0 text-left group"
                           >
-                            {isGroupSummary ? (
-                              <>
-                                {data.schoolCode} ·{' '}
-                                <span className="font-medium text-[#0284C7]">
-                                  รวม {rowItem.branches.length} สาขา
-                                </span>{' '}
-                                · นร.รวม {formatNumber(data.studentsCount)} คน (แยกคิด ว23)
-                              </>
-                            ) : (
-                              <>
-                                {data.schoolCode} · {data.sizeBracketLabel}
-                                {data.isModified ? (
-                                  <span className="ml-1.5 font-semibold text-[#B45309]">
-                                    (ปรับจำลอง)
-                                  </span>
-                                ) : null}
-                              </>
-                            )}
-                          </div>
-                        </button>
+                            <div className="font-medium text-[#111827] group-hover:text-[#1E3A8A] group-hover:underline">
+                              {isMainOnly
+                                ? `เฉพาะโรงเรียนหลัก: ${data.schoolName}`
+                                : isBranch
+                                  ? `สาขา: ${data.schoolName}`
+                                  : data.schoolName}
+                            </div>
+                            <div
+                              className="mt-0.5 font-mono-num text-[#6B7280]"
+                              style={{ fontSize: subFontSize }}
+                            >
+                              {isGroupSummary ? (
+                                <>
+                                  {data.schoolCode} ·{' '}
+                                  <span className="font-medium text-[#0284C7]">
+                                    รวม {rowItem.branches.length} สาขา
+                                  </span>{' '}
+                                  · นร.รวม {formatNumber(data.studentsCount)} คน (แยกคิด ว23)
+                                </>
+                              ) : (
+                                <>
+                                  {data.schoolCode} · {data.sizeBracketLabel}
+                                  {data.isModified ? (
+                                    <span className="ml-1.5 font-semibold text-[#B45309]">
+                                      (ปรับจำลอง)
+                                    </span>
+                                  ) : null}
+                                </>
+                              )}
+                              {data.transferOutCount > 0 && (
+                                <span className="ml-1.5 font-semibold text-[#B45309]">
+                                  · โอนออก -{data.transferOutCount}
+                                </span>
+                              )}
+                              {data.transferInCount > 0 && (
+                                <span className="ml-1.5 font-semibold text-[#0F766E]">
+                                  · รับโอน +{data.transferInCount}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+
+                          {(data.diffTeacher > 0 || data.diffAdmin > 0 || data.diffTotal > 0) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const targetCode = isGroupSummary
+                                  ? rowItem.main.diffTeacher > 0 || rowItem.main.diffAdmin > 0
+                                    ? rowItem.main.schoolCode
+                                    : rowItem.branches.find(
+                                        (b) => b.diffTeacher > 0 || b.diffAdmin > 0
+                                      )?.schoolCode ?? rowItem.main.schoolCode
+                                  : data.schoolCode;
+                                openTransferModalForSchool(targetCode);
+                              }}
+                              title="ตัดโอนตำแหน่งที่เกินเกณฑ์ไปยังโรงเรียนอื่น"
+                              className="shrink-0 rounded border border-[#BFDBFE] bg-[#EFF6FF] px-1.5 py-0.5 text-[11px] font-medium text-[#1E3A8A] transition-colors hover:bg-[#DBEAFE] whitespace-nowrap"
+                            >
+                              ตัดโอน
+                            </button>
+                          )}
+                        </div>
                       </td>
 
                       {/* Col 3: อำเภอ */}
@@ -2598,11 +2858,107 @@ export function OverallMeetingView({
 
                       {/* รวมสภาพจริง */}
                       <td
-                        className={`${cellPad} text-center font-mono-num ${getDiffCellStyle(
+                        className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num ${getDiffCellStyle(
                           data.realityTotal
                         )}`}
                       >
                         {formatSigned(data.realityTotal)}
+                      </td>
+
+                      {/* หมายเหตุ / บันทึก */}
+                      <td className={`${cellPad} align-top text-left`}>
+                        {(() => {
+                          const targetNoteCode = isGroupSummary
+                            ? rowItem.main.schoolCode
+                            : data.schoolCode;
+                          const targetNoteName = isGroupSummary
+                            ? rowItem.main.schoolName
+                            : data.schoolName;
+                          const rowScopeCodes = isGroupSummary
+                            ? [rowItem.main.schoolCode, ...rowItem.branches.map((b) => b.schoolCode)]
+                            : [data.schoolCode];
+                          const { transferLines, customNotes } = getNoteDisplayForCodes(rowScopeCodes);
+                          const isEditingNote = editingNoteCell?.schoolCode === targetNoteCode;
+
+                          if (isEditingNote) {
+                            return (
+                              <textarea
+                                rows={2}
+                                autoFocus
+                                maxLength={500}
+                                value={editingNoteCell.draft}
+                                onChange={(e) =>
+                                  setEditingNoteCell((prev) =>
+                                    prev ? { ...prev, draft: e.target.value } : null
+                                  )
+                                }
+                                onBlur={commitNoteEdit}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && !e.shiftKey) {
+                                    e.preventDefault();
+                                    commitNoteEdit();
+                                  } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setEditingNoteCell(null);
+                                  }
+                                }}
+                                placeholder="พิมพ์หมายเหตุ..."
+                                className="w-full rounded border border-[#1E3A8A] bg-white px-2 py-1 text-xs text-[#111827] focus:outline-none"
+                              />
+                            );
+                          }
+
+                          return (
+                            <div className="space-y-1 text-xs leading-snug">
+                              {transferLines.map((line) => (
+                                <div
+                                  key={line.id}
+                                  className={
+                                    line.dir === 'out'
+                                      ? 'font-medium text-[#B45309]'
+                                      : 'font-medium text-[#0F766E]'
+                                  }
+                                >
+                                  {line.text}
+                                  {line.note ? (
+                                    <span className="font-normal text-[#4B5563]">
+                                      {' '}
+                                      · {line.note}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              ))}
+                              {customNotes.map((cn) => (
+                                <div key={cn.code} className="text-[#111827]">
+                                  {isGroupSummary && cn.code !== rowItem.main.schoolCode ? (
+                                    <span className="font-medium text-[#6B7280]">
+                                      ({cn.schoolName}):{' '}
+                                    </span>
+                                  ) : null}
+                                  <span>{cn.text}</span>
+                                </div>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingNoteCell({
+                                    schoolCode: targetNoteCode,
+                                    schoolName: targetNoteName,
+                                    draft: schoolNotes[targetNoteCode] ?? '',
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 text-[11px] text-[#6B7280] hover:text-[#1E3A8A] hover:underline"
+                              >
+                                <Edit3 className="h-3 w-3" aria-hidden="true" />
+                                <span>
+                                  {schoolNotes[targetNoteCode] ? 'แก้ไขบันทึก' : 'เขียนหมายเหตุ'}
+                                </span>
+                              </button>
+                            </div>
+                          );
+                        })()}
                       </td>
                     </tr>
                   );
@@ -2717,11 +3073,18 @@ export function OverallMeetingView({
                   )}
 
                   <td
-                    className={`px-2.5 py-3 text-center font-mono-num font-bold ${getFooterDiffCellStyle(
+                    className={`border-r border-[#93C5FD] px-2.5 py-3 text-center font-mono-num font-bold ${getFooterDiffCellStyle(
                       grandTotals.reality
                     )}`}
                   >
                     {formatSigned(grandTotals.reality)}
+                  </td>
+                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-left text-xs font-medium text-[#1E3A8A]">
+                    {transfers.length > 0
+                      ? `ตัดโอนรวม ${formatNumber(transfers.length)} รายการ (${formatNumber(
+                          transfers.reduce((sum, t) => sum + t.quantity, 0)
+                        )} อัตรา)`
+                      : '—'}
                   </td>
                 </tr>
               </tfoot>
@@ -2800,7 +3163,49 @@ export function OverallMeetingView({
                         {rowItem.expanded ? 'ยุบสาขา' : `ดู ${rowItem.branches.length} สาขา`}
                       </button>
                     )}
+                    {(data.diffTeacher > 0 || data.diffAdmin > 0 || data.diffTotal > 0) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openTransferModalForSchool(
+                            isGroupSummary ? rowItem.main.schoolCode : data.schoolCode
+                          )
+                        }
+                        className="font-medium text-[#0F766E] underline"
+                      >
+                        ตัดโอนตำแหน่ง
+                      </button>
+                    )}
                   </div>
+                  {(() => {
+                    const mobileCodes = isGroupSummary
+                      ? [rowItem.main.schoolCode, ...rowItem.branches.map((b) => b.schoolCode)]
+                      : [data.schoolCode];
+                    const { transferLines, customNotes } = getNoteDisplayForCodes(mobileCodes);
+                    if (transferLines.length === 0 && customNotes.length === 0) return null;
+                    return (
+                      <div className="mt-2 space-y-0.5 border-t border-[#F3F4F6] pt-1.5 text-xs">
+                        {transferLines.map((line) => (
+                          <p
+                            key={line.id}
+                            className={
+                              line.dir === 'out'
+                                ? 'font-medium text-[#B45309]'
+                                : 'font-medium text-[#0F766E]'
+                            }
+                          >
+                            {line.text}
+                            {line.note ? ` · ${line.note}` : ''}
+                          </p>
+                        ))}
+                        {customNotes.map((cn) => (
+                          <p key={cn.code} className="text-[#374151]">
+                            หมายเหตุ: {cn.text}
+                          </p>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -2829,6 +3234,19 @@ export function OverallMeetingView({
           </div>
         </>
       )}
+
+      <PositionTransferModal
+        isOpen={isTransferOpen}
+        onClose={() => setIsTransferOpen(false)}
+        periodLabel={periodLabel}
+        schools={allPeriodComputedSchools}
+        transfers={transfers}
+        initialFromCode={transferPreselectCode}
+        onCreateTransfer={handleCreateTransfer}
+        onUpdateTransferNote={handleUpdateTransferNote}
+        onDeleteTransfer={handleDeleteTransfer}
+        onClearAllTransfers={handleClearAllTransfers}
+      />
 
       <ActivityLogDrawer
         isOpen={isLogOpen}
