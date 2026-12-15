@@ -17,13 +17,21 @@ import {
 import { SCHOOLMIS_2569_2_RECORDS } from '../data/schoolmis2569_2';
 import {
   THAI_MONTHS,
+  type CriteriaStatusFilter,
   type SchoolStaffingRecord,
   type SchoolStudentBreakdown,
   type SupabaseStatus,
 } from '../types/staffing';
 import { parseJsonResponse } from '../utils/api';
+import {
+  CRITERIA_FILTER_OPTIONS,
+  getCriteriaCountForFilter,
+  getCriteriaFilterLabel,
+  isCriteriaStatusFilter,
+  type CriteriaStatusCounts,
+} from '../utils/criteriaFilter';
 import { decodeCsvFile } from '../utils/csvParser';
-import { formatNumber } from '../utils/formatters';
+import { formatNumber, formatSigned, getDiffLabel, getDiffToneClass } from '../utils/formatters';
 import {
   breakdownToGradeCounts,
   normalizeSchoolName,
@@ -53,6 +61,9 @@ interface WorkloadReportViewProps {
   records: SchoolStaffingRecord[];
   buddhistYear?: number;
   supabaseStatus?: SupabaseStatus | null;
+  selectedCriteriaFilter?: CriteriaStatusFilter;
+  onSelectCriteriaFilter?: (filter: CriteriaStatusFilter) => void;
+  criteriaCounts?: CriteriaStatusCounts;
   initialBreakdowns?: SchoolStudentBreakdown[] | null;
   initialBreakdownMode?: 'supabase' | 'preview';
   preferredSchoolCode?: string | null;
@@ -121,6 +132,9 @@ export function WorkloadReportView({
   records,
   buddhistYear = 2569,
   supabaseStatus = null,
+  selectedCriteriaFilter = 'all',
+  onSelectCriteriaFilter,
+  criteriaCounts,
   initialBreakdowns = null,
   initialBreakdownMode = 'preview',
   preferredSchoolCode = null,
@@ -578,10 +592,23 @@ export function WorkloadReportView({
       <section className="rounded-lg border border-[#E5E7EB] bg-white p-10 text-center">
         <p className="text-base font-medium text-[#111827]">
           ไม่พบรายชื่อโรงเรียนตามตัวกรองที่เลือก
+          {selectedCriteriaFilter !== 'all'
+            ? ` (${getCriteriaFilterLabel(selectedCriteriaFilter)})`
+            : ''}
         </p>
         <p className="mt-1 text-sm text-[#6B7280]">
-          กรุณาเลือกอำเภอหรือรีเซ็ตตัวกรองด้านบนเพื่อดูแบบรายงานปริมาณงานของสถานศึกษา
+          กรุณาเลือกอำเภอ สถานะเกณฑ์ หรือรีเซ็ตตัวกรองด้านบนเพื่อดูแบบรายงานปริมาณงานของสถานศึกษา
         </p>
+        {selectedCriteriaFilter !== 'all' && onSelectCriteriaFilter && (
+          <button
+            type="button"
+            onClick={() => onSelectCriteriaFilter('all')}
+            className="mt-4 inline-flex items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-4 py-2 text-sm font-medium text-[#111827] hover:bg-[#F9FAFB]"
+          >
+            <RotateCcw className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
+            <span>ดูทุกโรงเรียน</span>
+          </button>
+        )}
       </section>
     );
   }
@@ -672,6 +699,77 @@ export function WorkloadReportView({
           </div>
         </div>
 
+        {onSelectCriteriaFilter && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5 border-t border-[#F3F4F6] pt-3.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-xs font-medium text-[#4B5563]">
+                กรองเกณฑ์ (เชื่อมทั้งระบบ):
+              </span>
+              {(['all', 'surplus', 'deficit', 'balanced'] as const).map((key) => {
+                const opt = CRITERIA_FILTER_OPTIONS.find((item) => item.value === key);
+                const count = criteriaCounts
+                  ? getCriteriaCountForFilter(criteriaCounts, key)
+                  : null;
+                const active = selectedCriteriaFilter === key;
+                const activeClass =
+                  key === 'surplus'
+                    ? 'border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]'
+                    : key === 'deficit'
+                      ? 'border-[#B91C1C] bg-[#FEF2F2] text-[#B91C1C]'
+                      : key === 'balanced'
+                        ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A]'
+                        : 'border-[#111827] bg-[#111827] text-white';
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => onSelectCriteriaFilter(key)}
+                    className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      active
+                        ? activeClass
+                        : 'border-[#D1D5DB] bg-white text-[#4B5563] hover:bg-[#F9FAFB]'
+                    }`}
+                  >
+                    {opt?.shortLabel ?? key}
+                    {count !== null ? ` (${formatNumber(count)})` : ''}
+                  </button>
+                );
+              })}
+              <select
+                aria-label="เลือกเกณฑ์รายละเอียดในแบบรายงานปริมาณงาน"
+                value={selectedCriteriaFilter}
+                onChange={(e) => {
+                  if (isCriteriaStatusFilter(e.target.value)) {
+                    onSelectCriteriaFilter(e.target.value);
+                  }
+                }}
+                className="h-7 rounded-md border border-[#D1D5DB] bg-white px-2 text-xs text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+              >
+                {CRITERIA_FILTER_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                    {criteriaCounts
+                      ? ` (${formatNumber(getCriteriaCountForFilter(criteriaCounts, opt.value))})`
+                      : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="text-xs text-[#4B5563]">
+              สถานะโรงเรียนนี้:{' '}
+              <span className={`font-semibold ${getDiffToneClass(school.diff_total)}`}>
+                {getDiffLabel(school.diff_total)}{' '}
+                {school.diff_total !== 0 ? formatSigned(school.diff_total) : ''}
+              </span>
+              <span className="ml-1.5 text-[#6B7280]">
+                (ครู ว23: {getDiffLabel(school.diff_teacher)}{' '}
+                {school.diff_teacher !== 0 ? formatSigned(school.diff_teacher) : ''})
+              </span>
+            </div>
+          </div>
+        )}
+
         <div className="mt-4 grid grid-cols-1 gap-3 border-t border-[#F3F4F6] pt-4 lg:grid-cols-12">
           <div className="lg:col-span-4">
             <div className="relative h-10">
@@ -708,11 +806,19 @@ export function WorkloadReportView({
                   {school.school_name} (ไม่พบตามคำค้นหา)
                 </option>
               ) : (
-                filteredSchools.map((r) => (
-                  <option key={r.school_code} value={r.school_code}>
-                    {r.seq_no}. {r.school_name} · ต.{r.subdistrict} อ.{r.district}
-                  </option>
-                ))
+                filteredSchools.map((r) => {
+                  const statusSuffix =
+                    r.diff_total > 0
+                      ? `เกินเกณฑ์ +${r.diff_total}`
+                      : r.diff_total < 0
+                        ? `ต่ำกว่าเกณฑ์ ${r.diff_total}`
+                        : 'พอดีเกณฑ์';
+                  return (
+                    <option key={r.school_code} value={r.school_code}>
+                      {r.seq_no}. {r.school_name} · {statusSuffix} · อ.{r.district}
+                    </option>
+                  );
+                })
               )}
             </select>
           </div>

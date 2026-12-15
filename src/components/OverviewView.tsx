@@ -1,11 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import type {
   AggregateSummary,
+  CriteriaStatusFilter,
   DistrictSummary,
   ReportPeriod,
   SchoolStaffingRecord,
 } from '../types/staffing';
+import {
+  computeCriteriaStatusCounts,
+  getCriteriaFilterLabel,
+} from '../utils/criteriaFilter';
 import {
   formatDeficitPositionsText,
   formatNumber,
@@ -24,6 +29,7 @@ import { TeacherTrendChart } from './TeacherTrendChart';
 
 interface OverviewViewProps {
   records: SchoolStaffingRecord[];
+  allDimensionRecords: SchoolStaffingRecord[];
   allPeriodRecords: SchoolStaffingRecord[];
   summary: AggregateSummary;
   districtBreakdown: DistrictSummary[];
@@ -32,6 +38,8 @@ interface OverviewViewProps {
   selectedDistrict: string;
   selectedSize: string;
   selectedType: string;
+  selectedCriteriaFilter: CriteriaStatusFilter;
+  onSelectCriteriaFilter: (filter: CriteriaStatusFilter) => void;
   onSelectPeriod: (periodId: string) => void;
   onSelectDistrict: (district: string) => void;
   onSelectSchool: (school: SchoolStaffingRecord) => void;
@@ -42,6 +50,7 @@ type PriorityMode = 'deficit' | 'surplus' | 'vacant' | 'vacant_director' | 'reti
 
 export function OverviewView({
   records,
+  allDimensionRecords,
   allPeriodRecords,
   summary,
   districtBreakdown,
@@ -50,12 +59,35 @@ export function OverviewView({
   selectedDistrict,
   selectedSize,
   selectedType,
+  selectedCriteriaFilter,
+  onSelectCriteriaFilter,
   onSelectPeriod,
   onSelectDistrict,
   onSelectSchool,
   onNavigateToSchools,
 }: OverviewViewProps) {
   const [priorityMode, setPriorityMode] = useState<PriorityMode>('deficit');
+
+  useEffect(() => {
+    if (
+      selectedCriteriaFilter === 'surplus' ||
+      selectedCriteriaFilter === 'surplus_teacher' ||
+      selectedCriteriaFilter === 'overall_surplus'
+    ) {
+      setPriorityMode('surplus');
+    } else if (
+      selectedCriteriaFilter === 'deficit' ||
+      selectedCriteriaFilter === 'deficit_teacher' ||
+      selectedCriteriaFilter === 'overall_deficit'
+    ) {
+      setPriorityMode('deficit');
+    }
+  }, [selectedCriteriaFilter]);
+
+  const dimensionCounts = useMemo(
+    () => computeCriteriaStatusCounts(allDimensionRecords),
+    [allDimensionRecords]
+  );
 
   const sizeBreakdown = useMemo(() => {
     const map = new Map<string, { count: number; students: number; diff: number }>();
@@ -153,10 +185,10 @@ export function OverviewView({
     [districtBreakdown]
   );
 
-  const totalForBar = Math.max(1, summary.totalSchools);
-  const deficitPct = (summary.deficitSchools / totalForBar) * 100;
-  const balancedPct = (summary.balancedSchools / totalForBar) * 100;
-  const surplusPct = (summary.surplusSchools / totalForBar) * 100;
+  const totalForBar = Math.max(1, dimensionCounts.total);
+  const deficitPct = (dimensionCounts.deficit / totalForBar) * 100;
+  const balancedPct = (dimensionCounts.balanced / totalForBar) * 100;
+  const surplusPct = (dimensionCounts.surplus / totalForBar) * 100;
   const realityTeacherTotal =
     summary.diffTeacher + summary.royalDecreeTeacher + summary.contractTeacher;
   const overallTotal =
@@ -164,6 +196,85 @@ export function OverviewView({
 
   return (
     <div className="space-y-6">
+      {/* Linked Quick Criteria Filter Bar */}
+      <section
+        aria-label="ตัวเลือกโรงเรียนเกินเกณฑ์และต่ำกว่าเกณฑ์"
+        className="flex flex-col gap-3 rounded-lg border border-[#E5E7EB] bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-medium text-[#374151] mr-1">
+            เลือกกลุ่มสถานะเกณฑ์ (เชื่อมทั้งระบบ):
+          </span>
+          <button
+            type="button"
+            onClick={() => onSelectCriteriaFilter('all')}
+            className={`rounded-md border px-3 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              selectedCriteriaFilter === 'all'
+                ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white'
+                : 'border-[#D1D5DB] bg-white text-[#374151] hover:bg-[#F9FAFB]'
+            }`}
+          >
+            ทั้งหมด ({formatNumber(dimensionCounts.total)})
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onSelectCriteriaFilter(selectedCriteriaFilter === 'surplus' ? 'all' : 'surplus')
+            }
+            className={`rounded-md border px-3 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              selectedCriteriaFilter === 'surplus'
+                ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                : 'border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E] hover:bg-[#CCFBF1]'
+            }`}
+          >
+            เกินเกณฑ์ ({formatNumber(dimensionCounts.surplus)})
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onSelectCriteriaFilter(selectedCriteriaFilter === 'deficit' ? 'all' : 'deficit')
+            }
+            className={`rounded-md border px-3 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              selectedCriteriaFilter === 'deficit'
+                ? 'border-[#B91C1C] bg-[#B91C1C] text-white'
+                : 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] hover:bg-[#FEE2E2]'
+            }`}
+          >
+            ต่ำกว่าเกณฑ์ ({formatNumber(dimensionCounts.deficit)})
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onSelectCriteriaFilter(selectedCriteriaFilter === 'balanced' ? 'all' : 'balanced')
+            }
+            className={`rounded-md border px-3 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              selectedCriteriaFilter === 'balanced'
+                ? 'border-[#374151] bg-[#374151] text-white'
+                : 'border-[#E5E7EB] bg-[#F9FAFB] text-[#4B5563] hover:bg-[#F3F4F6]'
+            }`}
+          >
+            พอดีเกณฑ์ ({formatNumber(dimensionCounts.balanced)})
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          {selectedCriteriaFilter !== 'all' && (
+            <span className="text-xs font-medium text-[#4B5563]">
+              กำลังแสดง: <strong className="text-[#111827]">{getCriteriaFilterLabel(selectedCriteriaFilter)}</strong>{' '}
+              ({formatNumber(records.length)} แห่ง)
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onNavigateToSchools}
+            className="inline-flex items-center gap-1 font-medium text-[#1E3A8A] hover:underline whitespace-nowrap"
+          >
+            <span>ดูรายชื่อในตาราง</span>
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </section>
+
       {/* 4-Column Hairline KPI Strip */}
       <section
         aria-label="สรุปตัวชี้วัดหลัก"
@@ -348,6 +459,7 @@ export function OverviewView({
         selectedDistrict={selectedDistrict}
         selectedSize={selectedSize}
         selectedType={selectedType}
+        selectedCriteriaFilter={selectedCriteriaFilter}
         onSelectPeriod={onSelectPeriod}
       />
 
@@ -489,63 +601,108 @@ export function OverviewView({
             </p>
           </div>
 
-          {/* Segmented Bar */}
+          {/* Segmented Bar (clickable to filter system-wide) */}
           <div className="mt-5">
             <div className="flex h-3.5 w-full overflow-hidden rounded-sm bg-[#F3F4F6]">
               {deficitPct > 0 && (
-                <div
-                  className="bg-[#B91C1C]"
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSelectCriteriaFilter(selectedCriteriaFilter === 'deficit' ? 'all' : 'deficit')
+                  }
+                  className="bg-[#B91C1C] transition-opacity hover:opacity-85"
                   style={{ width: `${deficitPct}%` }}
-                  title={`ขาดเกณฑ์ ${summary.deficitSchools} โรงเรียน`}
+                  title={`คลิกเพื่อดูโรงเรียนต่ำกว่าเกณฑ์ ${dimensionCounts.deficit} แห่ง`}
+                  aria-label={`กรองโรงเรียนต่ำกว่าเกณฑ์ ${dimensionCounts.deficit} แห่ง`}
                 />
               )}
               {balancedPct > 0 && (
-                <div
-                  className="bg-[#9CA3AF]"
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSelectCriteriaFilter(selectedCriteriaFilter === 'balanced' ? 'all' : 'balanced')
+                  }
+                  className="bg-[#9CA3AF] transition-opacity hover:opacity-85"
                   style={{ width: `${balancedPct}%` }}
-                  title={`พอดีเกณฑ์ ${summary.balancedSchools} โรงเรียน`}
+                  title={`คลิกเพื่อดูโรงเรียนพอดีเกณฑ์ ${dimensionCounts.balanced} แห่ง`}
+                  aria-label={`กรองโรงเรียนพอดีเกณฑ์ ${dimensionCounts.balanced} แห่ง`}
                 />
               )}
               {surplusPct > 0 && (
-                <div
-                  className="bg-[#0F766E]"
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSelectCriteriaFilter(selectedCriteriaFilter === 'surplus' ? 'all' : 'surplus')
+                  }
+                  className="bg-[#0F766E] transition-opacity hover:opacity-85"
                   style={{ width: `${surplusPct}%` }}
-                  title={`เกินเกณฑ์ ${summary.surplusSchools} โรงเรียน`}
+                  title={`คลิกเพื่อดูโรงเรียนเกินเกณฑ์ ${dimensionCounts.surplus} แห่ง`}
+                  aria-label={`กรองโรงเรียนเกินเกณฑ์ ${dimensionCounts.surplus} แห่ง`}
                 />
               )}
             </div>
 
             <div className="mt-3.5 grid grid-cols-3 gap-2 text-sm tabular-nums">
-              <div>
+              <button
+                type="button"
+                onClick={() =>
+                  onSelectCriteriaFilter(selectedCriteriaFilter === 'deficit' ? 'all' : 'deficit')
+                }
+                className={`rounded-md border p-2.5 text-left transition-colors ${
+                  selectedCriteriaFilter === 'deficit'
+                    ? 'border-[#B91C1C] bg-[#FEF2F2]'
+                    : 'border-transparent hover:border-[#E5E7EB] hover:bg-[#F9FAFB]'
+                }`}
+              >
                 <div className="flex items-center gap-1.5 text-[#6B7280]">
                   <span className="h-2.5 w-2.5 rounded-xs bg-[#B91C1C]" aria-hidden="true" />
-                  <span>ขาดเกณฑ์</span>
+                  <span>ต่ำกว่าเกณฑ์</span>
                 </div>
                 <p className="mt-1 font-mono-num text-base font-semibold text-[#111827]">
-                  {formatNumber(summary.deficitSchools)} แห่ง
+                  {formatNumber(dimensionCounts.deficit)} แห่ง
                 </p>
                 <p className="text-[13px] text-[#6B7280]">{deficitPct.toFixed(1)}%</p>
-              </div>
-              <div>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onSelectCriteriaFilter(selectedCriteriaFilter === 'balanced' ? 'all' : 'balanced')
+                }
+                className={`rounded-md border p-2.5 text-left transition-colors ${
+                  selectedCriteriaFilter === 'balanced'
+                    ? 'border-[#4B5563] bg-[#F3F4F6]'
+                    : 'border-transparent hover:border-[#E5E7EB] hover:bg-[#F9FAFB]'
+                }`}
+              >
                 <div className="flex items-center gap-1.5 text-[#6B7280]">
                   <span className="h-2.5 w-2.5 rounded-xs bg-[#9CA3AF]" aria-hidden="true" />
                   <span>พอดีเกณฑ์</span>
                 </div>
                 <p className="mt-1 font-mono-num text-base font-semibold text-[#111827]">
-                  {formatNumber(summary.balancedSchools)} แห่ง
+                  {formatNumber(dimensionCounts.balanced)} แห่ง
                 </p>
                 <p className="text-[13px] text-[#6B7280]">{balancedPct.toFixed(1)}%</p>
-              </div>
-              <div>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onSelectCriteriaFilter(selectedCriteriaFilter === 'surplus' ? 'all' : 'surplus')
+                }
+                className={`rounded-md border p-2.5 text-left transition-colors ${
+                  selectedCriteriaFilter === 'surplus'
+                    ? 'border-[#0F766E] bg-[#F0FDFA]'
+                    : 'border-transparent hover:border-[#E5E7EB] hover:bg-[#F9FAFB]'
+                }`}
+              >
                 <div className="flex items-center gap-1.5 text-[#6B7280]">
                   <span className="h-2.5 w-2.5 rounded-xs bg-[#0F766E]" aria-hidden="true" />
                   <span>เกินเกณฑ์</span>
                 </div>
                 <p className="mt-1 font-mono-num text-base font-semibold text-[#111827]">
-                  {formatNumber(summary.surplusSchools)} แห่ง
+                  {formatNumber(dimensionCounts.surplus)} แห่ง
                 </p>
                 <p className="text-[13px] text-[#6B7280]">{surplusPct.toFixed(1)}%</p>
-              </div>
+              </button>
             </div>
 
             <div className="mt-4 border-t border-[#F3F4F6] pt-3.5">
@@ -553,23 +710,46 @@ export function OverviewView({
                 โรงเรียนที่ขาดเกณฑ์ แยกตามตำแหน่ง (ผอ. / รอง ผอ. / ครู)
               </h3>
               <div className="mt-2 space-y-2 text-sm tabular-nums">
-                {positionDeficitSummary.map((item) => (
-                  <div key={item.label} className="flex items-center justify-between">
-                    <span className="text-[#4B5563]">{item.label}</span>
-                    <span className="font-mono-num">
-                      <span className="font-medium text-[#111827]">
-                        {formatNumber(item.schools)} แห่ง
+                {positionDeficitSummary.map((item, idx) => {
+                  const isTeacherRow = idx === 2;
+                  return (
+                    <div key={item.label} className="flex items-center justify-between">
+                      {isTeacherRow ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSelectCriteriaFilter(
+                              selectedCriteriaFilter === 'deficit_teacher'
+                                ? 'all'
+                                : 'deficit_teacher'
+                            )
+                          }
+                          className={`text-left hover:underline ${
+                            selectedCriteriaFilter === 'deficit_teacher'
+                              ? 'font-semibold text-[#B91C1C]'
+                              : 'text-[#4B5563]'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      ) : (
+                        <span className="text-[#4B5563]">{item.label}</span>
+                      )}
+                      <span className="font-mono-num">
+                        <span className="font-medium text-[#111827]">
+                          {formatNumber(item.schools)} แห่ง
+                        </span>
+                        <span
+                          className={`ml-2 font-semibold ${
+                            item.seats > 0 ? 'text-[#B91C1C]' : 'text-[#6B7280]'
+                          }`}
+                        >
+                          ({item.seats > 0 ? `ขาด ${formatNumber(item.seats)} อัตรา` : 'ไม่ขาด'})
+                        </span>
                       </span>
-                      <span
-                        className={`ml-2 font-semibold ${
-                          item.seats > 0 ? 'text-[#B91C1C]' : 'text-[#6B7280]'
-                        }`}
-                      >
-                        ({item.seats > 0 ? `ขาด ${formatNumber(item.seats)} อัตรา` : 'ไม่ขาด'})
-                      </span>
-                    </span>
-                  </div>
-                ))}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>

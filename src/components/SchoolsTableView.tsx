@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   ArrowDown,
   ArrowDownUp,
@@ -9,11 +9,21 @@ import {
   FileSpreadsheet,
   Search,
 } from 'lucide-react';
-import type { SchoolStaffingRecord } from '../types/staffing';
+import type {
+  CriteriaStatusFilter,
+  SchoolStaffingRecord,
+} from '../types/staffing';
 import {
   buildGroupedRowsWithBranchTotals,
   getRelatedBranchGroupCodes,
 } from '../utils/branchGrouping';
+import {
+  CRITERIA_FILTER_OPTIONS,
+  getCriteriaCountForFilter,
+  isCriteriaStatusFilter,
+  matchesCriteriaFilter,
+  type CriteriaStatusCounts,
+} from '../utils/criteriaFilter';
 import { exportStaffingExcel } from '../utils/excelExport';
 import {
   formatDeficitPositionsText,
@@ -29,31 +39,31 @@ import {
 
 interface SchoolsTableViewProps {
   records: SchoolStaffingRecord[];
+  allDimensionRecords: SchoolStaffingRecord[];
   totalPeriodRecords: number;
   periodLabel: string;
   periodNote?: string;
   districts: string[];
   selectedDistrict: string;
   onSelectDistrict: (district: string) => void;
+  selectedCriteriaFilter: CriteriaStatusFilter;
+  onSelectCriteriaFilter: (filter: CriteriaStatusFilter) => void;
+  criteriaCounts: CriteriaStatusCounts;
   onSelectSchool: (school: SchoolStaffingRecord) => void;
   compareCodes: string[];
   onToggleCompareCode: (schoolCode: string) => void;
   onGoToCompare: () => void;
 }
 
-type StatusFilter =
-  | 'all'
+type ExtraTableFilter =
   | 'has_branch'
   | 'vacant'
-  | 'deficit'
-  | 'deficit_teacher'
   | 'deficit_deputy'
   | 'deficit_director'
-  | 'balanced'
-  | 'surplus'
   | 'vacant_dir'
-  | 'supplement'
-  | 'overall_deficit';
+  | 'supplement';
+
+type StatusFilter = CriteriaStatusFilter | ExtraTableFilter;
 
 type ColumnGroup = 'comprehensive' | 'summary' | 'positions' | 'retirement';
 
@@ -216,19 +226,23 @@ function getSignedCellClass(value: number): string {
 
 export function SchoolsTableView({
   records,
+  allDimensionRecords,
   totalPeriodRecords,
   periodLabel,
   periodNote,
   districts,
   selectedDistrict,
   onSelectDistrict,
+  selectedCriteriaFilter,
+  onSelectCriteriaFilter,
+  criteriaCounts,
   onSelectSchool,
   compareCodes,
   onToggleCompareCode,
   onGoToCompare,
 }: SchoolsTableViewProps) {
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [extraFilter, setExtraFilter] = useState<ExtraTableFilter | null>(null);
   const [columnGroup, setColumnGroup] = useState<ColumnGroup>('comprehensive');
   const [sortField, setSortField] = useState<SortField>('seq_no');
   const [sortAsc, setSortAsc] = useState(true);
@@ -238,9 +252,36 @@ export function SchoolsTableView({
   const [collapsedBranchMains, setCollapsedBranchMains] = useState<Set<string>>(() => new Set());
   const [exportingExcel, setExportingExcel] = useState(false);
 
+  useEffect(() => {
+    setExtraFilter(null);
+  }, [selectedCriteriaFilter]);
+
+  const statusFilter: StatusFilter = extraFilter ?? selectedCriteriaFilter;
+
+  function handleStatusSelectChange(val: StatusFilter) {
+    if (isCriteriaStatusFilter(val)) {
+      setExtraFilter(null);
+      onSelectCriteriaFilter(val);
+    } else {
+      setExtraFilter(val);
+      if (selectedCriteriaFilter !== 'all') {
+        onSelectCriteriaFilter('all');
+      }
+    }
+  }
+
+  function handleQuickCriteriaClick(target: CriteriaStatusFilter) {
+    setExtraFilter(null);
+    if (target === 'all') {
+      onSelectCriteriaFilter('all');
+    } else {
+      onSelectCriteriaFilter(selectedCriteriaFilter === target ? 'all' : target);
+    }
+  }
+
   const relatedBranchCodes = useMemo(
-    () => getRelatedBranchGroupCodes(records),
-    [records]
+    () => getRelatedBranchGroupCodes(allDimensionRecords),
+    [allDimensionRecords]
   );
 
   const activeSortOption = SORT_OPTION_MAP.get(sortField) ?? SORT_OPTIONS[0];
@@ -259,20 +300,20 @@ export function SchoolsTableView({
             `${r.school_code} ${r.school_name} ${fullName} ${r.subdistrict} ${r.district} ${r.project_name}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
-        if (statusFilter === 'has_branch') return relatedBranchCodes.has(r.school_code);
-        if (statusFilter === 'vacant') return getVacantCounts(r).total > 0;
-        if (statusFilter === 'deficit') return r.diff_total < 0;
-        if (statusFilter === 'deficit_teacher') return r.diff_teacher < 0;
-        if (statusFilter === 'deficit_deputy') return r.diff_deputy < 0;
-        if (statusFilter === 'deficit_director') return r.diff_director < 0;
-        if (statusFilter === 'balanced') return r.diff_total === 0;
-        if (statusFilter === 'surplus') return r.diff_total > 0;
-        if (statusFilter === 'vacant_dir') return r.criteria_director > r.actual_director;
-        if (statusFilter === 'supplement')
+        if (extraFilter === 'has_branch') return relatedBranchCodes.has(r.school_code);
+        if (extraFilter === 'vacant') return getVacantCounts(r).total > 0;
+        if (extraFilter === 'deficit_deputy') return r.diff_deputy < 0;
+        if (extraFilter === 'deficit_director') return r.diff_director < 0;
+        if (extraFilter === 'vacant_dir') return r.criteria_director > r.actual_director;
+        if (extraFilter === 'supplement')
           return r.contract_teacher > 0 || r.royal_decree_teacher > 0;
-        if (statusFilter === 'overall_deficit')
-          return getOverallBalance(r, includeSecondment) < 0;
-        return true;
+        if (includeSecondment && selectedCriteriaFilter === 'overall_deficit') {
+          return getOverallBalance(r, true) < 0;
+        }
+        if (includeSecondment && selectedCriteriaFilter === 'overall_surplus') {
+          return getOverallBalance(r, true) > 0;
+        }
+        return matchesCriteriaFilter(r, selectedCriteriaFilter);
       })
       .sort((a, b) => {
         let cmp = 0;
@@ -294,7 +335,8 @@ export function SchoolsTableView({
     records,
     relatedBranchCodes,
     search,
-    statusFilter,
+    extraFilter,
+    selectedCriteriaFilter,
     sortField,
     sortAsc,
     includeSecondment,
@@ -363,7 +405,9 @@ export function SchoolsTableView({
     let realityTeacher = 0;
     let overallBalance = 0;
     let deficitSchools = 0;
+    let surplusSchools = 0;
     let overallDeficitSchools = 0;
+    let overallSurplusSchools = 0;
 
     for (const r of filtered) {
       const v = getVacantCounts(r);
@@ -400,7 +444,9 @@ export function SchoolsTableView({
       realityTeacher += realT;
       overallBalance += overall;
       if (r.diff_total < 0) deficitSchools += 1;
+      else if (r.diff_total > 0) surplusSchools += 1;
       if (overall < 0) overallDeficitSchools += 1;
+      else if (overall > 0) overallSurplusSchools += 1;
     }
 
     const diffTeaPct = criteriaTea > 0 ? (diffTea / criteriaTea) * 100 : 0;
@@ -443,7 +489,9 @@ export function SchoolsTableView({
       realityTeacher,
       overallBalance,
       deficitSchools,
+      surplusSchools,
       overallDeficitSchools,
+      overallSurplusSchools,
     };
   }, [filtered, includeSecondment]);
 
@@ -679,6 +727,62 @@ export function SchoolsTableView({
           </div>
         </div>
 
+        {/* Quick Criteria Buttons (เกินเกณฑ์ / ต่ำกว่าเกณฑ์) Linked System-wide */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs sm:text-sm font-medium text-[#374151]">
+              สถานะเทียบเกณฑ์:
+            </span>
+            <button
+              type="button"
+              onClick={() => handleQuickCriteriaClick('all')}
+              className={`rounded-md border px-3 py-1 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                extraFilter === null && selectedCriteriaFilter === 'all'
+                  ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white'
+                  : 'border-[#D1D5DB] bg-white text-[#374151] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              ทั้งหมด ({formatNumber(criteriaCounts.total)})
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickCriteriaClick('surplus')}
+              className={`rounded-md border px-3 py-1 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                extraFilter === null && selectedCriteriaFilter === 'surplus'
+                  ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                  : 'border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E] hover:bg-[#CCFBF1]'
+              }`}
+            >
+              เกินเกณฑ์ ({formatNumber(criteriaCounts.surplus)})
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickCriteriaClick('deficit')}
+              className={`rounded-md border px-3 py-1 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                extraFilter === null && selectedCriteriaFilter === 'deficit'
+                  ? 'border-[#B91C1C] bg-[#B91C1C] text-white'
+                  : 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] hover:bg-[#FEE2E2]'
+              }`}
+            >
+              ต่ำกว่าเกณฑ์ ({formatNumber(criteriaCounts.deficit)})
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickCriteriaClick('balanced')}
+              className={`rounded-md border px-3 py-1 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                extraFilter === null && selectedCriteriaFilter === 'balanced'
+                  ? 'border-[#374151] bg-[#374151] text-white'
+                  : 'border-[#D1D5DB] bg-white text-[#4B5563] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              พอดีเกณฑ์ ({formatNumber(criteriaCounts.balanced)})
+            </button>
+          </div>
+          <span className="text-xs text-[#6B7280]">
+            เชื่อมข้อมูลกับภาพรวม · อัตรากำลังภาพรวม · ปริมาณงาน · เทียบโรงเรียน
+          </span>
+        </div>
+
         {/* Filter + Sort Bar */}
         <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
@@ -713,21 +817,24 @@ export function SchoolsTableView({
             <select
               aria-label="กรองสถานะอัตรากำลัง"
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+              onChange={(e) => handleStatusSelectChange(e.target.value as StatusFilter)}
               className="h-10 rounded-md border border-[#D1D5DB] bg-white px-3 text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
             >
-              <option value="all">ทุกสถานะอัตรากำลัง</option>
-              <option value="has_branch">โรงเรียนที่มีสาขา (แม่+สาขา)</option>
-              <option value="vacant">มีตำแหน่งว่าง (จ.18)</option>
-              <option value="deficit">ขาดเกณฑ์ จ.18 (รวมทุกตำแหน่ง)</option>
-              <option value="overall_deficit">สภาพรวมขาดแคลน (รวมอัตราเสริมแล้ว)</option>
-              <option value="deficit_teacher">ขาดเกณฑ์ตำแหน่ง ครูผู้สอน</option>
-              <option value="deficit_deputy">ขาดเกณฑ์ตำแหน่ง รอง ผอ.</option>
-              <option value="deficit_director">ขาดเกณฑ์ตำแหน่ง ผอ.</option>
-              <option value="balanced">พอดีเกณฑ์</option>
-              <option value="surplus">เกินเกณฑ์</option>
-              <option value="vacant_dir">ตำแหน่ง ผอ. ว่าง (คนครอง)</option>
-              <option value="supplement">มีอัตราจ้าง / พรก.</option>
+              <optgroup label="กรองตามเกณฑ์ (เชื่อมทั้งระบบ)">
+                {CRITERIA_FILTER_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label} ({formatNumber(getCriteriaCountForFilter(criteriaCounts, opt.value))})
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="กรองเฉพาะจุดในตารางนี้">
+                <option value="has_branch">โรงเรียนที่มีสาขา (แม่+สาขา)</option>
+                <option value="vacant">มีตำแหน่งว่าง (จ.18)</option>
+                <option value="deficit_deputy">ขาดเกณฑ์ตำแหน่ง รอง ผอ.</option>
+                <option value="deficit_director">ขาดเกณฑ์ตำแหน่ง ผอ.</option>
+                <option value="vacant_dir">ตำแหน่ง ผอ. ว่าง (คนครอง)</option>
+                <option value="supplement">มีอัตราจ้าง / พรก.</option>
+              </optgroup>
             </select>
 
             {/* Topic Sort Selector + Direction Toggle */}
@@ -881,7 +988,7 @@ export function SchoolsTableView({
             <p className={`mt-0.5 font-mono-num text-sm font-semibold ${getDiffToneClass(totals.diffTotal)}`}>
               {formatSigned(totals.diffTotal)}{' '}
               <span className="text-xs font-normal text-[#6B7280]">
-                (ขาด {formatNumber(totals.deficitSchools)} แห่ง)
+                (ขาด {formatNumber(totals.deficitSchools)} · เกิน {formatNumber(totals.surplusSchools)} แห่ง)
               </span>
             </p>
           </div>
@@ -926,7 +1033,7 @@ export function SchoolsTableView({
             >
               {formatSigned(totals.overallBalance)} อัตรา{' '}
               <span className="text-xs font-normal text-[#6B7280]">
-                (ขาด {formatNumber(totals.overallDeficitSchools)} แห่ง)
+                (ขาด {formatNumber(totals.overallDeficitSchools)} · เกิน {formatNumber(totals.overallSurplusSchools)} แห่ง)
               </span>
             </p>
           </div>

@@ -47,6 +47,7 @@ export interface ComputedOverallSchool {
   j18PaidTeacher: number;
   criteriaTeacher: number;
   diffTeacher: number;
+  diffTotal: number;
   royalDecreeTeacher: number;
   contractTeacher: number;
   supplementTotal: number;
@@ -187,6 +188,7 @@ export function computeOverallSchool(
     j18PaidTeacher,
     criteriaTeacher,
     diffTeacher,
+    diffTotal: diffAdmin + diffTeacher,
     royalDecreeTeacher,
     contractTeacher,
     supplementTotal,
@@ -256,6 +258,7 @@ export function combineComputedOverallSchools(
     j18PaidTeacher,
     criteriaTeacher,
     diffTeacher,
+    diffTotal: diffAdmin + diffTeacher,
     royalDecreeTeacher,
     contractTeacher,
     supplementTotal,

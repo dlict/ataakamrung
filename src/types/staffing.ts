@@ -267,6 +267,16 @@ export interface ActivityLogEntry {
   created_at: string;
 }
 
+export type CriteriaStatusFilter =
+  | 'all'
+  | 'surplus'
+  | 'deficit'
+  | 'balanced'
+  | 'surplus_teacher'
+  | 'deficit_teacher'
+  | 'overall_surplus'
+  | 'overall_deficit';
+
 export type ActiveTab =
   | 'overview'
   | 'schools'
@@ -275,4 +285,5 @@ export type ActiveTab =
   | 'workload'
   | 'compare-schools'
   | 'compare';
+
 

@@ -10,10 +10,12 @@ import {
 } from 'recharts';
 import {
   THAI_MONTHS,
+  type CriteriaStatusFilter,
   type ReportPeriod,
   type SchoolStaffingRecord,
 } from '../types/staffing';
 import { parseJsonResponse } from '../utils/api';
+import { matchesCriteriaFilter } from '../utils/criteriaFilter';
 import { formatNumber, formatSigned, getDiffToneClass } from '../utils/formatters';
 
 interface TeacherTrendChartProps {
@@ -23,6 +25,7 @@ interface TeacherTrendChartProps {
   selectedDistrict: string;
   selectedSize: string;
   selectedType: string;
+  selectedCriteriaFilter?: CriteriaStatusFilter;
   onSelectPeriod?: (periodId: string) => void;
 }
 
@@ -139,6 +142,7 @@ export function TeacherTrendChart({
   selectedDistrict,
   selectedSize,
   selectedType,
+  selectedCriteriaFilter = 'all',
   onSelectPeriod,
 }: TeacherTrendChartProps) {
   const [scope, setScope] = useState<PositionScope>('all');
@@ -199,7 +203,10 @@ export function TeacherTrendChart({
   );
 
   const hasActiveFilters =
-    selectedDistrict !== 'all' || selectedSize !== 'all' || selectedType !== 'all';
+    selectedDistrict !== 'all' ||
+    selectedSize !== 'all' ||
+    selectedType !== 'all' ||
+    selectedCriteriaFilter !== 'all';
 
   const data = useMemo<TrendDatum[]>(() => {
     return chronologicalPeriods.map((p) => {
@@ -231,6 +238,7 @@ export function TeacherTrendChart({
         if (selectedDistrict !== 'all' && r.district !== selectedDistrict) return false;
         if (selectedSize !== 'all' && r.school_size !== selectedSize) return false;
         if (selectedType !== 'all' && r.school_type !== selectedType) return false;
+        if (!matchesCriteriaFilter(r, selectedCriteriaFilter)) return false;
         return true;
       });
 
@@ -288,6 +296,7 @@ export function TeacherTrendChart({
     selectedDistrict,
     selectedSize,
     selectedType,
+    selectedCriteriaFilter,
     hasActiveFilters,
     scope,
   ]);

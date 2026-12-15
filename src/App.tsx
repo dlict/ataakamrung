@@ -13,6 +13,7 @@ import { UploadModal } from './components/UploadModal';
 import { WorkloadReportView } from './components/WorkloadReportView';
 import type {
   ActiveTab,
+  CriteriaStatusFilter,
   ReportPeriod,
   SchoolStaffingRecord,
   SchoolStudentBreakdown,
@@ -22,6 +23,10 @@ import {
   computeDistrictBreakdown,
   computeSummaryFromRecords,
 } from './utils/csvParser';
+import {
+  computeCriteriaStatusCounts,
+  matchesCriteriaFilter,
+} from './utils/criteriaFilter';
 import { parseJsonResponse } from './utils/api';
 import { normalizeSchoolName } from './utils/schoolmisParser';
 
@@ -44,6 +49,8 @@ export default function App() {
   const [selectedDistrict, setSelectedDistrict] = useState<string>('all');
   const [selectedSize, setSelectedSize] = useState<string>('all');
   const [selectedType, setSelectedType] = useState<string>('all');
+  const [selectedCriteriaFilter, setSelectedCriteriaFilter] =
+    useState<CriteriaStatusFilter>('all');
 
   const [compareSchoolCodes, setCompareSchoolCodes] = useState<string[]>([]);
   const [selectedSchool, setSelectedSchool] = useState<SchoolStaffingRecord | null>(null);
@@ -195,12 +202,25 @@ export default function App() {
     [records, selectedSize, selectedType]
   );
 
-  const filteredRecords = useMemo(
+  const recordsByDimensions = useMemo(
     () =>
       recordsBySizeAndType.filter(
         (r) => selectedDistrict === 'all' || r.district === selectedDistrict
       ),
     [recordsBySizeAndType, selectedDistrict]
+  );
+
+  const criteriaCounts = useMemo(
+    () => computeCriteriaStatusCounts(recordsByDimensions),
+    [recordsByDimensions]
+  );
+
+  const filteredRecords = useMemo(
+    () =>
+      recordsByDimensions.filter((r) =>
+        matchesCriteriaFilter(r, selectedCriteriaFilter)
+      ),
+    [recordsByDimensions, selectedCriteriaFilter]
   );
 
   const summary = useMemo(
@@ -209,8 +229,13 @@ export default function App() {
   );
 
   const districtBreakdown = useMemo(
-    () => computeDistrictBreakdown(recordsBySizeAndType),
-    [recordsBySizeAndType]
+    () =>
+      computeDistrictBreakdown(
+        recordsBySizeAndType.filter((r) =>
+          matchesCriteriaFilter(r, selectedCriteriaFilter)
+        )
+      ),
+    [recordsBySizeAndType, selectedCriteriaFilter]
   );
 
   const currentPeriod = periods.find((p) => p.id === selectedPeriodId);
@@ -219,12 +244,16 @@ export default function App() {
     : '';
 
   const hasActiveFilters =
-    selectedDistrict !== 'all' || selectedSize !== 'all' || selectedType !== 'all';
+    selectedDistrict !== 'all' ||
+    selectedSize !== 'all' ||
+    selectedType !== 'all' ||
+    selectedCriteriaFilter !== 'all';
 
   function handleResetFilters() {
     setSelectedDistrict('all');
     setSelectedSize('all');
     setSelectedType('all');
+    setSelectedCriteriaFilter('all');
   }
 
   function handleToggleCompareCode(code: string) {
@@ -402,6 +431,9 @@ export default function App() {
           types={types}
           selectedType={selectedType}
           onSelectType={setSelectedType}
+          selectedCriteriaFilter={selectedCriteriaFilter}
+          onSelectCriteriaFilter={setSelectedCriteriaFilter}
+          criteriaCounts={criteriaCounts}
           onResetFilters={handleResetFilters}
           hasActiveFilters={hasActiveFilters}
           supabaseStatus={supabaseStatus}
@@ -462,6 +494,8 @@ export default function App() {
             mode={studentBreakdownMode}
             supabaseStatus={supabaseStatus}
             loading={loadingBreakdowns}
+            selectedCriteriaFilter={selectedCriteriaFilter}
+            onSelectCriteriaFilter={setSelectedCriteriaFilter}
             onSelectSemester={handleSelectBreakdownSemester}
             onOpenUploadStudents={() => handleOpenUpload('students')}
             onDeleteRecord={handleDeleteStudentBreakdown}
@@ -502,6 +536,7 @@ export default function App() {
             {activeTab === 'overview' && (
               <OverviewView
                 records={filteredRecords}
+                allDimensionRecords={recordsByDimensions}
                 allPeriodRecords={records}
                 summary={summary}
                 districtBreakdown={districtBreakdown}
@@ -510,6 +545,8 @@ export default function App() {
                 selectedDistrict={selectedDistrict}
                 selectedSize={selectedSize}
                 selectedType={selectedType}
+                selectedCriteriaFilter={selectedCriteriaFilter}
+                onSelectCriteriaFilter={setSelectedCriteriaFilter}
                 onSelectPeriod={setSelectedPeriodId}
                 onSelectDistrict={setSelectedDistrict}
                 onSelectSchool={setSelectedSchool}
@@ -520,12 +557,16 @@ export default function App() {
             {activeTab === 'schools' && (
               <SchoolsTableView
                 records={filteredRecords}
+                allDimensionRecords={recordsByDimensions}
                 totalPeriodRecords={records.length}
                 periodLabel={currentPeriodLabel}
                 periodNote={currentPeriod?.period_note}
                 districts={districts}
                 selectedDistrict={selectedDistrict}
                 onSelectDistrict={setSelectedDistrict}
+                selectedCriteriaFilter={selectedCriteriaFilter}
+                onSelectCriteriaFilter={setSelectedCriteriaFilter}
+                criteriaCounts={criteriaCounts}
                 onSelectSchool={setSelectedSchool}
                 compareCodes={compareSchoolCodes}
                 onToggleCompareCode={handleToggleCompareCode}
@@ -535,7 +576,7 @@ export default function App() {
 
             {activeTab === 'overall-meeting' && (
               <OverallMeetingView
-                records={filteredRecords}
+                records={recordsByDimensions}
                 allPeriodRecords={records}
                 periods={periods}
                 selectedPeriodId={selectedPeriodId}
@@ -545,6 +586,8 @@ export default function App() {
                 districts={districts}
                 selectedDistrict={selectedDistrict}
                 onSelectDistrict={setSelectedDistrict}
+                selectedCriteriaFilter={selectedCriteriaFilter}
+                onSelectCriteriaFilter={setSelectedCriteriaFilter}
                 onSelectSchool={setSelectedSchool}
                 supabaseStatus={supabaseStatus}
                 onOpenSetup={() => setIsSetupOpen(true)}
@@ -556,6 +599,9 @@ export default function App() {
                 records={filteredRecords}
                 buddhistYear={currentPeriod?.buddhist_year}
                 supabaseStatus={supabaseStatus}
+                selectedCriteriaFilter={selectedCriteriaFilter}
+                onSelectCriteriaFilter={setSelectedCriteriaFilter}
+                criteriaCounts={criteriaCounts}
                 initialBreakdowns={studentBreakdowns}
                 initialBreakdownMode={studentBreakdownMode}
                 preferredSchoolCode={preferredWorkloadCode}
@@ -572,9 +618,13 @@ export default function App() {
             {activeTab === 'compare-schools' && (
               <CompareSchoolsView
                 allRecords={records}
+                filteredRecords={filteredRecords}
                 districts={districts}
                 selectedDistrict={selectedDistrict}
                 onSelectDistrict={setSelectedDistrict}
+                selectedCriteriaFilter={selectedCriteriaFilter}
+                onSelectCriteriaFilter={setSelectedCriteriaFilter}
+                criteriaCounts={criteriaCounts}
                 selectedSchoolCodes={compareSchoolCodes}
                 onChangeSelectedCodes={setCompareSchoolCodes}
                 periodLabel={currentPeriodLabel}

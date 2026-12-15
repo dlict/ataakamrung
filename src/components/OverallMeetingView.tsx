@@ -19,9 +19,19 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import type { ReportPeriod, SchoolStaffingRecord, SupabaseStatus } from '../types/staffing';
+import type {
+  CriteriaStatusFilter,
+  ReportPeriod,
+  SchoolStaffingRecord,
+  SupabaseStatus,
+} from '../types/staffing';
 import { parseJsonResponse } from '../utils/api';
 import { getRelatedBranchGroupCodes } from '../utils/branchGrouping';
+import {
+  CRITERIA_FILTER_OPTIONS,
+  isCriteriaStatusFilter,
+  matchesCriteriaFilterValues,
+} from '../utils/criteriaFilter';
 import { formatNumber, formatSigned } from '../utils/formatters';
 import { exportOverallStaffingExcel } from '../utils/overallExcelExport';
 import {
@@ -45,21 +55,22 @@ interface OverallMeetingViewProps {
   districts: string[];
   selectedDistrict: string;
   onSelectDistrict: (district: string) => void;
+  selectedCriteriaFilter: CriteriaStatusFilter;
+  onSelectCriteriaFilter: (filter: CriteriaStatusFilter) => void;
   onSelectSchool: (school: SchoolStaffingRecord) => void;
   supabaseStatus?: SupabaseStatus | null;
   onOpenSetup?: () => void;
 }
 
-type StatusFilter =
-  | 'all'
+type ExtraMeetingStatusFilter =
   | 'has_branch'
   | 'diff_admin_neg'
-  | 'diff_teacher_neg'
-  | 'diff_teacher_pos'
   | 'vacant_teacher'
   | 'has_supplement'
   | 'diff_support_neg'
   | 'reality_neg';
+
+type StatusFilter = CriteriaStatusFilter | ExtraMeetingStatusFilter;
 
 type DensityMode = 'compact' | 'normal' | 'wide';
 
@@ -150,12 +161,12 @@ function formatSortRulesSummary(rules: readonly SortRule[]): string {
 
 type EditableField = keyof OverallSimulationOverride;
 
-const BASE_STATUS_OPTIONS: ReadonlyArray<{ value: StatusFilter; label: string }> = [
-  { value: 'all', label: 'ทุกสถานะ' },
+const EXTRA_MEETING_STATUS_OPTIONS: ReadonlyArray<{
+  value: ExtraMeetingStatusFilter;
+  label: string;
+}> = [
   { value: 'has_branch', label: 'โรงเรียนที่มีสาขา (แม่+สาขา)' },
   { value: 'diff_admin_neg', label: 'ขาดฝ่ายบริหาร (< 0)' },
-  { value: 'diff_teacher_neg', label: 'ขาดครูผู้สอน (< 0)' },
-  { value: 'diff_teacher_pos', label: 'เกินเกณฑ์ครู (> 0)' },
   { value: 'vacant_teacher', label: 'มีครูว่าง (จ.18)' },
   { value: 'has_supplement', label: 'มี พรก. / อัตราจ้าง' },
   { value: 'reality_neg', label: 'รวมสภาพจริงขาด (< 0)' },
@@ -295,13 +306,16 @@ export function OverallMeetingView({
   districts,
   selectedDistrict,
   onSelectDistrict,
+  selectedCriteriaFilter,
+  onSelectCriteriaFilter,
   onSelectSchool,
   supabaseStatus = null,
   onOpenSetup,
 }: OverallMeetingViewProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [extraStatusFilter, setExtraStatusFilter] =
+    useState<ExtraMeetingStatusFilter | null>(null);
   const [sortRules, setSortRules] = useState<SortRule[]>(DEFAULT_SORT_RULES);
   const [showSortBuilder, setShowSortBuilder] = useState(false);
   const [zebraStripes, setZebraStripes] = useState(true);
@@ -329,24 +343,54 @@ export function OverallMeetingView({
   const hydratedPeriodRef = useRef<string | null>(null);
   const hasStateEditsRef = useRef(false);
 
+  useEffect(() => {
+    setExtraStatusFilter(null);
+  }, [selectedCriteriaFilter]);
+
+  const statusFilter: StatusFilter = extraStatusFilter ?? selectedCriteriaFilter;
+
+  function handleStatusSelectChange(val: StatusFilter) {
+    if (isCriteriaStatusFilter(val)) {
+      setExtraStatusFilter(null);
+      onSelectCriteriaFilter(val);
+    } else {
+      setExtraStatusFilter(val);
+      if (selectedCriteriaFilter !== 'all') {
+        onSelectCriteriaFilter('all');
+      }
+    }
+  }
+
+  function handleQuickCriteriaClick(target: CriteriaStatusFilter) {
+    setExtraStatusFilter(null);
+    if (target === 'all') {
+      onSelectCriteriaFilter('all');
+    } else {
+      onSelectCriteriaFilter(selectedCriteriaFilter === target ? 'all' : target);
+    }
+  }
+
   const availableSortFields = useMemo(
     () => SORT_FIELD_OPTIONS.filter((o) => includeSection73 || !o.section73Only),
     [includeSection73]
   );
 
-  const statusOptions = useMemo(() => {
-    if (!includeSection73) return BASE_STATUS_OPTIONS;
+  const extraStatusOptions = useMemo(() => {
+    if (!includeSection73) return EXTRA_MEETING_STATUS_OPTIONS;
     return [
-      ...BASE_STATUS_OPTIONS.slice(0, -1),
-      { value: 'diff_support_neg' as const, label: 'ขาดอัตราเสริมเทียบเกณฑ์ 7.3 (< 0)' },
-      BASE_STATUS_OPTIONS[BASE_STATUS_OPTIONS.length - 1],
+      ...EXTRA_MEETING_STATUS_OPTIONS.slice(0, -1),
+      {
+        value: 'diff_support_neg' as const,
+        label: 'ขาดอัตราเสริมเทียบเกณฑ์ 7.3 (< 0)',
+      },
+      EXTRA_MEETING_STATUS_OPTIONS[EXTRA_MEETING_STATUS_OPTIONS.length - 1],
     ];
   }, [includeSection73]);
 
   // Reset status filter or section-7.3 sort rules if 7.3 was turned off
   useEffect(() => {
-    if (!includeSection73 && statusFilter === 'diff_support_neg') {
-      setStatusFilter('all');
+    if (!includeSection73 && extraStatusFilter === 'diff_support_neg') {
+      setExtraStatusFilter(null);
     }
     if (!includeSection73) {
       setSortRules((prev) => {
@@ -357,7 +401,7 @@ export function OverallMeetingView({
         return filtered.length > 0 ? filtered : DEFAULT_SORT_RULES;
       });
     }
-  }, [includeSection73, statusFilter]);
+  }, [includeSection73, extraStatusFilter]);
 
   // Exit fullscreen cleanly on Escape (unless inline input is actively editing)
   useEffect(() => {
@@ -579,6 +623,39 @@ export function OverallMeetingView({
     return groupOverallSchools(computedAll);
   }, [records, simOverrides, includeSection73, applySection73Criteria]);
 
+  const unitCriteriaCounts = useMemo(() => {
+    let surplus = 0;
+    let deficit = 0;
+    let balanced = 0;
+    let surplusTeacher = 0;
+    let deficitTeacher = 0;
+    let overallSurplus = 0;
+    let overallDeficit = 0;
+    for (const unit of groupedUnits) {
+      const item = getUnitDisplayItem(unit);
+      if (item.diffTotal > 0) surplus += 1;
+      else if (item.diffTotal < 0) deficit += 1;
+      else balanced += 1;
+      if (item.diffTeacher > 0) surplusTeacher += 1;
+      else if (item.diffTeacher < 0) deficitTeacher += 1;
+      const overallVal = includeSection73
+        ? item.diffTotal + item.diffSupport
+        : item.diffTotal + item.supplementTotal;
+      if (overallVal > 0) overallSurplus += 1;
+      else if (overallVal < 0) overallDeficit += 1;
+    }
+    return {
+      total: groupedUnits.length,
+      surplus,
+      deficit,
+      balanced,
+      surplus_teacher: surplusTeacher,
+      deficit_teacher: deficitTeacher,
+      overall_surplus: overallSurplus,
+      overall_deficit: overallDeficit,
+    };
+  }, [groupedUnits, includeSection73]);
+
   // 2) กรองและเรียงลำดับโดยใช้ค่าที่รวมโรงเรียนหลัก+สาขาแล้ว
   const filteredAndSortedUnits = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -599,17 +676,26 @@ export function OverallMeetingView({
             unit.kind === 'group' ? [unit.combined, unit.main, ...unit.branches] : [item];
           if (!unitMembers.some(matchesSearch)) return false;
         }
-        if (statusFilter === 'has_branch') {
+        if (extraStatusFilter === 'has_branch') {
           return unit.kind === 'group' || relatedBranchCodes.has(item.schoolCode);
         }
-        if (statusFilter === 'diff_admin_neg') return item.diffAdmin < 0;
-        if (statusFilter === 'diff_teacher_neg') return item.diffTeacher < 0;
-        if (statusFilter === 'diff_teacher_pos') return item.diffTeacher > 0;
-        if (statusFilter === 'vacant_teacher') return item.vacantTeacher > 0;
-        if (statusFilter === 'has_supplement') return item.supplementTotal > 0;
-        if (statusFilter === 'diff_support_neg') return item.diffSupport < 0;
-        if (statusFilter === 'reality_neg') return item.realityTotal < 0;
-        return true;
+        if (extraStatusFilter === 'diff_admin_neg') return item.diffAdmin < 0;
+        if (extraStatusFilter === 'vacant_teacher') return item.vacantTeacher > 0;
+        if (extraStatusFilter === 'has_supplement') return item.supplementTotal > 0;
+        if (extraStatusFilter === 'diff_support_neg') return item.diffSupport < 0;
+        if (extraStatusFilter === 'reality_neg') return item.realityTotal < 0;
+
+        const overallTotal = includeSection73
+          ? item.diffTotal + item.diffSupport
+          : item.diffTotal + item.supplementTotal;
+        return matchesCriteriaFilterValues(
+          {
+            diffTotal: item.diffTotal,
+            diffTeacher: item.diffTeacher,
+            overallTotal,
+          },
+          selectedCriteriaFilter
+        );
       })
       .sort((ua, ub) => {
         const a = getUnitDisplayItem(ua);
@@ -629,7 +715,15 @@ export function OverallMeetingView({
         }
         return a.seqNo - b.seqNo;
       });
-  }, [groupedUnits, search, statusFilter, relatedBranchCodes, sortRules]);
+  }, [
+    groupedUnits,
+    search,
+    extraStatusFilter,
+    selectedCriteriaFilter,
+    includeSection73,
+    relatedBranchCodes,
+    sortRules,
+  ]);
 
   // 3) แปลงเป็นแถวสำหรับแสดงผล (คงปุ่ม + ขยายดูสาขาไว้เสมอในทุกการเรียง/กรอง)
   const {
@@ -996,7 +1090,9 @@ export function OverallMeetingView({
     setExportingExcel(true);
     try {
       const statusLabel =
-        statusOptions.find((s) => s.value === statusFilter)?.label ?? 'ทุกสถานะ';
+        CRITERIA_FILTER_OPTIONS.find((s) => s.value === statusFilter)?.label ??
+        extraStatusOptions.find((s) => s.value === statusFilter)?.label ??
+        'ทุกสถานะ';
       await exportOverallStaffingExcel(displayRows, computedSchools, {
         periodLabel,
         buddhistYear,
@@ -1356,6 +1452,62 @@ export function OverallMeetingView({
         {/* Filters & Table Appearance Bar */}
         {showFilters && (
           <div className="space-y-2.5">
+            {/* Quick Criteria Selection (แม่+สาขา รวมแล้ว) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 text-xs font-medium text-[#374151]">
+                  เลือกสถานะเทียบเกณฑ์ (กลุ่มแม่+สาขา):
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleQuickCriteriaClick('all')}
+                  className={`rounded border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    extraStatusFilter === null && selectedCriteriaFilter === 'all'
+                      ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white'
+                      : 'border-[#D1D5DB] bg-white text-[#374151] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  ทั้งหมด ({formatNumber(unitCriteriaCounts.total)})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleQuickCriteriaClick('surplus')}
+                  className={`rounded border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    extraStatusFilter === null && selectedCriteriaFilter === 'surplus'
+                      ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                      : 'border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E] hover:bg-[#CCFBF1]'
+                  }`}
+                >
+                  เกินเกณฑ์ ({formatNumber(unitCriteriaCounts.surplus)})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleQuickCriteriaClick('deficit')}
+                  className={`rounded border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    extraStatusFilter === null && selectedCriteriaFilter === 'deficit'
+                      ? 'border-[#B91C1C] bg-[#B91C1C] text-white'
+                      : 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] hover:bg-[#FEE2E2]'
+                  }`}
+                >
+                  ต่ำกว่าเกณฑ์ ({formatNumber(unitCriteriaCounts.deficit)})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleQuickCriteriaClick('balanced')}
+                  className={`rounded border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    extraStatusFilter === null && selectedCriteriaFilter === 'balanced'
+                      ? 'border-[#374151] bg-[#374151] text-white'
+                      : 'border-[#D1D5DB] bg-white text-[#4B5563] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  พอดีเกณฑ์ ({formatNumber(unitCriteriaCounts.balanced)})
+                </button>
+              </div>
+              <span className="text-[11px] text-[#6B7280]">
+                คำนวณจากยอดรวมแม่+สาขาแล้ว · เชื่อมกับตัวกรองทั้งระบบ
+              </span>
+            </div>
+
             <div className="flex flex-col gap-2.5 xl:flex-row xl:items-center xl:justify-between">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative">
@@ -1404,14 +1556,31 @@ export function OverallMeetingView({
                 <select
                   aria-label="กรองตามสถานะ"
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                  onChange={(e) =>
+                    handleStatusSelectChange(e.target.value as StatusFilter)
+                  }
                   className="h-9 rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
                 >
-                  {statusOptions.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
+                  <optgroup label="กรองตามเกณฑ์ (เชื่อมทั้งระบบ)">
+                    {CRITERIA_FILTER_OPTIONS.map((opt) => {
+                      const countVal =
+                        opt.value === 'all'
+                          ? unitCriteriaCounts.total
+                          : unitCriteriaCounts[opt.value];
+                      return (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label} ({formatNumber(countVal)})
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                  <optgroup label="กรองเฉพาะตารางนี้">
+                    {extraStatusOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
 
                 <button

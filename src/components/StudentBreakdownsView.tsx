@@ -9,11 +9,20 @@ import {
   Upload,
 } from 'lucide-react';
 import type {
+  CriteriaStatusFilter,
   SchoolStaffingRecord,
   SchoolStudentBreakdown,
   SupabaseStatus,
 } from '../types/staffing';
-import { formatNumber } from '../utils/formatters';
+import {
+  CRITERIA_FILTER_OPTIONS,
+  computeCriteriaStatusCounts,
+  getCriteriaCountForFilter,
+  getCriteriaFilterLabel,
+  isCriteriaStatusFilter,
+  matchesCriteriaFilter,
+} from '../utils/criteriaFilter';
+import { formatNumber, formatSigned, getDiffLabel, getDiffToneClass } from '../utils/formatters';
 import { normalizeSchoolName } from '../utils/schoolmisParser';
 import { exportStudentBreakdownExcel } from '../utils/studentBreakdownExcelExport';
 
@@ -53,6 +62,8 @@ interface StudentBreakdownsViewProps {
   mode: 'supabase' | 'preview';
   supabaseStatus: SupabaseStatus | null;
   loading?: boolean;
+  selectedCriteriaFilter?: CriteriaStatusFilter;
+  onSelectCriteriaFilter?: (filter: CriteriaStatusFilter) => void;
   onSelectSemester: (semester: string) => void;
   onOpenUploadStudents: () => void;
   onDeleteRecord: (id: string) => Promise<void>;
@@ -70,6 +81,8 @@ export function StudentBreakdownsView({
   mode,
   supabaseStatus,
   loading = false,
+  selectedCriteriaFilter = 'all',
+  onSelectCriteriaFilter,
   onSelectSemester,
   onOpenUploadStudents,
   onDeleteRecord,
@@ -116,12 +129,22 @@ export function StudentBreakdownsView({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
   }, [records, staffingByCode, staffingByName]);
 
+  const criteriaCounts = useMemo(
+    () => computeCriteriaStatusCounts(staffingRecords),
+    [staffingRecords]
+  );
+
   const filteredRecords = useMemo(() => {
     const q = search.trim().toLowerCase();
     return records.filter((r) => {
       const match = findStaffingMatch(r);
       if (districtFilter !== 'all' && match?.district !== districtFilter) {
         return false;
+      }
+      if (selectedCriteriaFilter !== 'all') {
+        if (!match || !matchesCriteriaFilter(match, selectedCriteriaFilter)) {
+          return false;
+        }
       }
       if (!q) return true;
       const fullSchoolName = r.school_name.startsWith('โรงเรียน')
@@ -130,7 +153,7 @@ export function StudentBreakdownsView({
       const haystack = `${r.school_code} ${match?.school_code ?? ''} ${r.school_name} ${fullSchoolName} ${match?.subdistrict ?? ''} ${match?.district ?? ''}`.toLowerCase();
       return haystack.includes(q);
     });
-  }, [records, search, districtFilter, staffingByCode, staffingByName]);
+  }, [records, search, districtFilter, selectedCriteriaFilter, staffingByCode, staffingByName]);
 
   const visibleGradeCols = useMemo(
     () =>
@@ -394,7 +417,7 @@ export function StudentBreakdownsView({
 
         {/* Filters Row */}
         <div className="mt-4 grid grid-cols-1 gap-3 border-t border-[#F3F4F6] pt-4 lg:grid-cols-12">
-          <div className="lg:col-span-4">
+          <div className="lg:col-span-3">
             <div className="relative h-10">
               <Search
                 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]"
@@ -404,7 +427,7 @@ export function StudentBreakdownsView({
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="ค้นหาชื่อโรงเรียน รหัสโรงเรียน หรือตำบล..."
+                placeholder="ค้นหาชื่อโรงเรียน รหัส หรือตำบล..."
                 className="h-10 w-full rounded-md border border-[#D1D5DB] bg-white pl-9 pr-3 text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#1E3A8A] focus:outline-none"
               />
             </div>
@@ -444,7 +467,39 @@ export function StudentBreakdownsView({
             </select>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 lg:col-span-4 lg:justify-end">
+          {onSelectCriteriaFilter && (
+            <div className="lg:col-span-2">
+              <select
+                aria-label="กรองตามสถานะเกณฑ์"
+                value={selectedCriteriaFilter}
+                onChange={(e) => {
+                  if (isCriteriaStatusFilter(e.target.value)) {
+                    onSelectCriteriaFilter(e.target.value);
+                  }
+                }}
+                className={`h-10 w-full rounded-md border px-2.5 text-sm focus:border-[#1E3A8A] focus:outline-none ${
+                  selectedCriteriaFilter !== 'all'
+                    ? 'border-[#1E3A8A] bg-[#EFF6FF] font-medium text-[#1E3A8A]'
+                    : 'border-[#D1D5DB] bg-white text-[#111827]'
+                }`}
+              >
+                {CRITERIA_FILTER_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.shortLabel}
+                    {staffingRecords.length > 0
+                      ? ` (${formatNumber(getCriteriaCountForFilter(criteriaCounts, opt.value))})`
+                      : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 lg:justify-end ${
+              onSelectCriteriaFilter ? 'lg:col-span-3' : 'lg:col-span-5'
+            }`}
+          >
             <div
               role="group"
               aria-label="กรองช่วงชั้น"
@@ -482,6 +537,23 @@ export function StudentBreakdownsView({
             </label>
           </div>
         </div>
+
+        {selectedCriteriaFilter !== 'all' && onSelectCriteriaFilter && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2 text-xs text-[#1E3A8A]">
+            <span>
+              กำลังกรองข้อมูลตามเกณฑ์ทั้งระบบ:{' '}
+              <strong>{getCriteriaFilterLabel(selectedCriteriaFilter)}</strong> (แสดง{' '}
+              {formatNumber(filteredRecords.length)} แห่ง)
+            </span>
+            <button
+              type="button"
+              onClick={() => onSelectCriteriaFilter('all')}
+              className="font-semibold underline hover:text-[#1E40AF]"
+            >
+              แสดงทุกโรงเรียน
+            </button>
+          </div>
+        )}
 
         {feedback && (
           <div
@@ -591,7 +663,11 @@ export function StudentBreakdownsView({
                             {match ? (
                               <span>
                                 {' '}
-                                · ต.{match.subdistrict} อ.{match.district}
+                                · ต.{match.subdistrict} อ.{match.district} ·{' '}
+                                <span className={`font-medium ${getDiffToneClass(match.diff_total)}`}>
+                                  {getDiffLabel(match.diff_total)}
+                                  {match.diff_total !== 0 ? ` ${formatSigned(match.diff_total)}` : ''}
+                                </span>
                               </span>
                             ) : null}
                             {selectedSemester === 'all' && (

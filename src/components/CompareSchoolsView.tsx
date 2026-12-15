@@ -10,7 +10,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { SchoolStaffingRecord } from '../types/staffing';
+import type { CriteriaStatusFilter, SchoolStaffingRecord } from '../types/staffing';
+import {
+  CRITERIA_FILTER_OPTIONS,
+  getCriteriaCountForFilter,
+  isCriteriaStatusFilter,
+  matchesCriteriaFilter,
+  type CriteriaStatusCounts,
+} from '../utils/criteriaFilter';
 import {
   formatDeficitPositionsText,
   formatNumber,
@@ -31,9 +38,13 @@ import {
 
 interface CompareSchoolsViewProps {
   allRecords: SchoolStaffingRecord[];
+  filteredRecords?: SchoolStaffingRecord[];
   districts: string[];
   selectedDistrict: string;
   onSelectDistrict: (district: string) => void;
+  selectedCriteriaFilter?: CriteriaStatusFilter;
+  onSelectCriteriaFilter?: (filter: CriteriaStatusFilter) => void;
+  criteriaCounts?: CriteriaStatusCounts;
   selectedSchoolCodes: string[];
   onChangeSelectedCodes: (codes: string[]) => void;
   periodLabel: string;
@@ -43,9 +54,13 @@ const MAX_COMPARE_SCHOOLS = 6;
 
 export function CompareSchoolsView({
   allRecords,
+  filteredRecords,
   districts,
   selectedDistrict,
   onSelectDistrict,
+  selectedCriteriaFilter = 'all',
+  onSelectCriteriaFilter,
+  criteriaCounts,
   selectedSchoolCodes,
   onChangeSelectedCodes,
   periodLabel,
@@ -84,11 +99,14 @@ export function CompareSchoolsView({
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const selectedSet = new Set(selectedSchoolCodes);
-    const pool = allRecords.filter((r) => {
-      if (selectedSet.has(r.school_code)) return false;
-      if (selectedDistrict !== 'all' && r.district !== selectedDistrict) return false;
-      return true;
-    });
+    const sourcePool =
+      filteredRecords ??
+      allRecords.filter(
+        (r) =>
+          (selectedDistrict === 'all' || r.district === selectedDistrict) &&
+          matchesCriteriaFilter(r, selectedCriteriaFilter)
+      );
+    const pool = sourcePool.filter((r) => !selectedSet.has(r.school_code));
     if (!q) return pool.slice(0, 8);
     return pool
       .filter((r) =>
@@ -97,7 +115,14 @@ export function CompareSchoolsView({
           .includes(q)
       )
       .slice(0, 12);
-  }, [allRecords, searchQuery, selectedSchoolCodes, selectedDistrict]);
+  }, [
+    allRecords,
+    filteredRecords,
+    searchQuery,
+    selectedSchoolCodes,
+    selectedDistrict,
+    selectedCriteriaFilter,
+  ]);
 
   const chartData = useMemo(
     () =>
@@ -202,7 +227,11 @@ export function CompareSchoolsView({
                   {s.school_name}
                 </p>
                 <p className="mt-0.5 text-[13px] text-[#6B7280]">
-                  อ.{s.district} · {s.school_size}
+                  อ.{s.district} · {s.school_size} ·{' '}
+                  <span className={`font-medium ${getDiffToneClass(s.diff_total)}`}>
+                    {getDiffLabel(s.diff_total)}
+                    {s.diff_total !== 0 ? ` ${formatSigned(s.diff_total)}` : ''}
+                  </span>
                 </p>
               </div>
               <button
@@ -235,6 +264,32 @@ export function CompareSchoolsView({
                 />
               </div>
 
+              {onSelectCriteriaFilter && (
+                <select
+                  aria-label="กรองตามเกณฑ์สำหรับเลือกโรงเรียนเปรียบเทียบ"
+                  value={selectedCriteriaFilter}
+                  onChange={(e) => {
+                    if (isCriteriaStatusFilter(e.target.value)) {
+                      onSelectCriteriaFilter(e.target.value);
+                    }
+                  }}
+                  className={`h-10 rounded-md border px-3 text-sm focus:border-[#1E3A8A] focus:outline-none ${
+                    selectedCriteriaFilter !== 'all'
+                      ? 'border-[#1E3A8A] bg-[#EFF6FF] font-medium text-[#1E3A8A]'
+                      : 'border-[#D1D5DB] bg-white text-[#111827]'
+                  }`}
+                >
+                  {CRITERIA_FILTER_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.shortLabel}
+                      {criteriaCounts
+                        ? ` (${formatNumber(getCriteriaCountForFilter(criteriaCounts, opt.value))})`
+                        : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               <select
                 aria-label="กรองตามอำเภอสำหรับเลือกโรงเรียนเปรียบเทียบ"
                 value={selectedDistrict}
@@ -250,26 +305,46 @@ export function CompareSchoolsView({
               </select>
             </div>
 
-            <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              {searchResults.map((r) => (
-                <button
-                  key={r.school_code}
-                  type="button"
-                  onClick={() => addSchool(r.school_code)}
-                  className="flex items-center justify-between gap-2 rounded-md border border-[#E5E7EB] bg-white px-3 py-2.5 text-left transition-colors hover:border-[#1E3A8A] hover:bg-[#F8FAFC]"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-[#111827]">
-                      {r.school_name}
-                    </p>
-                    <p className="truncate text-[13px] text-[#6B7280]">
-                      อ.{r.district} · {r.school_size} · นร. {formatNumber(r.students_count)}
-                    </p>
-                  </div>
-                  <Plus className="h-4 w-4 shrink-0 text-[#1E3A8A]" aria-hidden="true" />
-                </button>
-              ))}
-            </div>
+            {searchResults.length === 0 ? (
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-[#D1D5DB] bg-[#F9FAFB] px-4 py-3 text-xs text-[#6B7280]">
+                <span>ไม่พบโรงเรียนที่ตรงกับเงื่อนไขการกรองที่เลือก (หรือเลือกครบทั้งหมดแล้ว)</span>
+                {selectedCriteriaFilter !== 'all' && onSelectCriteriaFilter && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectCriteriaFilter('all')}
+                    className="font-medium text-[#1E3A8A] hover:underline"
+                  >
+                    แสดงทุกเกณฑ์
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                {searchResults.map((r) => (
+                  <button
+                    key={r.school_code}
+                    type="button"
+                    onClick={() => addSchool(r.school_code)}
+                    className="flex items-center justify-between gap-2 rounded-md border border-[#E5E7EB] bg-white px-3 py-2.5 text-left transition-colors hover:border-[#1E3A8A] hover:bg-[#F8FAFC]"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-[#111827]">
+                        {r.school_name}
+                      </p>
+                      <p className="truncate text-[13px] text-[#6B7280]">
+                        อ.{r.district} ·{' '}
+                        <span className={`font-medium ${getDiffToneClass(r.diff_total)}`}>
+                          {getDiffLabel(r.diff_total)}
+                          {r.diff_total !== 0 ? ` ${formatSigned(r.diff_total)}` : ''}
+                        </span>{' '}
+                        · นร. {formatNumber(r.students_count)}
+                      </p>
+                    </div>
+                    <Plus className="h-4 w-4 shrink-0 text-[#1E3A8A]" aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </section>
