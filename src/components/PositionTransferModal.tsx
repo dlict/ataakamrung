@@ -18,7 +18,9 @@ import {
   type TransferPositionType,
 } from '../utils/overallStaffingModel';
 import {
+  buildOutgoingTransferLookup,
   doesPositionMatchTransferType,
+  findOutgoingTransferForItem,
   type SchoolPositionItem,
 } from '../utils/positionNumbersModel';
 
@@ -127,6 +129,7 @@ export function PositionTransferModal({
   const [positionType, setPositionType] = useState<TransferPositionType>('vacant_teacher');
   const [quantity, setQuantity] = useState(1);
   const [selectedPosNos, setSelectedPosNos] = useState<string[]>([]);
+  const [posFilterQuery, setPosFilterQuery] = useState('');
   const [customPosNosInput, setCustomPosNosInput] = useState('');
   const [note, setNote] = useState('');
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
@@ -184,24 +187,18 @@ export function PositionTransferModal({
     return { deficitDestinations: deficit, otherDestinations: others };
   }, [schools, fromCode, toSearch, positionType]);
 
-  // Track position numbers already transferred out per school in this period
-  const alreadyTransferredBySchool = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const t of transfers) {
-      const set = map.get(t.fromSchoolCode) ?? new Set<string>();
-      for (const p of t.positionNumbers ?? []) {
-        set.add(p.trim());
-      }
-      map.set(t.fromSchoolCode, set);
-    }
-    return map;
-  }, [transfers]);
+  // Track position numbers & directPayNos already transferred out per school in this period
+  const outgoingLookup = useMemo(
+    () => buildOutgoingTransferLookup(transfers),
+    [transfers]
+  );
 
   // Initialize selections when modal opens
   useEffect(() => {
     if (!isOpen) return;
     setFromSearch('');
     setToSearch('');
+    setPosFilterQuery('');
     setNote('');
     setCustomPosNosInput('');
     setConfirmClearAll(false);
@@ -221,10 +218,10 @@ export function PositionTransferModal({
           ? initialPositionType
           : pickDefaultPositionType(preferredSource);
       setPositionType(nextPos);
-      const usedSet = alreadyTransferredBySchool.get(preferredSource.schoolCode);
-      const cleanInitNos = (initialPositionNumbers ?? []).filter(
-        (n) => n.trim() && !usedSet?.has(n.trim())
-      );
+      const cleanInitNos = (initialPositionNumbers ?? []).filter((n) => {
+        const clean = n.trim();
+        return Boolean(clean && !outgoingLookup.has(`${preferredSource.schoolCode}::pos::${clean}`));
+      });
       setSelectedPosNos(cleanInitNos);
       setQuantity(Math.max(1, cleanInitNos.length));
 
@@ -243,7 +240,7 @@ export function PositionTransferModal({
           )[0] || schools.find((s) => s.schoolCode !== preferredSource.schoolCode);
       setToCode(defaultDest?.schoolCode ?? '');
     }
-  }, [isOpen, initialFromCode, initialPositionType, initialPositionNumbers, schoolByCode, schools, alreadyTransferredBySchool]);
+  }, [isOpen, initialFromCode, initialPositionType, initialPositionNumbers, schoolByCode, schools, outgoingLookup]);
 
   const fromSchool = schoolByCode.get(fromCode);
   const toSchool = schoolByCode.get(toCode);
@@ -256,6 +253,22 @@ export function PositionTransferModal({
     );
   }, [fromCode, positionNumbers, positionType]);
 
+  const filteredRegisteredPositions = useMemo(() => {
+    const q = posFilterQuery.trim().toLowerCase();
+    if (!q) return matchingRegisteredPositions;
+    return matchingRegisteredPositions.filter((p) =>
+      `${p.positionNo} ${p.directPayNo ?? ''} ${p.positionTitle} ${p.academicRank ?? ''} ${p.majorSubject}`.toLowerCase().includes(q)
+    );
+  }, [matchingRegisteredPositions, posFilterQuery]);
+
+  const availableRegisteredCount = useMemo(
+    () =>
+      matchingRegisteredPositions.filter(
+        (p) => !findOutgoingTransferForItem(outgoingLookup, p)
+      ).length,
+    [matchingRegisteredPositions, outgoingLookup]
+  );
+
   // Keep valid positionType & quantity when source changes
   function handleChangeSource(nextCode: string) {
     setFromCode(nextCode);
@@ -263,6 +276,7 @@ export function PositionTransferModal({
     const nextPos = pickDefaultPositionType(nextSource);
     setPositionType(nextPos);
     setSelectedPosNos([]);
+    setPosFilterQuery('');
     setCustomPosNosInput('');
     setQuantity(1);
     if (toCode === nextCode) {
@@ -274,6 +288,7 @@ export function PositionTransferModal({
   function handleChangePositionType(nextPos: TransferPositionType) {
     setPositionType(nextPos);
     setSelectedPosNos([]);
+    setPosFilterQuery('');
     const avail = getAvailableForPosition(fromSchool, nextPos);
     setQuantity((prev) => Math.max(1, Math.min(avail || 1, prev)));
   }
@@ -281,7 +296,11 @@ export function PositionTransferModal({
   function toggleRegisteredPositionNo(posNo: string) {
     setSelectedPosNos((prev) => {
       if (prev.includes(posNo)) {
-        return prev.filter((x) => x !== posNo);
+        const next = prev.filter((x) => x !== posNo);
+        if (next.length > 0) {
+          setQuantity(next.length);
+        }
+        return next;
       }
       if (maxAvailable > 0 && prev.length >= maxAvailable) {
         return prev;
@@ -368,6 +387,18 @@ export function PositionTransferModal({
       .map((s) => s.trim())
       .filter(Boolean);
     const combinedPosNos = Array.from(new Set([...selectedPosNos, ...manualNos]));
+    const payByPos = new Map(
+      matchingRegisteredPositions
+        .filter((p) => p.directPayNo && p.directPayNo.trim())
+        .map((p) => [p.positionNo.trim(), p.directPayNo!.trim()])
+    );
+    const combinedDirectPayNos = Array.from(
+      new Set(
+        combinedPosNos
+          .map((posNo) => payByPos.get(posNo.trim()))
+          .filter((v): v is string => Boolean(v))
+      )
+    );
     onCreateTransfer({
       fromSchoolCode: fromSchool.schoolCode,
       fromSchoolName: fromSchool.schoolName,
@@ -376,6 +407,7 @@ export function PositionTransferModal({
       positionType,
       quantity: effectiveQty,
       ...(combinedPosNos.length > 0 ? { positionNumbers: combinedPosNos } : {}),
+      ...(combinedDirectPayNos.length > 0 ? { directPayNumbers: combinedDirectPayNos } : {}),
       note: note.trim(),
     });
     setNote('');
@@ -577,14 +609,14 @@ export function PositionTransferModal({
                 </p>
               )}
 
-              {/* 2.1 Optional Position Number Selection */}
+              {/* 2.1 Position Number Selection (Linked with ตำแหน่งเลขที่ Registry) */}
               <div className="space-y-2 rounded-md border border-[#E5E7EB] bg-white p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#111827]">
-                    ระบุเลขที่ตำแหน่งที่จะตัดโอน (ช่วยให้ตรวจสอบได้ถูกต้อง)
+                    ระบุตำแหน่งเลขที่ที่จะตัดโอน (เชื่อมกับทะเบียนตำแหน่งเลขที่)
                     {selectedPosNos.length > 0 && (
                       <span className="ml-1.5 text-[#1E3A8A]">
-                        · เลือกแล้ว {formatNumber(selectedPosNos.length)}/{formatNumber(effectiveQty)} เลขที่
+                        · เลือกแล้ว {formatNumber(selectedPosNos.length)}/{formatNumber(effectiveQty)} อัตรา
                       </span>
                     )}
                   </span>
@@ -597,66 +629,82 @@ export function PositionTransferModal({
                       }}
                       className="text-xs font-medium text-[#1E3A8A] hover:underline whitespace-nowrap shrink-0"
                     >
-                      จัดการทะเบียนเลขที่ตำแหน่ง →
+                      จัดการทะเบียนตำแหน่งเลขที่ →
                     </button>
                   )}
                 </div>
 
                 {matchingRegisteredPositions.length > 0 ? (
-                  <div className="max-h-32 overflow-y-auto rounded border border-[#E5E7EB] divide-y divide-[#F3F4F6]">
-                    {matchingRegisteredPositions.map((pos) => {
-                      const alreadyUsed = alreadyTransferredBySchool
-                        .get(fromCode)
-                        ?.has(pos.positionNo.trim());
-                      const checked = selectedPosNos.includes(pos.positionNo);
-                      const disabled =
-                        Boolean(alreadyUsed) ||
-                        (!checked && maxAvailable > 0 && selectedPosNos.length >= maxAvailable);
-                      return (
-                        <label
-                          key={pos.id}
-                          className={`flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs ${
-                            alreadyUsed
-                              ? 'bg-[#F9FAFB] text-[#9CA3AF] cursor-not-allowed'
-                              : checked
-                                ? 'bg-[#EFF6FF] text-[#1E3A8A] cursor-pointer'
-                                : 'hover:bg-[#F9FAFB] cursor-pointer text-[#374151]'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2 min-w-0">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              disabled={disabled}
-                              onChange={() => toggleRegisteredPositionNo(pos.positionNo)}
-                              className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
-                            />
-                            <span className="font-mono-num font-semibold shrink-0">
-                              {pos.positionNo}
+                  <div className="space-y-1.5">
+                    {matchingRegisteredPositions.length > 5 && (
+                      <input
+                        type="search"
+                        value={posFilterQuery}
+                        onChange={(e) => setPosFilterQuery(e.target.value)}
+                        placeholder="กรองด้วยตำแหน่งเลขที่ จ.18, เลขที่จ่ายตรง 7 หลัก, อันดับ คศ...."
+                        className="h-8 w-full rounded border border-[#D1D5DB] bg-[#F9FAFB] px-2.5 text-xs text-[#111827] focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+                      />
+                    )}
+                    <div className="max-h-36 overflow-y-auto rounded border border-[#E5E7EB] divide-y divide-[#F3F4F6]">
+                      {filteredRegisteredPositions.map((pos) => {
+                        const existingTx = findOutgoingTransferForItem(outgoingLookup, pos);
+                        const alreadyUsed = Boolean(existingTx);
+                        const checked = selectedPosNos.includes(pos.positionNo);
+                        const disabled =
+                          alreadyUsed ||
+                          (!checked && maxAvailable > 0 && selectedPosNos.length >= maxAvailable);
+                        return (
+                          <label
+                            key={pos.id}
+                            className={`flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs ${
+                              alreadyUsed
+                                ? 'bg-[#F9FAFB] text-[#9CA3AF] cursor-not-allowed'
+                                : checked
+                                  ? 'bg-[#EFF6FF] text-[#1E3A8A] cursor-pointer'
+                                  : 'hover:bg-[#F9FAFB] cursor-pointer text-[#374151]'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={disabled}
+                                onChange={() => toggleRegisteredPositionNo(pos.positionNo)}
+                                className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
+                              />
+                              <span className="font-mono-num font-semibold shrink-0">
+                                {pos.positionNo}
+                              </span>
+                              {pos.directPayNo && (
+                                <span className="font-mono-num text-[11px] text-[#4B5563] shrink-0">
+                                  (จ่ายตรง {pos.directPayNo})
+                                </span>
+                              )}
+                              <span className="truncate text-[#6B7280]">
+                                {pos.holderName || pos.positionTitle}
+                                {pos.academicRank ? ` · ${pos.academicRank}` : ''}
+                                {pos.majorSubject ? ` · ${pos.majorSubject}` : ''}
+                              </span>
                             </span>
-                            {pos.directPayNo && (
-                              <span className="font-mono-num text-[11px] text-[#4B5563] shrink-0">
-                                (จ่ายตรง {pos.directPayNo})
+                            {existingTx && (
+                              <span className="shrink-0 text-[11px] font-medium text-[#B45309]">
+                                ตัดโอนแล้ว → {existingTx.toSchoolName}
                               </span>
                             )}
-                            <span className="truncate text-[#6B7280]">
-                              {pos.holderName || pos.positionTitle}
-                              {pos.academicRank ? ` · ${pos.academicRank}` : ''}
-                              {pos.majorSubject ? ` · ${pos.majorSubject}` : ''}
-                            </span>
-                          </span>
-                          {alreadyUsed && (
-                            <span className="shrink-0 text-[11px] font-medium text-[#B45309]">
-                              ตัดโอนแล้ว
-                            </span>
-                          )}
-                        </label>
-                      );
-                    })}
+                          </label>
+                        );
+                      })}
+                    </div>
+                    {availableRegisteredCount > 0 &&
+                      selectedPosNos.length !== effectiveQty && (
+                        <p className="text-[11px] text-[#B45309]">
+                          แนะนำ: เลือกตำแหน่งเลขที่ด้านบนให้ตรงกับจำนวน {formatNumber(effectiveQty)} อัตรา (เลือกแล้ว {formatNumber(selectedPosNos.length)} เลขที่) เพื่อให้อ้างอิงตรงกันทั้งสองหน้า
+                        </p>
+                      )}
                   </div>
                 ) : (
                   <p className="text-[11px] text-[#6B7280]">
-                    โรงเรียนต้นทางยังไม่ได้ลงทะเบียนเลขที่ตำแหน่งหมวด &ldquo;{TRANSFER_POSITION_LABELS[positionType]}&rdquo; (สามารถพิมพ์เลขที่ตำแหน่งด้านล่าง หรือไปเพิ่มในเมนูเลขที่ตำแหน่งได้)
+                    โรงเรียนต้นทางยังไม่ได้บันทึกตำแหน่งเลขที่หมวด &ldquo;{TRANSFER_POSITION_LABELS[positionType]}&rdquo; (สามารถพิมพ์ตำแหน่งเลขที่ด้านล่าง หรือไปเพิ่มในหน้าตำแหน่งเลขที่ได้)
                   </p>
                 )}
 
@@ -664,7 +712,7 @@ export function PositionTransferModal({
                   type="text"
                   value={customPosNosInput}
                   onChange={(e) => setCustomPosNosInput(e.target.value)}
-                  placeholder="หรือพิมพ์เลขที่ตำแหน่งเพิ่มเติม (คั่นด้วย , เช่น อ 5801-0012, อ 5801-0015)"
+                  placeholder="หรือพิมพ์ตำแหน่งเลขที่เพิ่มเติม (คั่นด้วย , เช่น 46499, 46501)"
                   className="h-8 w-full rounded border border-[#D1D5DB] bg-[#F9FAFB] px-2.5 font-mono-num text-xs text-[#111827] placeholder:font-sans focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
                 />
               </div>
@@ -906,8 +954,13 @@ export function PositionTransferModal({
                         </div>
                         {t.positionNumbers && t.positionNumbers.length > 0 && (
                           <div className="font-mono-num text-[11px] text-[#374151]">
-                            <span className="font-sans font-medium text-[#4B5563]">เลขที่ตำแหน่ง:</span>{' '}
+                            <span className="font-sans font-medium text-[#4B5563]">ตำแหน่งเลขที่:</span>{' '}
                             {t.positionNumbers.join(', ')}
+                            {t.directPayNumbers && t.directPayNumbers.length > 0 && (
+                              <span className="text-[#6B7280]">
+                                {' '}(จ่ายตรง {t.directPayNumbers.join(', ')})
+                              </span>
+                            )}
                           </div>
                         )}
 

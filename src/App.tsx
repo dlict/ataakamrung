@@ -910,10 +910,14 @@ export default function App() {
             id,
             createdAt: new Date().toISOString(),
           };
-          const posNoText =
-            payload.positionNumbers && payload.positionNumbers.length > 0
-              ? ` [เลขที่ ${payload.positionNumbers.join(', ')}]`
-              : '';
+          const posParts: string[] = [];
+          if (payload.positionNumbers && payload.positionNumbers.length > 0) {
+            posParts.push(`ตำแหน่งเลขที่ ${payload.positionNumbers.join(', ')}`);
+          }
+          if (payload.directPayNumbers && payload.directPayNumbers.length > 0) {
+            posParts.push(`จ่ายตรง ${payload.directPayNumbers.join(', ')}`);
+          }
+          const posNoText = posParts.length > 0 ? ` [${posParts.join(' · ')}]` : '';
           persistPeriodTransfersFromRegistry([...periodTransfers, nextItem], {
             action_type: 'position_transfer',
             school_code: payload.fromSchoolCode,

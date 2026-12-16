@@ -10,6 +10,7 @@ import {
   Database,
   Edit3,
   FileSpreadsheet,
+  Hash,
   History,
   ListOrdered,
   Maximize2,
@@ -1127,10 +1128,15 @@ export function OverallMeetingView({
     if (Number.isFinite(parsed) && parsed >= 0) {
       const rec = records.find((r) => r.school_code === editingCell.schoolCode);
       const computedPrev = rec
-        ? computeOverallSchool(rec, simOverrides[rec.school_code], {
-            includeSection73,
-            applySection73Criteria,
-          })
+        ? computeOverallSchool(
+            rec,
+            simOverrides[rec.school_code],
+            {
+              includeSection73,
+              applySection73Criteria,
+            },
+            transferAdjMap.get(rec.school_code)
+          )
         : null;
       const prevMap: Partial<Record<EditableField, number>> = computedPrev
         ? {
@@ -1195,10 +1201,14 @@ export function OverallMeetingView({
     };
     hasStateEditsRef.current = true;
     onTransfersChange([...transfers, nextItem]);
-    const posNoText =
-      payload.positionNumbers && payload.positionNumbers.length > 0
-        ? ` [เลขที่ ${payload.positionNumbers.join(', ')}]`
-        : '';
+    const posParts: string[] = [];
+    if (payload.positionNumbers && payload.positionNumbers.length > 0) {
+      posParts.push(`ตำแหน่งเลขที่ ${payload.positionNumbers.join(', ')}`);
+    }
+    if (payload.directPayNumbers && payload.directPayNumbers.length > 0) {
+      posParts.push(`จ่ายตรง ${payload.directPayNumbers.join(', ')}`);
+    }
+    const posNoText = posParts.length > 0 ? ` [${posParts.join(' · ')}]` : '';
     recordLog({
       action_type: 'position_transfer',
       school_code: payload.fromSchoolCode,
@@ -1267,10 +1277,14 @@ export function OverallMeetingView({
       const adj = transferAdjMap.get(code);
       if (adj) {
         for (const t of adj.outgoing) {
-          const posTxt =
-            t.positionNumbers && t.positionNumbers.length > 0
-              ? ` · เลขที่ ${t.positionNumbers.join(', ')}`
-              : '';
+          const parts: string[] = [];
+          if (t.positionNumbers && t.positionNumbers.length > 0) {
+            parts.push(`ตำแหน่งเลขที่ ${t.positionNumbers.join(', ')}`);
+          }
+          if (t.directPayNumbers && t.directPayNumbers.length > 0) {
+            parts.push(`จ่ายตรง ${t.directPayNumbers.join(', ')}`);
+          }
+          const posTxt = parts.length > 0 ? ` · ${parts.join(' / ')}` : '';
           transferLines.push({
             id: `out-${t.id}`,
             dir: 'out',
@@ -1279,10 +1293,14 @@ export function OverallMeetingView({
           });
         }
         for (const t of adj.incoming) {
-          const posTxt =
-            t.positionNumbers && t.positionNumbers.length > 0
-              ? ` · เลขที่ ${t.positionNumbers.join(', ')}`
-              : '';
+          const parts: string[] = [];
+          if (t.positionNumbers && t.positionNumbers.length > 0) {
+            parts.push(`ตำแหน่งเลขที่ ${t.positionNumbers.join(', ')}`);
+          }
+          if (t.directPayNumbers && t.directPayNumbers.length > 0) {
+            parts.push(`จ่ายตรง ${t.directPayNumbers.join(', ')}`);
+          }
+          const posTxt = parts.length > 0 ? ` · ${parts.join(' / ')}` : '';
           transferLines.push({
             id: `in-${t.id}`,
             dir: 'in',
@@ -1622,13 +1640,28 @@ export function OverallMeetingView({
               </span>
             </button>
 
+            {onOpenPositionRegistry && (
+              <button
+                type="button"
+                onClick={onOpenPositionRegistry}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3 text-xs sm:text-sm font-medium text-[#111827] transition-colors hover:bg-[#F9FAFB] whitespace-nowrap"
+              >
+                <Hash className="h-4 w-4 text-[#1E3A8A]" aria-hidden="true" />
+                <span>
+                  {positionNumbers.length > 0
+                    ? `ตำแหน่งเลขที่ (${formatNumber(positionNumbers.length)})`
+                    : 'ตำแหน่งเลขที่'}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setIsLogOpen(true)}
               className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3 text-xs sm:text-sm font-medium text-[#111827] transition-colors hover:bg-[#F9FAFB] whitespace-nowrap"
             >
               <History className="h-4 w-4 text-[#1E3A8A]" aria-hidden="true" />
-              <span>ประวัติ Log</span>
+              <span>บันทึกรายวัน</span>
             </button>
 
             <button

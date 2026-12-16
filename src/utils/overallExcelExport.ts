@@ -757,7 +757,7 @@ export async function exportOverallStaffingExcel(
       'โรงเรียนต้นทาง (โอนออก)',
       'โรงเรียนปลายทาง (รับโอน)',
       'ประเภทตำแหน่ง',
-      'เลขที่ตำแหน่ง',
+      'ตำแหน่งเลขที่ / จ่ายตรง',
       'จำนวน (อัตรา)',
       'หมายเหตุ / เหตุผล',
       'วันที่บันทึก',
@@ -786,14 +786,20 @@ export async function exportOverallStaffingExcel(
           return t.createdAt;
         }
       })();
-      const posNosText =
-        t.positionNumbers && t.positionNumbers.length > 0 ? t.positionNumbers.join(', ') : '—';
+      const posParts: string[] = [];
+      if (t.positionNumbers && t.positionNumbers.length > 0) {
+        posParts.push(t.positionNumbers.join(', '));
+      }
+      if (t.directPayNumbers && t.directPayNumbers.length > 0) {
+        posParts.push(`จ่ายตรง: ${t.directPayNumbers.join(', ')}`);
+      }
+      const posNosText = posParts.length > 0 ? posParts.join(' / ') : '—';
       const vals: Array<[ExcelJS.CellValue, 'left' | 'center']> = [
         [idx + 1, 'center'],
         [`${t.fromSchoolName} (${t.fromSchoolCode})`, 'left'],
         [`${t.toSchoolName} (${t.toSchoolCode})`, 'left'],
         [TRANSFER_POSITION_LABELS[t.positionType], 'center'],
-        [posNosText, t.positionNumbers && t.positionNumbers.length > 0 ? 'left' : 'center'],
+        [posNosText, posParts.length > 0 ? 'left' : 'center'],
         [t.quantity, 'center'],
         [t.note || '—', t.note ? 'left' : 'center'],
         [createdText, 'center'],

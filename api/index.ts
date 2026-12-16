@@ -916,6 +916,7 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
     positionType: string;
     quantity: number;
     positionNumbers?: string[];
+    directPayNumbers?: string[];
     note: string;
     createdAt: string;
   }> = [];
@@ -934,6 +935,12 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
       const positionNumbers = Array.isArray(obj.positionNumbers)
         ? obj.positionNumbers
             .map((p) => sanitizeText(p, 64))
+            .filter(Boolean)
+            .slice(0, 100)
+        : [];
+      const directPayNumbers = Array.isArray(obj.directPayNumbers)
+        ? obj.directPayNumbers
+            .map((p) => sanitizeText(p, 32))
             .filter(Boolean)
             .slice(0, 100)
         : [];
@@ -958,6 +965,7 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
         positionType,
         quantity,
         ...(positionNumbers.length > 0 ? { positionNumbers } : {}),
+        ...(directPayNumbers.length > 0 ? { directPayNumbers } : {}),
         note,
         createdAt,
       });
@@ -2141,8 +2149,8 @@ export function createApiApp(): Express {
       const periodId = sanitizeText(req.query.periodId, 64);
       const limitRaw = Number(req.query.limit);
       const limit = Number.isFinite(limitRaw)
-        ? Math.max(1, Math.min(300, Math.round(limitRaw)))
-        : 120;
+        ? Math.max(1, Math.min(1000, Math.round(limitRaw)))
+        : 500;
 
       const status = await checkSupabaseStatus();
       if (!status.tablesReady || !status.activityLogReady) {

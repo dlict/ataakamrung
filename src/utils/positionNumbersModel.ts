@@ -585,7 +585,7 @@ export function buildMissingJ18ScaffoldItems(
     'occupied',
     `ผอ-${record.school_code.slice(-4)}`,
     'ผู้อำนวยการสถานศึกษา',
-    'สร้างจากยอด จ.18 (กรุณาแก้ไขเป็นเลขที่ตำแหน่งจริง)'
+    'สร้างจากยอด จ.18 (กรุณาแก้ไขเป็นตำแหน่งเลขที่จริง)'
   );
   pushMissing(
     missingDirVac,
@@ -593,7 +593,7 @@ export function buildMissingJ18ScaffoldItems(
     'vacant',
     `ผอว่าง-${record.school_code.slice(-4)}`,
     'ผู้อำนวยการสถานศึกษา (ว่าง)',
-    'ตำแหน่งว่าง จ.18 (กรุณาแก้ไขเป็นเลขที่ตำแหน่งจริง)'
+    'ตำแหน่งว่าง จ.18 (กรุณาแก้ไขเป็นตำแหน่งเลขที่จริง)'
   );
 
   const missingDepOcc = Math.max(
@@ -612,7 +612,7 @@ export function buildMissingJ18ScaffoldItems(
     'occupied',
     `รองผอ-${record.school_code.slice(-4)}`,
     'รองผู้อำนวยการสถานศึกษา',
-    'สร้างจากยอด จ.18 (กรุณาแก้ไขเป็นเลขที่ตำแหน่งจริง)'
+    'สร้างจากยอด จ.18 (กรุณาแก้ไขเป็นตำแหน่งเลขที่จริง)'
   );
   pushMissing(
     missingDepVac,
@@ -620,7 +620,7 @@ export function buildMissingJ18ScaffoldItems(
     'vacant',
     `รองผอว่าง-${record.school_code.slice(-4)}`,
     'รองผู้อำนวยการสถานศึกษา (ว่าง)',
-    'ตำแหน่งว่าง จ.18 (กรุณาแก้ไขเป็นเลขที่ตำแหน่งจริง)'
+    'ตำแหน่งว่าง จ.18 (กรุณาแก้ไขเป็นตำแหน่งเลขที่จริง)'
   );
 
   const missingTeaOcc = Math.max(0, rec.teacherOccupiedJ18 - rec.teacherOccupiedRegistered);
@@ -631,7 +631,7 @@ export function buildMissingJ18ScaffoldItems(
     'occupied',
     `ครู-${record.school_code.slice(-4)}`,
     'ครู',
-    'สร้างจากยอด จ.18 (กรุณาแก้ไขเป็นเลขที่ตำแหน่งจริง)'
+    'สร้างจากยอด จ.18 (กรุณาแก้ไขเป็นตำแหน่งเลขที่จริง)'
   );
   pushMissing(
     missingTeaVac,
@@ -649,7 +649,7 @@ export function buildMissingJ18ScaffoldItems(
     'occupied',
     `พรก-${record.school_code.slice(-4)}`,
     'พนักงานราชการ (ครูผู้สอน)',
-    'สร้างจากยอด พรก. (กรุณาแก้ไขเป็นเลขที่ตำแหน่งจริง)'
+    'สร้างจากยอด พรก. (กรุณาแก้ไขเป็นตำแหน่งเลขที่จริง)'
   );
 
   const missingContract = Math.max(0, rec.contractJ18 - rec.contractRegistered);
@@ -659,8 +659,53 @@ export function buildMissingJ18ScaffoldItems(
     'occupied',
     `จ้าง-${record.school_code.slice(-4)}`,
     'ครูอัตราจ้าง',
-    'สร้างจากยอดอัตราจ้าง (กรุณาแก้ไขเป็นเลขที่ตำแหน่งจริง)'
+    'สร้างจากยอดอัตราจ้าง (กรุณาแก้ไขเป็นตำแหน่งเลขที่จริง)'
   );
 
   return created;
+}
+
+export function buildOutgoingTransferLookup<
+  T extends {
+    fromSchoolCode: string;
+    positionNumbers?: string[];
+    directPayNumbers?: string[];
+  },
+>(transfers: readonly T[]): Map<string, T> {
+  const map = new Map<string, T>();
+  for (const t of transfers) {
+    for (const posNo of t.positionNumbers ?? []) {
+      const clean = posNo.trim();
+      if (clean) {
+        map.set(`${t.fromSchoolCode}::pos::${clean}`, t);
+      }
+    }
+    for (const payNo of t.directPayNumbers ?? []) {
+      const clean = payNo.trim();
+      if (clean) {
+        map.set(`${t.fromSchoolCode}::pay::${clean}`, t);
+      }
+    }
+  }
+  return map;
+}
+
+export function findOutgoingTransferForItem<
+  T extends {
+    fromSchoolCode: string;
+    positionNumbers?: string[];
+    directPayNumbers?: string[];
+  },
+>(
+  lookup: ReadonlyMap<string, T>,
+  item: Pick<SchoolPositionItem, 'schoolCode' | 'positionNo' | 'directPayNo'>
+): T | undefined {
+  const posKey = `${item.schoolCode}::pos::${item.positionNo.trim()}`;
+  const byPos = lookup.get(posKey);
+  if (byPos) return byPos;
+  const payNo = (item.directPayNo ?? '').trim();
+  if (payNo) {
+    return lookup.get(`${item.schoolCode}::pay::${payNo}`);
+  }
+  return undefined;
 }

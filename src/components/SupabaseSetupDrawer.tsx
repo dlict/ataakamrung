@@ -122,7 +122,7 @@ export function SupabaseSetupDrawer({
                             : 'text-[#B45309]'
                       }
                     >
-                      • ทะเบียนเลขที่ตำแหน่ง (school_position_numbers):{' '}
+                      • ทะเบียนตำแหน่งเลขที่ (school_position_numbers):{' '}
                       {status.positionNumbersTableReady && status.positionNumbersColumnsReady
                         ? 'สร้างตารางเฉพาะแล้ว พร้อมใช้งาน ✓'
                         : status.positionNumbersReady

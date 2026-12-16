@@ -2,8 +2,10 @@ import ExcelJS from 'exceljs';
 import type { SchoolStaffingRecord } from '../types/staffing';
 import type { PositionTransfer } from './overallStaffingModel';
 import {
-  POSITION_CATEGORY_LABELS,
+  buildOutgoingTransferLookup,
   computeSchoolPositionReconciliation,
+  findOutgoingTransferForItem,
+  POSITION_CATEGORY_LABELS,
   type SchoolPositionItem,
 } from './positionNumbersModel';
 
@@ -30,19 +32,25 @@ export async function exportPositionNumbersExcel(
     right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
   };
 
-  // Map transferred positionNos in active period
-  const transferredMap = new Map<string, PositionTransfer>();
+  // Map transferred positionNos & directPayNos in active period
+  const outgoingLookup = buildOutgoingTransferLookup(transfers);
+  const incomingCountBySchool = new Map<string, number>();
+  const outgoingCountBySchool = new Map<string, number>();
   for (const t of transfers) {
-    for (const posNo of t.positionNumbers ?? []) {
-      const key = `${t.fromSchoolCode}::${posNo.trim()}`;
-      transferredMap.set(key, t);
-    }
+    outgoingCountBySchool.set(
+      t.fromSchoolCode,
+      (outgoingCountBySchool.get(t.fromSchoolCode) ?? 0) + t.quantity
+    );
+    incomingCountBySchool.set(
+      t.toSchoolCode,
+      (incomingCountBySchool.get(t.toSchoolCode) ?? 0) + t.quantity
+    );
   }
 
   const recordByCode = new Map(records.map((r) => [r.school_code, r]));
 
   // Sheet 1: Full Registry
-  const sheet = workbook.addWorksheet('ทะเบียนเลขที่ตำแหน่ง', {
+  const sheet = workbook.addWorksheet('ทะเบียนตำแหน่งเลขที่', {
     views: [{ state: 'frozen', ySplit: 3 }],
     pageSetup: {
       paperSize: 9,
@@ -72,14 +80,14 @@ export async function exportPositionNumbersExcel(
 
   sheet.mergeCells('A1:N1');
   const title = sheet.getCell('A1');
-  title.value = `ทะเบียนเลขที่ตำแหน่งรายโรงเรียน · สพป.แม่ฮ่องสอน เขต 1 (${periodLabel || 'ทั้งหมด'})`;
+  title.value = `ทะเบียนตำแหน่งเลขที่รายโรงเรียน · สพป.แม่ฮ่องสอน เขต 1 (${periodLabel || 'ทั้งหมด'})`;
   title.font = { name: 'TH Sarabun New', size: 17, bold: true, color: { argb: 'FF111827' } };
   title.alignment = { vertical: 'middle', horizontal: 'left' };
   sheet.getRow(1).height = 26;
 
   sheet.mergeCells('A2:N2');
   const sub = sheet.getCell('A2');
-  sub.value = `จำนวนทั้งหมด ${items.length} ตำแหน่ง · รองรับเลขที่ตำแหน่งจ่ายตรง เลขที่ตำแหน่ง จ.18 และแบ่งหมวดผู้บริหาร ข้าราชการครู พรก. อัตราจ้าง`;
+  sub.value = `จำนวนทั้งหมด ${items.length} ตำแหน่ง · รองรับเลขที่จ่ายตรง ตำแหน่งเลขที่ จ.18 และแบ่งหมวดผู้บริหาร ข้าราชการครู พรก. อัตราจ้าง`;
   sub.font = { name: 'TH Sarabun New', size: 13, color: { argb: 'FF4B5563' } };
   sub.alignment = { vertical: 'middle', horizontal: 'left' };
   sheet.getRow(2).height = 20;
@@ -90,7 +98,7 @@ export async function exportPositionNumbersExcel(
     'หน่วยงาน / โรงเรียน',
     'อำเภอ',
     'เลขที่จ่ายตรง',
-    'เลขที่ตำแหน่ง (จ.18)',
+    'ตำแหน่งเลขที่ (จ.18)',
     'หมวดตำแหน่ง',
     'สถานะ',
     'ตำแหน่ง',
@@ -114,7 +122,7 @@ export async function exportPositionNumbersExcel(
     const r = sheet.getRow(4 + idx);
     r.height = 22;
     const rec = recordByCode.get(item.schoolCode);
-    const tx = transferredMap.get(`${item.schoolCode}::${item.positionNo.trim()}`);
+    const tx = findOutgoingTransferForItem(outgoingLookup, item);
     const txText = tx ? `ตัดโอนออก → ${tx.toSchoolName}` : 'ปกติ';
     const rowVals: Array<[string | number, 'left' | 'center']> = [
       [idx + 1, 'center'],
@@ -183,15 +191,16 @@ export async function exportPositionNumbersExcel(
       { width: 14 },
       { width: 14 },
       { width: 18 },
+      { width: 22 },
     ];
-    recSheet.mergeCells('A1:K1');
+    recSheet.mergeCells('A1:L1');
     const rt = recSheet.getCell('A1');
-    rt.value = `สรุปการลงทะเบียนเลขที่ตำแหน่งเทียบยอด จ.18 · ${periodLabel}`;
+    rt.value = `สรุปการลงทะเบียนตำแหน่งเลขที่เทียบยอด จ.18 · ${periodLabel}`;
     rt.font = { name: 'TH Sarabun New', size: 17, bold: true, color: { argb: 'FF111827' } };
     recSheet.getRow(1).height = 26;
 
-    recSheet.mergeCells('A2:K2');
-    recSheet.getCell('A2').value = 'เปรียบเทียบจำนวนเลขที่ตำแหน่งที่บันทึกไว้ กับยอดถือจ่ายจริงตามบัญชี จ.18 และอัตราเสริม';
+    recSheet.mergeCells('A2:L2');
+    recSheet.getCell('A2').value = 'เปรียบเทียบจำนวนตำแหน่งเลขที่ที่บันทึกไว้ กับยอดถือจ่ายจริงตามบัญชี จ.18 อัตราเสริม และการตัดโอนงวดนี้';
     recSheet.getCell('A2').font = { name: 'TH Sarabun New', size: 13, color: { argb: 'FF4B5563' } };
     recSheet.getRow(2).height = 20;
 
@@ -207,6 +216,7 @@ export async function exportPositionNumbersExcel(
       'พรก. (บันทึก/จริง)',
       'จ้าง (บันทึก/จริง)',
       'สรุปรวม (บันทึก/เป้า)',
+      'ตัดโอนงวดนี้ (เข้า/ออก)',
     ];
     rHeaders.forEach((h, idx) => {
       const c = recSheet.getCell(3, idx + 1);
@@ -228,6 +238,14 @@ export async function exportPositionNumbersExcel(
     records.forEach((rec, idx) => {
       const sItems = itemsBySchool.get(rec.school_code) ?? [];
       const cmp = computeSchoolPositionReconciliation(rec, sItems);
+      const inQty = incomingCountBySchool.get(rec.school_code) ?? 0;
+      const outQty = outgoingCountBySchool.get(rec.school_code) ?? 0;
+      const txSummary =
+        inQty === 0 && outQty === 0
+          ? '—'
+          : [inQty > 0 ? `เข้า +${inQty}` : '', outQty > 0 ? `ออก -${outQty}` : '']
+              .filter(Boolean)
+              .join(' · ');
       const r = recSheet.getRow(4 + idx);
       r.height = 22;
       const vals: Array<[string | number, 'left' | 'center']> = [
@@ -242,6 +260,7 @@ export async function exportPositionNumbersExcel(
         [`${cmp.royalDecreeRegistered}/${cmp.royalDecreeJ18}`, 'center'],
         [`${cmp.contractRegistered}/${cmp.contractJ18}`, 'center'],
         [`${cmp.totalRegisteredCore}/${cmp.totalExpectedCore}`, 'center'],
+        [txSummary, 'center'],
       ];
       const complete = cmp.totalRegisteredCore === cmp.totalExpectedCore && cmp.totalExpectedCore > 0;
       vals.forEach(([val, align], cIdx) => {
@@ -250,8 +269,15 @@ export async function exportPositionNumbersExcel(
         cell.font = {
           name: 'TH Sarabun New',
           size: 12.5,
-          bold: cIdx === 10,
-          color: { argb: cIdx === 10 && complete ? 'FF15803D' : 'FF111827' },
+          bold: cIdx === 10 || (cIdx === 11 && txSummary !== '—'),
+          color: {
+            argb:
+              cIdx === 10 && complete
+                ? 'FF15803D'
+                : cIdx === 11 && txSummary !== '—'
+                  ? 'FF1E3A8A'
+                  : 'FF111827',
+          },
         };
         cell.alignment = { vertical: 'middle', horizontal: align };
         cell.fill = {
@@ -279,7 +305,7 @@ export async function exportPositionNumbersExcel(
   const link = document.createElement('a');
   link.href = url;
   const safePeriod = (periodLabel || 'ล่าสุด').replace(/\s+/g, '_');
-  link.download = `ทะเบียนเลขที่ตำแหน่ง_${safePeriod}.xlsx`;
+  link.download = `ทะเบียนตำแหน่งเลขที่_${safePeriod}.xlsx`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

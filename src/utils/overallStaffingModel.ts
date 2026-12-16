@@ -30,6 +30,7 @@ export interface PositionTransfer {
   positionType: TransferPositionType;
   quantity: number;
   positionNumbers?: string[];
+  directPayNumbers?: string[];
   note: string;
   createdAt: string;
 }

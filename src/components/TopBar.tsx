@@ -11,7 +11,7 @@ const NAV_ITEMS: { id: ActiveTab; label: string }[] = [
   { id: 'overview', label: 'ภาพรวม' },
   { id: 'schools', label: 'รายชื่อโรงเรียน' },
   { id: 'overall-meeting', label: 'อัตรากำลังภาพรวม' },
-  { id: 'position-numbers', label: 'เลขที่ตำแหน่ง' },
+  { id: 'position-numbers', label: 'ตำแหน่งเลขที่' },
   { id: 'student-breakdowns', label: 'นักเรียนแยกชั้น' },
   { id: 'workload', label: 'ปริมาณงานสถานศึกษา' },
   { id: 'compare-schools', label: 'เทียบโรงเรียน' },
