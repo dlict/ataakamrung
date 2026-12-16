@@ -72,20 +72,19 @@ export async function exportPositionNumbersExcel(
     { width: 14 },
     { width: 22 },
     { width: 20 },
-    { width: 24 },
     { width: 18 },
     { width: 26 },
     { width: 26 },
   ];
 
-  sheet.mergeCells('A1:N1');
+  sheet.mergeCells('A1:M1');
   const title = sheet.getCell('A1');
   title.value = `ทะเบียนตำแหน่งเลขที่รายโรงเรียน · สพป.แม่ฮ่องสอน เขต 1 (${periodLabel || 'ทั้งหมด'})`;
   title.font = { name: 'TH Sarabun New', size: 17, bold: true, color: { argb: 'FF111827' } };
   title.alignment = { vertical: 'middle', horizontal: 'left' };
   sheet.getRow(1).height = 26;
 
-  sheet.mergeCells('A2:N2');
+  sheet.mergeCells('A2:M2');
   const sub = sheet.getCell('A2');
   sub.value = `จำนวนทั้งหมด ${items.length} ตำแหน่ง · รองรับเลขที่จ่ายตรง ตำแหน่งเลขที่ จ.18 และแบ่งหมวดผู้บริหาร ข้าราชการครู พรก. อัตราจ้าง`;
   sub.font = { name: 'TH Sarabun New', size: 13, color: { argb: 'FF4B5563' } };
@@ -103,7 +102,6 @@ export async function exportPositionNumbersExcel(
     'สถานะ',
     'ตำแหน่ง',
     'อันดับ / วิทยฐานะ',
-    'ชื่อ-สกุลผู้ดำรงตำแหน่ง',
     'วิชาเอก',
     'สถานะตัดโอน (งวดนี้)',
     'หมายเหตุ',
@@ -135,7 +133,6 @@ export async function exportPositionNumbersExcel(
       [item.status === 'vacant' ? 'ตำแหน่งว่าง' : 'มีผู้ครอง', 'center'],
       [item.positionTitle || '—', 'left'],
       [item.academicRank || '—', 'left'],
-      [item.status === 'vacant' ? '—' : item.holderName || '—', 'left'],
       [item.majorSubject || '—', 'left'],
       [txText, tx ? 'left' : 'center'],
       [item.note || '—', 'left'],
@@ -152,7 +149,7 @@ export async function exportPositionNumbersExcel(
           argb:
             cIdx === 7 && item.status === 'vacant'
               ? 'FFB45309'
-              : cIdx === 12 && tx
+              : cIdx === 11 && tx
                 ? 'FF1E3A8A'
                 : 'FF111827',
         },

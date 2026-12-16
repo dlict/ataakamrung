@@ -13,13 +13,15 @@ import {
   X,
 } from 'lucide-react';
 import type { ActivityLogEntry } from '../types/staffing';
-import { parseJsonResponse } from '../utils/api';
+import { parseJsonResponse, staffFetch } from '../utils/api';
 
 interface ActivityLogDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   periodId: string;
   periodLabel: string;
+  isStaffAuthenticated?: boolean;
+  onRequireStaffAuth?: () => void;
   onOpenSetup?: () => void;
 }
 
@@ -160,6 +162,8 @@ export function ActivityLogDrawer({
   onClose,
   periodId,
   periodLabel,
+  isStaffAuthenticated = false,
+  onRequireStaffAuth,
   onOpenSetup,
 }: ActivityLogDrawerProps) {
   const [logs, setLogs] = useState<ActivityLogEntry[]>([]);
@@ -171,6 +175,7 @@ export function ActivityLogDrawer({
   const [viewMode, setViewMode] = useState<ViewMode>('daily');
   const [collapsedDays, setCollapsedDays] = useState<Set<string>>(() => new Set());
   const [copiedDayKey, setCopiedDayKey] = useState<string | null>(null);
+  const [confirmClearLogs, setConfirmClearLogs] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const fetchLogs = useCallback(async () => {
@@ -339,14 +344,25 @@ export function ActivityLogDrawer({
   }
 
   async function handleClearLogs() {
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return;
+    }
     setLoading(true);
+    setErrorMsg('');
     try {
-      const res = await fetch('/api/logs', { method: 'DELETE' });
+      const res = await staffFetch('/api/logs', { method: 'DELETE' });
       const data = await parseJsonResponse<{ ok?: boolean; error?: string }>(res);
+      if (res.status === 401) {
+        setConfirmClearLogs(false);
+        onRequireStaffAuth?.();
+        throw new Error(data.error || 'กรุณาเข้าสู่โหมดเจ้าหน้าที่ก่อนล้างบันทึก');
+      }
       if (!res.ok) {
         throw new Error(data.error || 'ไม่สามารถล้าง Log ได้');
       }
       setLogs([]);
+      setConfirmClearLogs(false);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'ล้าง Log ไม่สำเร็จ');
     } finally {
@@ -472,16 +488,36 @@ export function ActivityLogDrawer({
                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
                 <span>รีเฟรช</span>
               </button>
-              {logs.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleClearLogs}
-                  disabled={loading}
-                  className="inline-flex h-7 items-center gap-1 rounded border border-[#FECACA] bg-white px-2.5 font-medium text-[#B91C1C] hover:bg-[#FEF2F2]"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>ล้าง Log</span>
-                </button>
+              {logs.length > 0 && isStaffAuthenticated && (
+                confirmClearLogs ? (
+                  <div className="inline-flex h-7 items-center gap-2 rounded border border-[#FECACA] bg-[#FEF2F2] px-2.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={handleClearLogs}
+                      disabled={loading}
+                      className="font-semibold text-[#B91C1C] hover:underline disabled:opacity-50"
+                    >
+                      ยืนยันล้าง Log ทั้งระบบ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearLogs(false)}
+                      className="text-[#6B7280] hover:text-[#111827]"
+                    >
+                      ยกเลิก
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearLogs(true)}
+                    disabled={loading}
+                    className="inline-flex h-7 items-center gap-1 rounded border border-[#FECACA] bg-white px-2.5 font-medium text-[#B91C1C] hover:bg-[#FEF2F2]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>ล้าง Log</span>
+                  </button>
+                )
               )}
             </div>
           </div>

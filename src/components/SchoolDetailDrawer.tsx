@@ -1,5 +1,9 @@
-import { X } from 'lucide-react';
+import { ArrowRight, ArrowRightLeft, X } from 'lucide-react';
 import type { SchoolStaffingRecord } from '../types/staffing';
+import {
+  TRANSFER_POSITION_LABELS,
+  type PositionTransfer,
+} from '../utils/overallStaffingModel';
 import {
   buildGroupedRowsWithBranchTotals,
   getRelatedBranchGroupCodes,
@@ -19,12 +23,14 @@ import {
 interface SchoolDetailDrawerProps {
   school: SchoolStaffingRecord | null;
   allRecords?: SchoolStaffingRecord[];
+  transfers?: PositionTransfer[];
   onClose: () => void;
 }
 
 export function SchoolDetailDrawer({
   school,
   allRecords = [],
+  transfers = [],
   onClose,
 }: SchoolDetailDrawerProps) {
   if (!school) return null;
@@ -47,6 +53,8 @@ export function SchoolDetailDrawer({
       : '—';
   const deficitText = formatDeficitPositionsText(school);
   const surplusText = formatSurplusPositionsText(school);
+  const outgoingTransfers = transfers.filter((t) => t.fromSchoolCode === school.school_code);
+  const incomingTransfers = transfers.filter((t) => t.toSchoolCode === school.school_code);
 
   return (
     <div
@@ -278,6 +286,95 @@ export function SchoolDetailDrawer({
               </p>
             )}
           </div>
+
+          {(outgoingTransfers.length > 0 || incomingTransfers.length > 0) && (
+            <div className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF]/60 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1E3A8A]">
+                  <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
+                  <span>รายการตัดโอนตำแหน่งของโรงเรียนนี้ (ต้นทาง → ปลายทาง)</span>
+                </h3>
+                <span className="font-mono-num text-xs font-medium text-[#1E40AF]">
+                  โอนออก {outgoingTransfers.reduce((s, t) => s + t.quantity, 0)} · รับโอน{' '}
+                  {incomingTransfers.reduce((s, t) => s + t.quantity, 0)} อัตรา
+                </span>
+              </div>
+
+              <div className="mt-3 space-y-2.5 text-xs">
+                {outgoingTransfers.map((t) => (
+                  <div
+                    key={t.id}
+                    className="rounded border border-[#FECACA] bg-white px-3 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 font-semibold text-[#B91C1C]">
+                        <span>โอนออก (−{formatNumber(t.quantity)} อัตรา)</span>
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span className="text-[#111827]">{t.toSchoolName}</span>
+                      </span>
+                      <span className="rounded border border-[#E5E7EB] bg-[#F9FAFB] px-2 py-0.5 font-medium text-[#374151]">
+                        {TRANSFER_POSITION_LABELS[t.positionType]}
+                      </span>
+                    </div>
+                    {((t.positionNumbers && t.positionNumbers.length > 0) ||
+                      (t.directPayNumbers && t.directPayNumbers.length > 0)) && (
+                      <p className="mt-1 font-mono-num text-[11px] text-[#4B5563]">
+                        {t.positionNumbers && t.positionNumbers.length > 0 && (
+                          <span>ตำแหน่งเลขที่: {t.positionNumbers.join(', ')}</span>
+                        )}
+                        {t.positionNumbers &&
+                          t.positionNumbers.length > 0 &&
+                          t.directPayNumbers &&
+                          t.directPayNumbers.length > 0 && <span> · </span>}
+                        {t.directPayNumbers && t.directPayNumbers.length > 0 && (
+                          <span>จ่ายตรง: {t.directPayNumbers.join(', ')}</span>
+                        )}
+                      </p>
+                    )}
+                    {t.note && (
+                      <p className="mt-1 text-[#4B5563]">หมายเหตุ: {t.note}</p>
+                    )}
+                  </div>
+                ))}
+
+                {incomingTransfers.map((t) => (
+                  <div
+                    key={t.id}
+                    className="rounded border border-[#BBF7D0] bg-white px-3 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 font-semibold text-[#15803D]">
+                        <span>รับโอน (+{formatNumber(t.quantity)} อัตรา)</span>
+                        <span className="text-[#6B7280] font-normal">จาก</span>
+                        <span className="text-[#111827]">{t.fromSchoolName}</span>
+                      </span>
+                      <span className="rounded border border-[#E5E7EB] bg-[#F9FAFB] px-2 py-0.5 font-medium text-[#374151]">
+                        {TRANSFER_POSITION_LABELS[t.positionType]}
+                      </span>
+                    </div>
+                    {((t.positionNumbers && t.positionNumbers.length > 0) ||
+                      (t.directPayNumbers && t.directPayNumbers.length > 0)) && (
+                      <p className="mt-1 font-mono-num text-[11px] text-[#4B5563]">
+                        {t.positionNumbers && t.positionNumbers.length > 0 && (
+                          <span>ตำแหน่งเลขที่: {t.positionNumbers.join(', ')}</span>
+                        )}
+                        {t.positionNumbers &&
+                          t.positionNumbers.length > 0 &&
+                          t.directPayNumbers &&
+                          t.directPayNumbers.length > 0 && <span> · </span>}
+                        {t.directPayNumbers && t.directPayNumbers.length > 0 && (
+                          <span>จ่ายตรง: {t.directPayNumbers.join(', ')}</span>
+                        )}
+                      </p>
+                    )}
+                    {t.note && (
+                      <p className="mt-1 text-[#4B5563]">หมายเหตุ: {t.note}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {branchGroup && (
             <div className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] p-4">

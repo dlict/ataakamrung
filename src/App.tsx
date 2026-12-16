@@ -6,7 +6,7 @@ import { OverviewView } from './components/OverviewView';
 import { PositionNumbersView } from './components/PositionNumbersView';
 import { PositionTransferModal } from './components/PositionTransferModal';
 import { SchoolDetailDrawer } from './components/SchoolDetailDrawer';
-import { SchoolsTableView } from './components/SchoolsTableView';
+import { StaffAuthModal } from './components/StaffAuthModal';
 import { StudentBreakdownsView } from './components/StudentBreakdownsView';
 import { SupabaseSetupDrawer } from './components/SupabaseSetupDrawer';
 import { Toolbar } from './components/Toolbar';
@@ -19,6 +19,7 @@ import type {
   ReportPeriod,
   SchoolStaffingRecord,
   SchoolStudentBreakdown,
+  StaffAuthStatus,
   SupabaseStatus,
 } from './types/staffing';
 import {
@@ -29,7 +30,7 @@ import {
   computeCriteriaStatusCounts,
   matchesCriteriaFilter,
 } from './utils/criteriaFilter';
-import { parseJsonResponse } from './utils/api';
+import { parseJsonResponse, setStaffAuthToken, staffFetch } from './utils/api';
 import { normalizeSchoolName } from './utils/schoolmisParser';
 import {
   buildTransferAdjustmentsMap,
@@ -42,6 +43,12 @@ import type { SchoolPositionItem } from './utils/positionNumbersModel';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+  const [workloadSubTab, setWorkloadSubTab] = useState<'report' | 'students'>('report');
+  const [compareSubTab, setCompareSubTab] = useState<'schools' | 'periods'>('schools');
+  const [staffAuthStatus, setStaffAuthStatus] = useState<StaffAuthStatus | null>(null);
+  const [isStaffAuthOpen, setIsStaffAuthOpen] = useState<boolean>(false);
+  const [downloadingBackup, setDownloadingBackup] = useState<boolean>(false);
+
   const [supabaseStatus, setSupabaseStatus] = useState<SupabaseStatus | null>(null);
   const [periods, setPeriods] = useState<ReportPeriod[]>([]);
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('');
@@ -80,16 +87,27 @@ export default function App() {
     positionNo: string;
   } | null>(null);
 
+  const isStaffAuthenticated = Boolean(staffAuthStatus?.authenticated);
+
+  const handleUnauthorizedResponse = useCallback(() => {
+    setStaffAuthToken(null);
+    setStaffAuthStatus((prev) =>
+      prev ? { ...prev, authenticated: false, expiresAt: null } : { mode: 'claimed', authenticated: false, expiresAt: null }
+    );
+    setIsStaffAuthOpen(true);
+  }, []);
+
   const loadInitialData = useCallback(async (preferredPeriodId?: string) => {
     setLoadingPeriods(true);
     setLoadingPositionNumbers(true);
     setErrorMessage('');
     try {
-      const [statusRes, periodsRes, breakdownsRes, positionsRes] = await Promise.all([
+      const [statusRes, periodsRes, breakdownsRes, positionsRes, authRes] = await Promise.all([
         fetch('/api/status'),
         fetch('/api/periods'),
         fetch('/api/student-breakdowns?semester=2569-2').catch(() => null),
         fetch('/api/position-numbers').catch(() => null),
+        staffFetch('/api/auth/status').catch(() => null),
       ]);
       const statusData = await parseJsonResponse<SupabaseStatus>(statusRes);
       const periodsData = await parseJsonResponse<{
@@ -99,6 +117,15 @@ export default function App() {
 
       if (!periodsRes.ok) {
         throw new Error(periodsData.error || 'ไม่สามารถโหลดข้อมูลได้');
+      }
+
+      if (authRes && authRes.ok) {
+        try {
+          const authData = await parseJsonResponse<StaffAuthStatus>(authRes);
+          setStaffAuthStatus(authData);
+        } catch {
+          // Non-fatal
+        }
       }
 
       if (breakdownsRes && breakdownsRes.ok) {
@@ -246,21 +273,29 @@ export default function App() {
       details?: Record<string, unknown>;
     }
   ) {
+    if (!isStaffAuthenticated) {
+      setIsStaffAuthOpen(true);
+      return;
+    }
     setPositionNumbers(nextItems);
     setSavingPositionNumbers(true);
     setPositionSaveError('');
     try {
-      const res = await fetch('/api/position-numbers', {
+      const res = await staffFetch('/api/position-numbers', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ items: nextItems }),
       });
+      if (res.status === 401) {
+        handleUnauthorizedResponse();
+        return;
+      }
       const data = await parseJsonResponse<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'บันทึกทะเบียนเลขที่ตำแหน่งลง Supabase ไม่สำเร็จ');
       }
       if (logEntry) {
-        fetch('/api/logs', {
+        staffFetch('/api/logs', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -285,14 +320,22 @@ export default function App() {
     sourcePeriod: string;
     sourceFilename: string;
   }): Promise<{ ok: boolean; importedCount?: number; totalCount?: number; error?: string }> {
+    if (!isStaffAuthenticated) {
+      setIsStaffAuthOpen(true);
+      return { ok: false, error: 'กรุณาเข้าสู่โหมดเจ้าหน้าที่ก่อนนำเข้าข้อมูล' };
+    }
     setSavingPositionNumbers(true);
     setPositionSaveError('');
     try {
-      const res = await fetch('/api/position-numbers/import-payroll', {
+      const res = await staffFetch('/api/position-numbers/import-payroll', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+      if (res.status === 401) {
+        handleUnauthorizedResponse();
+        return { ok: false, error: 'สิทธิ์เจ้าหน้าที่หมดอายุ กรุณายืนยันรหัสผ่านใหม่' };
+      }
       const data = await parseJsonResponse<{
         ok?: boolean;
         items?: SchoolPositionItem[];
@@ -331,16 +374,27 @@ export default function App() {
       details?: Record<string, unknown>;
     }
   ) {
+    if (!isStaffAuthenticated) {
+      setIsStaffAuthOpen(true);
+      return;
+    }
     setPeriodTransfers(nextTransfers);
     if (!selectedPeriodId) return;
     try {
-      await fetch(`/api/overall-state/${encodeURIComponent(selectedPeriodId)}/transfers`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ transfers: nextTransfers }),
-      });
+      const res = await staffFetch(
+        `/api/overall-state/${encodeURIComponent(selectedPeriodId)}/transfers`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transfers: nextTransfers }),
+        }
+      );
+      if (res.status === 401) {
+        handleUnauthorizedResponse();
+        return;
+      }
       if (logEntry) {
-        fetch('/api/logs', {
+        staffFetch('/api/logs', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -450,8 +504,69 @@ export default function App() {
     });
   }
 
+  async function handleLockStaff() {
+    try {
+      await staffFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Non-fatal
+    }
+    setStaffAuthToken(null);
+    setStaffAuthStatus((prev) =>
+      prev ? { ...prev, authenticated: false, expiresAt: null } : null
+    );
+  }
+
+  async function handleDownloadBackup() {
+    if (!isStaffAuthenticated) {
+      setIsStaffAuthOpen(true);
+      return;
+    }
+    setDownloadingBackup(true);
+    setErrorMessage('');
+    try {
+      const res = await staffFetch('/api/backup');
+      if (res.status === 401) {
+        handleUnauthorizedResponse();
+        return;
+      }
+      if (!res.ok) {
+        const errData = await parseJsonResponse<{ error?: string }>(res).catch(
+          (): { error?: string } => ({})
+        );
+        throw new Error(errData.error || 'ไม่สามารถสร้างไฟล์สำรองข้อมูลได้');
+      }
+      const data = await res.json();
+      const blob = new Blob([JSON.stringify(data, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const todayStr = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `สำรองข้อมูล_สพป_มส1_${todayStr}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถสำรองข้อมูลทั้งระบบได้'
+      );
+    } finally {
+      setDownloadingBackup(false);
+    }
+  }
+
   async function handleDeletePeriod(periodId: string) {
-    const res = await fetch(`/api/periods/${periodId}`, { method: 'DELETE' });
+    if (!isStaffAuthenticated) {
+      setIsStaffAuthOpen(true);
+      return;
+    }
+    const res = await staffFetch(`/api/periods/${periodId}`, { method: 'DELETE' });
+    if (res.status === 401) {
+      handleUnauthorizedResponse();
+      return;
+    }
     const data = await parseJsonResponse<{ ok?: boolean; error?: string }>(res);
     if (!res.ok) {
       setErrorMessage(data.error || 'ไม่สามารถลบงวดข้อมูลได้');
@@ -462,7 +577,15 @@ export default function App() {
   }
 
   async function handleDeleteYear(buddhistYear: number) {
-    const res = await fetch(`/api/years/${buddhistYear}`, { method: 'DELETE' });
+    if (!isStaffAuthenticated) {
+      setIsStaffAuthOpen(true);
+      return;
+    }
+    const res = await staffFetch(`/api/years/${buddhistYear}`, { method: 'DELETE' });
+    if (res.status === 401) {
+      handleUnauthorizedResponse();
+      return;
+    }
     const data = await parseJsonResponse<{ ok?: boolean; error?: string }>(res);
     if (!res.ok) {
       setErrorMessage(data.error || 'ไม่สามารถลบข้อมูลรายปีได้');
@@ -473,7 +596,15 @@ export default function App() {
   }
 
   async function handleDeleteAllPeriods() {
-    const res = await fetch('/api/periods', { method: 'DELETE' });
+    if (!isStaffAuthenticated) {
+      setIsStaffAuthOpen(true);
+      return;
+    }
+    const res = await staffFetch('/api/periods', { method: 'DELETE' });
+    if (res.status === 401) {
+      handleUnauthorizedResponse();
+      return;
+    }
     const data = await parseJsonResponse<{ ok?: boolean; error?: string }>(res);
     if (!res.ok) {
       setErrorMessage(data.error || 'ไม่สามารถลบข้อมูลทั้งหมดได้');
@@ -486,6 +617,10 @@ export default function App() {
   }
 
   function handleOpenUpload(mode: 'staffing' | 'students' = 'staffing') {
+    if (!isStaffAuthenticated) {
+      setIsStaffAuthOpen(true);
+      return;
+    }
     setUploadModalMode(mode);
     setIsUploadOpen(true);
   }
@@ -529,7 +664,15 @@ export default function App() {
   }
 
   async function handleDeleteStudentBreakdown(id: string) {
-    const res = await fetch(`/api/student-breakdowns/${id}`, { method: 'DELETE' });
+    if (!isStaffAuthenticated) {
+      setIsStaffAuthOpen(true);
+      return;
+    }
+    const res = await staffFetch(`/api/student-breakdowns/${id}`, { method: 'DELETE' });
+    if (res.status === 401) {
+      handleUnauthorizedResponse();
+      return;
+    }
     const data = await parseJsonResponse<{ ok?: boolean; error?: string }>(res);
     if (!res.ok) {
       throw new Error(data.error || 'ไม่สามารถลบข้อมูลโรงเรียนได้');
@@ -539,9 +682,17 @@ export default function App() {
   }
 
   async function handleDeleteStudentSemester(semester: string) {
+    if (!isStaffAuthenticated) {
+      setIsStaffAuthOpen(true);
+      return;
+    }
     const qs =
       semester && semester !== 'all' ? `?semester=${encodeURIComponent(semester)}` : '';
-    const res = await fetch(`/api/student-breakdowns${qs}`, { method: 'DELETE' });
+    const res = await staffFetch(`/api/student-breakdowns${qs}`, { method: 'DELETE' });
+    if (res.status === 401) {
+      handleUnauthorizedResponse();
+      return;
+    }
     const data = await parseJsonResponse<{ ok?: boolean; error?: string }>(res);
     if (!res.ok) {
       throw new Error(data.error || 'ไม่สามารถลบข้อมูลนักเรียนแยกชั้นได้');
@@ -550,7 +701,15 @@ export default function App() {
   }
 
   async function handleSeedDefaultBreakdowns() {
-    const res = await fetch('/api/student-breakdowns/seed', { method: 'POST' });
+    if (!isStaffAuthenticated) {
+      setIsStaffAuthOpen(true);
+      return;
+    }
+    const res = await staffFetch('/api/student-breakdowns/seed', { method: 'POST' });
+    if (res.status === 401) {
+      handleUnauthorizedResponse();
+      return;
+    }
     const data = await parseJsonResponse<{
       ok?: boolean;
       mode?: 'supabase' | 'preview';
@@ -577,7 +736,8 @@ export default function App() {
       prev.includes(uploadedSem) ? prev : [uploadedSem, ...prev].sort((a, b) => b.localeCompare(a))
     );
     setIsUploadOpen(false);
-    setActiveTab('student-breakdowns');
+    setWorkloadSubTab('students');
+    setActiveTab('workload');
   }
 
   function handleOpenWorkloadFromBreakdown(row: SchoolStudentBreakdown) {
@@ -592,6 +752,7 @@ export default function App() {
       }
       setPreferredWorkloadCode(match.school_code);
     }
+    setWorkloadSubTab('report');
     setActiveTab('workload');
   }
 
@@ -600,7 +761,12 @@ export default function App() {
       <TopBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
+        isStaffAuthenticated={isStaffAuthenticated}
+        onOpenStaffAuth={() => setIsStaffAuthOpen(true)}
+        onLockStaff={handleLockStaff}
         onOpenUpload={() => handleOpenUpload('staffing')}
+        onDownloadBackup={handleDownloadBackup}
+        downloadingBackup={downloadingBackup}
       />
 
       {periods.length > 0 && (
@@ -671,25 +837,45 @@ export default function App() {
             </div>
             <div className="h-72 animate-pulse rounded-lg border border-[#E5E7EB] bg-white" />
           </div>
-        ) : activeTab === 'student-breakdowns' ? (
-          <StudentBreakdownsView
-            records={studentBreakdowns ?? []}
-            staffingRecords={records}
-            semesters={breakdownSemesters}
-            selectedSemester={selectedBreakdownSemester}
-            mode={studentBreakdownMode}
-            supabaseStatus={supabaseStatus}
-            loading={loadingBreakdowns}
-            selectedCriteriaFilter={selectedCriteriaFilter}
-            onSelectCriteriaFilter={setSelectedCriteriaFilter}
-            onSelectSemester={handleSelectBreakdownSemester}
-            onOpenUploadStudents={() => handleOpenUpload('students')}
-            onDeleteRecord={handleDeleteStudentBreakdown}
-            onDeleteSemester={handleDeleteStudentSemester}
-            onSeedDefault={handleSeedDefaultBreakdowns}
-            onOpenWorkload={handleOpenWorkloadFromBreakdown}
-            onOpenSetup={() => setIsSetupOpen(true)}
-          />
+        ) : activeTab === 'workload' && workloadSubTab === 'students' ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white p-1.5 w-fit print:hidden">
+              <button
+                type="button"
+                onClick={() => setWorkloadSubTab('report')}
+                className="rounded-md px-3.5 py-2 text-sm font-medium text-[#6B7280] transition-colors hover:text-[#111827]"
+              >
+                แบบรายงานปริมาณงานรายโรงเรียน (A4)
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkloadSubTab('students')}
+                className="rounded-md bg-[#1E3A8A] px-3.5 py-2 text-sm font-medium text-white shadow-xs"
+              >
+                ข้อมูลนักเรียนแยกชั้น (SchoolMIS)
+              </button>
+            </div>
+            <StudentBreakdownsView
+              records={studentBreakdowns ?? []}
+              staffingRecords={records}
+              semesters={breakdownSemesters}
+              selectedSemester={selectedBreakdownSemester}
+              mode={studentBreakdownMode}
+              supabaseStatus={supabaseStatus}
+              loading={loadingBreakdowns}
+              selectedCriteriaFilter={selectedCriteriaFilter}
+              onSelectCriteriaFilter={setSelectedCriteriaFilter}
+              onSelectSemester={handleSelectBreakdownSemester}
+              onOpenUploadStudents={() => handleOpenUpload('students')}
+              onDeleteRecord={handleDeleteStudentBreakdown}
+              onDeleteSemester={handleDeleteStudentSemester}
+              onSeedDefault={handleSeedDefaultBreakdowns}
+              onOpenWorkload={handleOpenWorkloadFromBreakdown}
+              onOpenSetup={() => setIsSetupOpen(true)}
+              isStaffAuthenticated={isStaffAuthenticated}
+              onRequireStaffAuth={() => setIsStaffAuthOpen(true)}
+            />
+          </div>
         ) : periods.length === 0 ? (
           <section className="rounded-lg border border-dashed border-[#D1D5DB] bg-white px-6 py-14 text-center">
             <h1 className="text-xl font-semibold text-[#111827]">
@@ -704,7 +890,7 @@ export default function App() {
                 onClick={() => handleOpenUpload('staffing')}
                 className="rounded-md bg-[#1E3A8A] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1E40AF]"
               >
-                นำเข้าไฟล์ CSV ใหม่
+                {isStaffAuthenticated ? 'นำเข้าไฟล์ CSV ใหม่' : 'เข้าสู่โหมดเจ้าหน้าที่เพื่อนำเข้า CSV'}
               </button>
               {!supabaseStatus?.tablesReady && (
                 <button
@@ -736,27 +922,11 @@ export default function App() {
                 onSelectPeriod={setSelectedPeriodId}
                 onSelectDistrict={setSelectedDistrict}
                 onSelectSchool={setSelectedSchool}
-                onNavigateToSchools={() => setActiveTab('schools')}
-              />
-            )}
-
-            {activeTab === 'schools' && (
-              <SchoolsTableView
-                records={filteredRecords}
-                allDimensionRecords={recordsByDimensions}
-                totalPeriodRecords={records.length}
-                periodLabel={currentPeriodLabel}
-                periodNote={currentPeriod?.period_note}
-                districts={districts}
-                selectedDistrict={selectedDistrict}
-                onSelectDistrict={setSelectedDistrict}
-                selectedCriteriaFilter={selectedCriteriaFilter}
-                onSelectCriteriaFilter={setSelectedCriteriaFilter}
-                criteriaCounts={criteriaCounts}
-                onSelectSchool={setSelectedSchool}
-                compareCodes={compareSchoolCodes}
-                onToggleCompareCode={handleToggleCompareCode}
-                onGoToCompare={() => setActiveTab('compare-schools')}
+                onNavigateToSchools={() => setActiveTab('overall-meeting')}
+                transfers={periodTransfers}
+                positionNumbers={positionNumbers}
+                studentBreakdowns={studentBreakdowns}
+                onNavigateToOverallTransfers={() => setActiveTab('overall-meeting')}
               />
             )}
 
@@ -781,6 +951,14 @@ export default function App() {
                 onOpenPositionRegistry={() => setActiveTab('position-numbers')}
                 supabaseStatus={supabaseStatus}
                 onOpenSetup={() => setIsSetupOpen(true)}
+                isStaffAuthenticated={isStaffAuthenticated}
+                onRequireStaffAuth={() => setIsStaffAuthOpen(true)}
+                compareCodes={compareSchoolCodes}
+                onToggleCompareCode={handleToggleCompareCode}
+                onGoToCompare={() => {
+                  setCompareSubTab('schools');
+                  setActiveTab('compare');
+                }}
               />
             )}
 
@@ -799,59 +977,110 @@ export default function App() {
                 onQuickTransferFromPosition={(preset) => setQuickTransferPreset(preset)}
                 onGoToOverallTransfers={() => setActiveTab('overall-meeting')}
                 onOpenSetup={() => setIsSetupOpen(true)}
+                isStaffAuthenticated={isStaffAuthenticated}
+                onRequireStaffAuth={() => setIsStaffAuthOpen(true)}
               />
             )}
 
             {activeTab === 'workload' && (
-              <WorkloadReportView
-                records={filteredRecords}
-                buddhistYear={currentPeriod?.buddhist_year}
-                supabaseStatus={supabaseStatus}
-                selectedCriteriaFilter={selectedCriteriaFilter}
-                onSelectCriteriaFilter={setSelectedCriteriaFilter}
-                criteriaCounts={criteriaCounts}
-                initialBreakdowns={studentBreakdowns}
-                initialBreakdownMode={studentBreakdownMode}
-                preferredSchoolCode={preferredWorkloadCode}
-                onConsumePreferredSchool={() => setPreferredWorkloadCode(null)}
-                onBreakdownsUpdated={(updated, mode) => {
-                  setStudentBreakdowns(updated);
-                  setStudentBreakdownMode(mode);
-                  refreshBreakdowns(updated[0]?.semester || selectedBreakdownSemester);
-                }}
-                onOpenSetup={() => setIsSetupOpen(true)}
-              />
-            )}
-
-            {activeTab === 'compare-schools' && (
-              <CompareSchoolsView
-                allRecords={records}
-                filteredRecords={filteredRecords}
-                districts={districts}
-                selectedDistrict={selectedDistrict}
-                onSelectDistrict={setSelectedDistrict}
-                selectedCriteriaFilter={selectedCriteriaFilter}
-                onSelectCriteriaFilter={setSelectedCriteriaFilter}
-                criteriaCounts={criteriaCounts}
-                selectedSchoolCodes={compareSchoolCodes}
-                onChangeSelectedCodes={setCompareSchoolCodes}
-                periodLabel={currentPeriodLabel}
-              />
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white p-1.5 w-fit print:hidden">
+                  <button
+                    type="button"
+                    onClick={() => setWorkloadSubTab('report')}
+                    className="rounded-md bg-[#1E3A8A] px-3.5 py-2 text-sm font-medium text-white shadow-xs"
+                  >
+                    แบบรายงานปริมาณงานรายโรงเรียน (A4)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWorkloadSubTab('students')}
+                    className="rounded-md px-3.5 py-2 text-sm font-medium text-[#6B7280] transition-colors hover:text-[#111827]"
+                  >
+                    ข้อมูลนักเรียนแยกชั้น (SchoolMIS)
+                  </button>
+                </div>
+                <WorkloadReportView
+                  records={filteredRecords}
+                  buddhistYear={currentPeriod?.buddhist_year}
+                  supabaseStatus={supabaseStatus}
+                  selectedCriteriaFilter={selectedCriteriaFilter}
+                  onSelectCriteriaFilter={setSelectedCriteriaFilter}
+                  criteriaCounts={criteriaCounts}
+                  initialBreakdowns={studentBreakdowns}
+                  initialBreakdownMode={studentBreakdownMode}
+                  preferredSchoolCode={preferredWorkloadCode}
+                  onConsumePreferredSchool={() => setPreferredWorkloadCode(null)}
+                  onBreakdownsUpdated={(updated, mode) => {
+                    setStudentBreakdowns(updated);
+                    setStudentBreakdownMode(mode);
+                    refreshBreakdowns(updated[0]?.semester || selectedBreakdownSemester);
+                  }}
+                  onOpenSetup={() => setIsSetupOpen(true)}
+                  isStaffAuthenticated={isStaffAuthenticated}
+                  onRequireStaffAuth={() => setIsStaffAuthOpen(true)}
+                />
+              </div>
             )}
 
             {activeTab === 'compare' && (
-              <ComparePeriodsView
-                periods={periods}
-                supabaseStatus={supabaseStatus}
-                onSelectPeriod={(id) => {
-                  setSelectedPeriodId(id);
-                  setActiveTab('overview');
-                }}
-                onDeletePeriod={handleDeletePeriod}
-                onDeleteYear={handleDeleteYear}
-                onDeleteAll={handleDeleteAllPeriods}
-                onOpenUpload={() => handleOpenUpload('staffing')}
-              />
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white p-1.5 w-fit print:hidden">
+                  <button
+                    type="button"
+                    onClick={() => setCompareSubTab('schools')}
+                    className={`rounded-md px-3.5 py-2 text-sm font-medium transition-colors ${
+                      compareSubTab === 'schools'
+                        ? 'bg-[#1E3A8A] text-white shadow-xs'
+                        : 'text-[#6B7280] hover:text-[#111827]'
+                    }`}
+                  >
+                    เปรียบเทียบระหว่างโรงเรียน
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCompareSubTab('periods')}
+                    className={`rounded-md px-3.5 py-2 text-sm font-medium transition-colors ${
+                      compareSubTab === 'periods'
+                        ? 'bg-[#1E3A8A] text-white shadow-xs'
+                        : 'text-[#6B7280] hover:text-[#111827]'
+                    }`}
+                  >
+                    คลังงวดข้อมูล & เทียบรายเดือน
+                  </button>
+                </div>
+
+                {compareSubTab === 'schools' ? (
+                  <CompareSchoolsView
+                    allRecords={records}
+                    filteredRecords={filteredRecords}
+                    districts={districts}
+                    selectedDistrict={selectedDistrict}
+                    onSelectDistrict={setSelectedDistrict}
+                    selectedCriteriaFilter={selectedCriteriaFilter}
+                    onSelectCriteriaFilter={setSelectedCriteriaFilter}
+                    criteriaCounts={criteriaCounts}
+                    selectedSchoolCodes={compareSchoolCodes}
+                    onChangeSelectedCodes={setCompareSchoolCodes}
+                    periodLabel={currentPeriodLabel}
+                  />
+                ) : (
+                  <ComparePeriodsView
+                    periods={periods}
+                    supabaseStatus={supabaseStatus}
+                    onSelectPeriod={(id) => {
+                      setSelectedPeriodId(id);
+                      setActiveTab('overview');
+                    }}
+                    onDeletePeriod={handleDeletePeriod}
+                    onDeleteYear={handleDeleteYear}
+                    onDeleteAll={handleDeleteAllPeriods}
+                    onOpenUpload={() => handleOpenUpload('staffing')}
+                    isStaffAuthenticated={isStaffAuthenticated}
+                    onRequireStaffAuth={() => setIsStaffAuthOpen(true)}
+                  />
+                )}
+              </div>
             )}
           </>
         )}
@@ -867,6 +1096,7 @@ export default function App() {
       <SchoolDetailDrawer
         school={selectedSchool}
         allRecords={records}
+        transfers={periodTransfers}
         onClose={() => setSelectedSchool(null)}
       />
 
@@ -879,6 +1109,7 @@ export default function App() {
         onSuccess={handleUploadSuccess}
         onStudentBreakdownSuccess={handleStudentBreakdownSuccess}
         onOpenSetup={() => setIsSetupOpen(true)}
+        onRequireStaffAuth={() => setIsStaffAuthOpen(true)}
       />
 
       <SupabaseSetupDrawer
@@ -886,6 +1117,13 @@ export default function App() {
         onClose={() => setIsSetupOpen(false)}
         status={supabaseStatus}
         onRefreshStatus={() => loadInitialData(selectedPeriodId)}
+      />
+
+      <StaffAuthModal
+        isOpen={isStaffAuthOpen}
+        onClose={() => setIsStaffAuthOpen(false)}
+        authStatus={staffAuthStatus}
+        onAuthenticated={(nextStatus) => setStaffAuthStatus(nextStatus)}
       />
 
       <PositionTransferModal
@@ -900,6 +1138,8 @@ export default function App() {
         initialPositionNumbers={
           quickTransferPreset?.positionNo ? [quickTransferPreset.positionNo] : []
         }
+        isStaffAuthenticated={isStaffAuthenticated}
+        onRequireStaffAuth={() => setIsStaffAuthOpen(true)}
         onCreateTransfer={(payload) => {
           const id =
             typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'

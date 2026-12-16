@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type Express } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -1079,10 +1080,8 @@ function sanitizePositionNumbers(
     const academicRank = sanitizeText(obj.academicRank ?? obj.academic_rank, 120);
     const statusRaw = sanitizeText(obj.status, 16);
     const status: 'occupied' | 'vacant' = statusRaw === 'vacant' ? 'vacant' : 'occupied';
-    const holderName =
-      privacyStrip || status === 'vacant'
-        ? ''
-        : sanitizeText(obj.holderName ?? obj.holder_name, 160);
+    // Strict PDPA enforcement: never store individual names in position number registry
+    const holderName = '';
     const majorSubject = privacyStrip
       ? ''
       : sanitizeText(obj.majorSubject ?? obj.major_subject, 120);
@@ -1350,6 +1349,180 @@ function verifySameOrigin(
   next();
 }
 
+const SESSION_SECRET_KEY = (() => {
+  const envSecret = process.env.AUTH_SESSION_SECRET?.trim();
+  if (envSecret && envSecret.length >= 16) {
+    return crypto.createHash('sha256').update(envSecret).digest();
+  }
+  return crypto.randomBytes(32);
+})();
+
+const STAFF_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const AUTH_RATE_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_RATE_MAX_ATTEMPTS = 12;
+const authAttemptsByIp = new Map<string, number[]>();
+let inMemoryClaimedPasscodeHash: string | null = null;
+
+function getClientIpKey(req: express.Request): string {
+  const xff = req.headers['x-forwarded-for'];
+  const raw = Array.isArray(xff) ? xff[0] : xff || req.ip || 'unknown';
+  return String(raw).split(',')[0].trim() || 'unknown';
+}
+
+function checkAuthRateLimit(req: express.Request): { allowed: boolean; retryAfterSec?: number } {
+  const key = getClientIpKey(req);
+  const now = Date.now();
+  const prev = (authAttemptsByIp.get(key) ?? []).filter((ts) => now - ts < AUTH_RATE_WINDOW_MS);
+  if (prev.length >= AUTH_RATE_MAX_ATTEMPTS) {
+    const oldest = prev[0] ?? now;
+    const retryAfterSec = Math.max(1, Math.ceil((AUTH_RATE_WINDOW_MS - (now - oldest)) / 1000));
+    authAttemptsByIp.set(key, prev);
+    return { allowed: false, retryAfterSec };
+  }
+  prev.push(now);
+  authAttemptsByIp.set(key, prev);
+  return { allowed: true };
+}
+
+function hashPasscodeScrypt(passcode: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(passcode, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifyPasscodeScrypt(passcode: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, hexDigest] = parts;
+  if (!salt || !hexDigest) return false;
+  try {
+    const expected = Buffer.from(hexDigest, 'hex');
+    const actual = crypto.scryptSync(passcode, salt, 64);
+    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+  } catch {
+    return false;
+  }
+}
+
+function verifyEnvPasscode(candidate: string, configured: string): boolean {
+  const a = crypto.createHash('sha256').update(candidate).digest();
+  const b = crypto.createHash('sha256').update(configured).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function signStaffToken(): { token: string; expiresAt: number } {
+  const iat = Date.now();
+  const exp = iat + STAFF_TOKEN_TTL_MS;
+  const payloadB64 = Buffer.from(JSON.stringify({ role: 'staff', iat, exp }), 'utf8').toString('base64url');
+  const sigB64 = crypto
+    .createHmac('sha256', SESSION_SECRET_KEY)
+    .update(payloadB64)
+    .digest('base64url');
+  return { token: `${payloadB64}.${sigB64}`, expiresAt: exp };
+}
+
+function verifyStaffToken(authHeader: string | undefined): { valid: boolean; expiresAt?: number } {
+  if (!authHeader || typeof authHeader !== 'string') return { valid: false };
+  const match = authHeader.match(/^Bearer\s+([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/);
+  if (!match) return { valid: false };
+  const token = match[1];
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return { valid: false };
+  const payloadB64 = token.slice(0, dotIdx);
+  const sigB64 = token.slice(dotIdx + 1);
+
+  try {
+    const expectedSig = crypto
+      .createHmac('sha256', SESSION_SECRET_KEY)
+      .update(payloadB64)
+      .digest();
+    const actualSig = Buffer.from(sigB64, 'base64url');
+    if (expectedSig.length !== actualSig.length || !crypto.timingSafeEqual(expectedSig, actualSig)) {
+      return { valid: false };
+    }
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      role?: string;
+      exp?: number;
+    };
+    if (payload.role !== 'staff' || typeof payload.exp !== 'number' || payload.exp <= Date.now()) {
+      return { valid: false };
+    }
+    return { valid: true, expiresAt: payload.exp };
+  } catch {
+    return { valid: false };
+  }
+}
+
+async function resolveStaffAuthConfig(): Promise<{
+  mode: 'passcode_env' | 'claimed' | 'unclaimed';
+  claimedHash: string | null;
+}> {
+  const envPass = process.env.STAFF_ADMIN_PASSCODE?.trim();
+  if (envPass && envPass.length > 0) {
+    return { mode: 'passcode_env', claimedHash: null };
+  }
+
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from('workload_report_states')
+        .select('schools_data')
+        .eq('id', 'staff_auth_config')
+        .maybeSingle();
+      if (!error && data?.schools_data && typeof data.schools_data === 'object') {
+        const hash = (data.schools_data as Record<string, unknown>).passcodeHash;
+        if (typeof hash === 'string' && hash.startsWith('scrypt:')) {
+          inMemoryClaimedPasscodeHash = hash;
+          return { mode: 'claimed', claimedHash: hash };
+        }
+      }
+    } catch {
+      // fallback to memory cache
+    }
+  }
+
+  if (inMemoryClaimedPasscodeHash) {
+    return { mode: 'claimed', claimedHash: inMemoryClaimedPasscodeHash };
+  }
+  return { mode: 'unclaimed', claimedHash: null };
+}
+
+async function saveClaimedStaffHash(hash: string): Promise<void> {
+  inMemoryClaimedPasscodeHash = hash;
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    await client.from('workload_report_states').upsert(
+      {
+        id: 'staff_auth_config',
+        schools_data: { passcodeHash: hash, claimedAt: new Date().toISOString() },
+        signoff_meta: { version: 1 },
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
+  } catch {
+    // Non-fatal if workload_report_states table not created yet
+  }
+}
+
+function requireStaffAuth(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const verified = verifyStaffToken(req.headers.authorization);
+  if (!verified.valid) {
+    res.status(401).json({
+      error: 'กรุณาปลดล็อกโหมดเจ้าหน้าที่ก่อนแก้ไข นำเข้า หรือลบข้อมูล',
+      authRequired: true,
+    });
+    return;
+  }
+  next();
+}
+
 export function createApiApp(): Express {
   const app = express();
   app.disable('x-powered-by');
@@ -1360,6 +1533,153 @@ export function createApiApp(): Express {
   });
   app.use('/api', verifySameOrigin);
   app.use(express.json({ limit: '15mb' }));
+
+  app.get('/api/auth/status', async (req, res) => {
+    try {
+      const cfg = await resolveStaffAuthConfig();
+      const verified = verifyStaffToken(req.headers.authorization);
+      res.json({
+        mode: cfg.mode,
+        authenticated: verified.valid,
+        expiresAt: verified.expiresAt ?? null,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบสถานะสิทธิ์ได้',
+      });
+    }
+  });
+
+  app.post('/api/auth/setup', async (req, res) => {
+    try {
+      const rate = checkAuthRateLimit(req);
+      if (!rate.allowed) {
+        res.status(429).json({
+          error: `พยายามส่งคำขอมากเกินไป กรุณารอ ${rate.retryAfterSec ?? 60} วินาที`,
+        });
+        return;
+      }
+      const cfg = await resolveStaffAuthConfig();
+      if (cfg.mode !== 'unclaimed') {
+        res.status(409).json({
+          error: 'ระบบมีการตั้งค่ารหัสผ่านเจ้าหน้าที่ไว้แล้ว กรุณาใช้เมนูเข้าสู่ระบบ',
+        });
+        return;
+      }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+      if (passcode.length < 6 || passcode.length > 128) {
+        res.status(400).json({ error: 'รหัสผ่านเจ้าหน้าที่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร' });
+        return;
+      }
+      const hash = hashPasscodeScrypt(passcode);
+      await saveClaimedStaffHash(hash);
+      const signed = signStaffToken();
+      res.status(201).json({
+        ok: true,
+        mode: 'claimed',
+        authenticated: true,
+        token: signed.token,
+        expiresAt: signed.expiresAt,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'ตั้งค่ารหัสผ่านเจ้าหน้าที่ไม่สำเร็จ',
+      });
+    }
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    try {
+      const rate = checkAuthRateLimit(req);
+      if (!rate.allowed) {
+        res.status(429).json({
+          error: `ลองรหัสผ่านผิดหลายครั้ง กรุณารอ ${rate.retryAfterSec ?? 60} วินาที`,
+        });
+        return;
+      }
+      const cfg = await resolveStaffAuthConfig();
+      if (cfg.mode === 'unclaimed') {
+        res.status(400).json({
+          error: 'ยังไม่ได้ตั้งค่ารหัสผ่านเจ้าหน้าที่ครั้งแรก',
+          needsSetup: true,
+        });
+        return;
+      }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+      if (!passcode) {
+        res.status(400).json({ error: 'กรุณากรอกรหัสผ่านเจ้าหน้าที่' });
+        return;
+      }
+      const envPass = process.env.STAFF_ADMIN_PASSCODE?.trim();
+      const valid =
+        cfg.mode === 'passcode_env' && envPass
+          ? verifyEnvPasscode(passcode, envPass)
+          : cfg.claimedHash
+            ? verifyPasscodeScrypt(passcode, cfg.claimedHash)
+            : false;
+
+      if (!valid) {
+        res.status(401).json({ error: 'รหัสผ่านเจ้าหน้าที่ไม่ถูกต้อง' });
+        return;
+      }
+      const signed = signStaffToken();
+      res.json({
+        ok: true,
+        mode: cfg.mode,
+        authenticated: true,
+        token: signed.token,
+        expiresAt: signed.expiresAt,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'เข้าสู่ระบบเจ้าหน้าที่ไม่สำเร็จ',
+      });
+    }
+  });
+
+  app.post('/api/auth/logout', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.get('/api/backup', requireStaffAuth, async (_req, res) => {
+    try {
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady) {
+        res.status(503).json({ error: 'ยังไม่ได้เชื่อมต่อฐานข้อมูล Supabase' });
+        return;
+      }
+      const client = getSupabaseClient()!;
+      const [periodsRes, overallRes, posItems, workloadRes] = await Promise.all([
+        client.from('report_periods').select('*').order('buddhist_year', { ascending: false }),
+        status.overallStateReady
+          ? client.from('overall_meeting_states').select('*')
+          : Promise.resolve({ data: [], error: null }),
+        status.positionNumbersTableReady && status.positionNumbersColumnsReady
+          ? fetchAllPositionTableRows(client)
+          : status.workloadStateReady
+            ? readPositionItemsFromWorkloadState(client).then((r) => r.items)
+            : Promise.resolve([]),
+        status.workloadStateReady
+          ? client.from('workload_report_states').select('*').neq('id', 'staff_auth_config')
+          : Promise.resolve({ data: [], error: null }),
+      ]);
+
+      res.json({
+        exportedAt: new Date().toISOString(),
+        district: 'สพป.แม่ฮ่องสอน เขต 1',
+        periods: periodsRes.data ?? [],
+        overall_meeting_states: overallRes.data ?? [],
+        school_position_numbers: posItems,
+        workload_report_states: workloadRes.data ?? [],
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'สำรองข้อมูลไม่สำเร็จ',
+      });
+    }
+  });
 
   app.get('/api/status', async (_req, res) => {
     try {
@@ -1416,7 +1736,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.delete('/api/periods', async (_req, res) => {
+  app.delete('/api/periods', requireStaffAuth, async (_req, res) => {
     try {
       const status = await checkSupabaseStatus();
       if (!status.tablesReady) {
@@ -1483,7 +1803,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/periods', async (req, res) => {
+  app.post('/api/periods', requireStaffAuth, async (req, res) => {
     try {
       const status = await checkSupabaseStatus();
       if (!status.tablesReady) {
@@ -1662,7 +1982,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.delete('/api/periods/:id', async (req, res) => {
+  app.delete('/api/periods/:id', requireStaffAuth, async (req, res) => {
     try {
       const { id } = req.params;
       const status = await checkSupabaseStatus();
@@ -1695,7 +2015,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.delete('/api/years/:year', async (req, res) => {
+  app.delete('/api/years/:year', requireStaffAuth, async (req, res) => {
     try {
       const year = Number(req.params.year);
       const status = await checkSupabaseStatus();
@@ -1798,7 +2118,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/student-breakdowns/seed', async (_req, res) => {
+  app.post('/api/student-breakdowns/seed', requireStaffAuth, async (_req, res) => {
     try {
       const status = await checkSupabaseStatus();
       if (!status.tablesReady || !status.studentBreakdownReady) {
@@ -1855,7 +2175,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/student-breakdowns', async (req, res) => {
+  app.post('/api/student-breakdowns', requireStaffAuth, async (req, res) => {
     try {
       const status = await checkSupabaseStatus();
       if (!status.tablesReady || !status.studentBreakdownReady) {
@@ -1932,7 +2252,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.delete('/api/student-breakdowns/:id', async (req, res) => {
+  app.delete('/api/student-breakdowns/:id', requireStaffAuth, async (req, res) => {
     try {
       const { id } = req.params;
       const status = await checkSupabaseStatus();
@@ -1964,7 +2284,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.delete('/api/student-breakdowns', async (req, res) => {
+  app.delete('/api/student-breakdowns', requireStaffAuth, async (req, res) => {
     try {
       const semester = sanitizeText(req.query.semester, 32);
       const status = await checkSupabaseStatus();
@@ -2038,7 +2358,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.put('/api/overall-state/:periodId', async (req, res) => {
+  app.put('/api/overall-state/:periodId', requireStaffAuth, async (req, res) => {
     try {
       const { periodId } = req.params;
       if (!UUID_REGEX.test(periodId)) {
@@ -2082,7 +2402,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.patch('/api/overall-state/:periodId/transfers', async (req, res) => {
+  app.patch('/api/overall-state/:periodId/transfers', requireStaffAuth, async (req, res) => {
     try {
       const { periodId } = req.params;
       if (!UUID_REGEX.test(periodId)) {
@@ -2190,7 +2510,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/logs', async (req, res) => {
+  app.post('/api/logs', requireStaffAuth, async (req, res) => {
     try {
       const status = await checkSupabaseStatus();
       if (!status.tablesReady || !status.activityLogReady) {
@@ -2240,7 +2560,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.delete('/api/logs', async (_req, res) => {
+  app.delete('/api/logs', requireStaffAuth, async (_req, res) => {
     try {
       const status = await checkSupabaseStatus();
       if (!status.tablesReady || !status.activityLogReady) {
@@ -2301,7 +2621,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.put('/api/workload-state', async (req, res) => {
+  app.put('/api/workload-state', requireStaffAuth, async (req, res) => {
     try {
       const status = await checkSupabaseStatus();
       if (!status.tablesReady || !status.workloadStateReady) {
@@ -2418,7 +2738,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.put('/api/position-numbers', async (req, res) => {
+  app.put('/api/position-numbers', requireStaffAuth, async (req, res) => {
     try {
       const status = await checkSupabaseStatus();
       if (!status.tablesReady) {
@@ -2450,7 +2770,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/position-numbers/import-payroll', async (req, res) => {
+  app.post('/api/position-numbers/import-payroll', requireStaffAuth, async (req, res) => {
     try {
       const status = await checkSupabaseStatus();
       if (!status.tablesReady) {

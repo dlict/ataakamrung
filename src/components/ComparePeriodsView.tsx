@@ -24,6 +24,8 @@ interface ComparePeriodsViewProps {
   onDeleteYear: (buddhistYear: number) => Promise<void>;
   onDeleteAll: () => Promise<void>;
   onOpenUpload: () => void;
+  isStaffAuthenticated?: boolean;
+  onRequireStaffAuth?: () => void;
 }
 
 interface SchoolDeltaRow {
@@ -52,6 +54,8 @@ export function ComparePeriodsView({
   onDeleteYear,
   onDeleteAll,
   onOpenUpload,
+  isStaffAuthenticated = false,
+  onRequireStaffAuth,
 }: ComparePeriodsViewProps) {
   const [periodAId, setPeriodAId] = useState<string>('');
   const [periodBId, setPeriodBId] = useState<string>('');
@@ -307,13 +311,15 @@ export function ComparePeriodsView({
                 จัดการข้อมูลแยกตามปี พ.ศ.
               </h2>
               <p className="mt-0.5 text-sm text-[#6B7280]">
-                {supabaseStatus?.tablesReady
-                  ? 'สามารถลบข้อมูลทั้งปี พ.ศ. ลบงวดรายเดือน หรือล้างข้อมูลทั้งหมดออกจากฐานข้อมูล Supabase ได้'
-                  : 'เมื่อเชื่อมต่อฐานข้อมูล Supabase แล้ว จะสามารถลบข้อมูลรายปีและรายเดือนได้ถาวร'}
+                {!isStaffAuthenticated
+                  ? 'โหมดผู้บริหาร (ดูอย่างเดียว) — ปุ่มลบข้อมูลถูกล็อกไว้เพื่อป้องกันการลบโดยไม่ตั้งใจ'
+                  : supabaseStatus?.tablesReady
+                    ? 'สามารถลบข้อมูลทั้งปี พ.ศ. ลบงวดรายเดือน หรือล้างข้อมูลทั้งหมดออกจากฐานข้อมูล Supabase ได้'
+                    : 'เมื่อเชื่อมต่อฐานข้อมูล Supabase แล้ว จะสามารถลบข้อมูลรายปีและรายเดือนได้ถาวร'}
               </p>
             </div>
 
-            {supabaseStatus?.tablesReady && (
+            {isStaffAuthenticated && supabaseStatus?.tablesReady && (
               <div className="shrink-0 text-sm">
                 {confirmDeleteAll ? (
                   <div className="flex items-center gap-2.5 rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3 py-1.5">
@@ -362,7 +368,7 @@ export function ComparePeriodsView({
                   </p>
                 </div>
 
-                {supabaseStatus?.tablesReady && (
+                {isStaffAuthenticated && supabaseStatus?.tablesReady && (
                   <div className="shrink-0 text-sm">
                     {confirmDeleteYear === y.year ? (
                       <div className="flex items-center gap-2">
@@ -425,7 +431,13 @@ export function ComparePeriodsView({
             )}
             <button
               type="button"
-              onClick={onOpenUpload}
+              onClick={() => {
+                if (!isStaffAuthenticated) {
+                  onRequireStaffAuth?.();
+                  return;
+                }
+                onOpenUpload();
+              }}
               className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3.5 text-sm font-medium text-[#111827] transition-colors hover:bg-[#F9FAFB] whitespace-nowrap shrink-0"
             >
               <Upload className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
@@ -544,7 +556,7 @@ export function ComparePeriodsView({
                       >
                         เปิดดู
                       </button>
-                      {supabaseStatus?.tablesReady && !p.is_initial_snapshot && (
+                      {isStaffAuthenticated && supabaseStatus?.tablesReady && !p.is_initial_snapshot && (
                         <>
                           {confirmDeleteId === p.id ? (
                             <span className="inline-flex items-center gap-2">
@@ -598,7 +610,13 @@ export function ComparePeriodsView({
           </p>
           <button
             type="button"
-            onClick={onOpenUpload}
+            onClick={() => {
+              if (!isStaffAuthenticated) {
+                onRequireStaffAuth?.();
+                return;
+              }
+              onOpenUpload();
+            }}
             className="mt-4 inline-flex items-center gap-2 rounded-md bg-[#1E3A8A] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#1E40AF]"
           >
             <Upload className="h-4 w-4" aria-hidden="true" />

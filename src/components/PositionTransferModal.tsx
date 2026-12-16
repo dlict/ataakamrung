@@ -39,6 +39,8 @@ interface PositionTransferModalProps {
   onDeleteTransfer: (id: string) => void;
   onClearAllTransfers: () => void;
   onOpenPositionRegistry?: () => void;
+  isStaffAuthenticated?: boolean;
+  onRequireStaffAuth?: () => void;
 }
 
 const POSITION_TYPES_ORDER: readonly TransferPositionType[] = [
@@ -121,6 +123,8 @@ export function PositionTransferModal({
   onDeleteTransfer,
   onClearAllTransfers,
   onOpenPositionRegistry,
+  isStaffAuthenticated = false,
+  onRequireStaffAuth,
 }: PositionTransferModalProps) {
   const [fromSearch, setFromSearch] = useState('');
   const [toSearch, setToSearch] = useState('');
@@ -381,6 +385,10 @@ export function PositionTransferModal({
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return;
+    }
     if (!fromSchool || !toSchool || !canSubmit) return;
     const manualNos = customPosNosInput
       .split(/[,;\n]+/)
@@ -681,7 +689,7 @@ export function PositionTransferModal({
                                 </span>
                               )}
                               <span className="truncate text-[#6B7280]">
-                                {pos.holderName || pos.positionTitle}
+                                {pos.positionTitle}
                                 {pos.academicRank ? ` · ${pos.academicRank}` : ''}
                                 {pos.majorSubject ? ` · ${pos.majorSubject}` : ''}
                               </span>
@@ -856,14 +864,25 @@ export function PositionTransferModal({
                 >
                   ปิดหน้าต่าง
                 </button>
-                <button
-                  type="submit"
-                  disabled={!canSubmit}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-md bg-[#1E3A8A] px-5 text-sm font-medium text-white transition-colors hover:bg-[#1E40AF] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
-                  <span>ยืนยันตัดโอนย้ายตำแหน่ง</span>
-                </button>
+                {isStaffAuthenticated ? (
+                  <button
+                    type="submit"
+                    disabled={!canSubmit}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-md bg-[#1E3A8A] px-5 text-sm font-medium text-white transition-colors hover:bg-[#1E40AF] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
+                    <span>ยืนยันตัดโอนย้ายตำแหน่ง</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onRequireStaffAuth?.()}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-md bg-[#1E3A8A] px-5 text-sm font-medium text-white transition-colors hover:bg-[#1E40AF]"
+                  >
+                    <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
+                    <span>เข้าสู่โหมดเจ้าหน้าที่เพื่อตัดโอน</span>
+                  </button>
+                )}
               </div>
             </form>
 
@@ -878,7 +897,7 @@ export function PositionTransferModal({
                     สามารถแก้ไขหมายเหตุหรือยกเลิกคืนตำแหน่งได้ตลอดเวลา
                   </p>
                 </div>
-                {transfers.length > 0 && (
+                {isStaffAuthenticated && transfers.length > 0 && (
                   confirmClearAll ? (
                     <div className="flex items-center gap-1.5 text-xs">
                       <button
@@ -933,15 +952,17 @@ export function PositionTransferModal({
                             <span className="mx-1.5 text-[#1E3A8A]">→</span>
                             <span className="text-[#0F766E]">{t.toSchoolName}</span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteTransfer(t.id)}
-                            title="ยกเลิกการตัดโอนและคืนตำแหน่งกลับต้นทาง"
-                            aria-label={`ยกเลิกการตัดโอนจาก ${t.fromSchoolName} ไป ${t.toSchoolName}`}
-                            className="shrink-0 rounded p-1 text-[#9CA3AF] hover:bg-[#FEF2F2] hover:text-[#B91C1C]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
+                          {isStaffAuthenticated && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteTransfer(t.id)}
+                              title="ยกเลิกการตัดโอนและคืนตำแหน่งกลับต้นทาง"
+                              aria-label={`ยกเลิกการตัดโอนจาก ${t.fromSchoolName} ไป ${t.toSchoolName}`}
+                              className="shrink-0 rounded p-1 text-[#9CA3AF] hover:bg-[#FEF2F2] hover:text-[#B91C1C]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-x-2 text-[#4B5563] tabular-nums">
@@ -1006,17 +1027,19 @@ export function PositionTransferModal({
                                 <span className="italic text-[#9CA3AF]">ไม่ได้ระบุ</span>
                               )}
                             </p>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingNoteId(t.id);
-                                setEditingNoteDraft(t.note);
-                              }}
-                              className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[#1E3A8A] hover:underline"
-                            >
-                              <Edit3 className="h-3 w-3" aria-hidden="true" />
-                              <span>แก้ไข</span>
-                            </button>
+                            {isStaffAuthenticated && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingNoteId(t.id);
+                                  setEditingNoteDraft(t.note);
+                                }}
+                                className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[#1E3A8A] hover:underline"
+                              >
+                                <Edit3 className="h-3 w-3" aria-hidden="true" />
+                                <span>แก้ไข</span>
+                              </button>
+                            )}
                           </div>
                         )}
                       </li>

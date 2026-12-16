@@ -22,7 +22,7 @@ import {
   type SchoolStudentBreakdown,
   type SupabaseStatus,
 } from '../types/staffing';
-import { parseJsonResponse } from '../utils/api';
+import { parseJsonResponse, staffFetch } from '../utils/api';
 import {
   CRITERIA_FILTER_OPTIONS,
   getCriteriaCountForFilter,
@@ -73,6 +73,8 @@ interface WorkloadReportViewProps {
     mode: 'supabase' | 'preview'
   ) => void;
   onOpenSetup?: () => void;
+  isStaffAuthenticated?: boolean;
+  onRequireStaffAuth?: () => void;
 }
 
 function formatThaiTodayDate(): string {
@@ -141,6 +143,8 @@ export function WorkloadReportView({
   onConsumePreferredSchool,
   onBreakdownsUpdated,
   onOpenSetup,
+  isStaffAuthenticated = false,
+  onRequireStaffAuth,
 }: WorkloadReportViewProps) {
   const [schoolSearch, setSchoolSearch] = useState('');
   const [selectedCode, setSelectedCode] = useState<string>('');
@@ -207,9 +211,16 @@ export function WorkloadReportView({
   }, [buddhistYear, supabaseStatus?.workloadStateReady]);
 
   useEffect(() => {
-    if (!workloadHydrated || !workloadStateReady || !hasWorkloadEditsRef.current) return;
+    if (
+      !isStaffAuthenticated ||
+      !workloadHydrated ||
+      !workloadStateReady ||
+      !hasWorkloadEditsRef.current
+    ) {
+      return;
+    }
     const timer = window.setTimeout(() => {
-      fetch('/api/workload-state', {
+      staffFetch('/api/workload-state', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -221,7 +232,7 @@ export function WorkloadReportView({
       });
     }, 500);
     return () => window.clearTimeout(timer);
-  }, [storedByCode, meta, workloadHydrated, workloadStateReady]);
+  }, [storedByCode, meta, workloadHydrated, workloadStateReady, isStaffAuthenticated]);
 
   useEffect(() => {
     if (initialBreakdowns === null) return;
@@ -541,7 +552,7 @@ export function WorkloadReportView({
         return next;
       });
 
-      const res = await fetch('/api/student-breakdowns', {
+      const res = await staffFetch('/api/student-breakdowns', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -557,6 +568,10 @@ export function WorkloadReportView({
         detail?: string;
       }>(res);
 
+      if (res.status === 401) {
+        onRequireStaffAuth?.();
+        throw new Error(data.error || 'กรุณาเข้าสู่โหมดเจ้าหน้าที่ก่อนนำเข้า SchoolMIS');
+      }
       if (!res.ok) {
         throw new Error(data.error || data.detail || 'ไม่สามารถบันทึกข้อมูล SchoolMIS ลงฐานข้อมูลได้');
       }
@@ -661,22 +676,33 @@ export function WorkloadReportView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <label
-              className={`inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3.5 text-sm font-medium text-[#111827] transition-colors hover:bg-[#F9FAFB] whitespace-nowrap shrink-0 ${
-                uploadingMis ? 'pointer-events-none opacity-50' : ''
-              }`}
-              title="นำเข้าไฟล์ CSV รายงาน SchoolMIS แยกชั้นแยกห้อง (เช่น 2569-2-schoolmis-58010000.csv)"
-            >
-              <Upload className="h-4 w-4 text-[#1E3A8A]" aria-hidden="true" />
-              <span>{uploadingMis ? 'กำลังนำเข้า...' : 'นำเข้า SchoolMIS (.csv)'}</span>
-              <input
-                type="file"
-                accept=".csv,text/csv"
-                onChange={handleUploadSchoolMisCsv}
-                disabled={uploadingMis}
-                className="sr-only"
-              />
-            </label>
+            {isStaffAuthenticated ? (
+              <label
+                className={`inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3.5 text-sm font-medium text-[#111827] transition-colors hover:bg-[#F9FAFB] whitespace-nowrap shrink-0 ${
+                  uploadingMis ? 'pointer-events-none opacity-50' : ''
+                }`}
+                title="นำเข้าไฟล์ CSV รายงาน SchoolMIS แยกชั้นแยกห้อง (เช่น 2569-2-schoolmis-58010000.csv)"
+              >
+                <Upload className="h-4 w-4 text-[#1E3A8A]" aria-hidden="true" />
+                <span>{uploadingMis ? 'กำลังนำเข้า...' : 'นำเข้า SchoolMIS (.csv)'}</span>
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={handleUploadSchoolMisCsv}
+                  disabled={uploadingMis}
+                  className="sr-only"
+                />
+              </label>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onRequireStaffAuth?.()}
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3.5 text-sm font-medium text-[#374151] transition-colors hover:bg-[#F9FAFB] whitespace-nowrap shrink-0"
+              >
+                <Upload className="h-4 w-4 text-[#1E3A8A]" aria-hidden="true" />
+                <span>นำเข้า SchoolMIS (.csv)</span>
+              </button>
+            )}
 
             <button
               type="button"

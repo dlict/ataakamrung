@@ -71,6 +71,8 @@ interface StudentBreakdownsViewProps {
   onSeedDefault: () => Promise<void>;
   onOpenWorkload: (record: SchoolStudentBreakdown) => void;
   onOpenSetup: () => void;
+  isStaffAuthenticated?: boolean;
+  onRequireStaffAuth?: () => void;
 }
 
 export function StudentBreakdownsView({
@@ -90,6 +92,8 @@ export function StudentBreakdownsView({
   onSeedDefault,
   onOpenWorkload,
   onOpenSetup,
+  isStaffAuthenticated = false,
+  onRequireStaffAuth,
 }: StudentBreakdownsViewProps) {
   const [search, setSearch] = useState('');
   const [districtFilter, setDistrictFilter] = useState('all');
@@ -206,7 +210,9 @@ export function StudentBreakdownsView({
   }, [filteredRecords]);
 
   const canModifyDb =
-    mode === 'supabase' && Boolean(supabaseStatus?.tablesReady && supabaseStatus?.studentBreakdownReady);
+    isStaffAuthenticated &&
+    mode === 'supabase' &&
+    Boolean(supabaseStatus?.tablesReady && supabaseStatus?.studentBreakdownReady);
 
   async function handleExportExcel() {
     if (filteredRecords.length === 0 || exporting) return;
@@ -321,7 +327,13 @@ export function StudentBreakdownsView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={onOpenUploadStudents}
+              onClick={() => {
+                if (!isStaffAuthenticated) {
+                  onRequireStaffAuth?.();
+                  return;
+                }
+                onOpenUploadStudents();
+              }}
               className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3.5 text-sm font-medium text-[#111827] transition-colors hover:bg-[#F9FAFB] whitespace-nowrap shrink-0"
             >
               <Upload className="h-4 w-4 text-[#1E3A8A]" aria-hidden="true" />
@@ -583,13 +595,19 @@ export function StudentBreakdownsView({
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
-              onClick={onOpenUploadStudents}
+              onClick={() => {
+                if (!isStaffAuthenticated) {
+                  onRequireStaffAuth?.();
+                  return;
+                }
+                onOpenUploadStudents();
+              }}
               className="inline-flex items-center gap-2 rounded-md bg-[#1E3A8A] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1E40AF]"
             >
               <Upload className="h-4 w-4" aria-hidden="true" />
               <span>นำเข้าไฟล์ SchoolMIS (.csv)</span>
             </button>
-            {supabaseStatus?.tablesReady && supabaseStatus?.studentBreakdownReady && (
+            {isStaffAuthenticated && supabaseStatus?.tablesReady && supabaseStatus?.studentBreakdownReady && (
               <button
                 type="button"
                 disabled={seeding}

@@ -74,6 +74,8 @@ interface PositionNumbersViewProps {
   }) => void;
   onGoToOverallTransfers: () => void;
   onOpenSetup: () => void;
+  isStaffAuthenticated?: boolean;
+  onRequireStaffAuth?: () => void;
 }
 
 type SchoolFilterMode = 'all' | 'surplus' | 'has_vacant' | 'incomplete_j18';
@@ -109,6 +111,8 @@ export function PositionNumbersView({
   onQuickTransferFromPosition,
   onGoToOverallTransfers,
   onOpenSetup,
+  isStaffAuthenticated = false,
+  onRequireStaffAuth,
 }: PositionNumbersViewProps) {
   const [schoolSearch, setSchoolSearch] = useState('');
   const [schoolFilterMode, setSchoolFilterMode] = useState<SchoolFilterMode>('all');
@@ -127,7 +131,6 @@ export function PositionNumbersView({
   const [addStatus, setAddStatus] = useState<PositionStatus>('occupied');
   const [addTitle, setAddTitle] = useState(DEFAULT_TITLES_BY_CATEGORY.teacher);
   const [addAcademicRank, setAddAcademicRank] = useState('');
-  const [addHolder, setAddHolder] = useState('');
   const [addMajor, setAddMajor] = useState('');
   const [addNote, setAddNote] = useState('');
   const [addError, setAddError] = useState('');
@@ -141,7 +144,6 @@ export function PositionNumbersView({
     status: PositionStatus;
     positionTitle: string;
     academicRank: string;
-    holderName: string;
     majorSubject: string;
     note: string;
   } | null>(null);
@@ -360,7 +362,7 @@ export function PositionNumbersView({
         }
         if (q) {
           const rec = recordByCode.get(item.schoolCode);
-          const hay = `${item.directPayNo ?? ''} ${item.positionNo} ${item.schoolCode} ${item.schoolName} ${rec?.district ?? ''} ${item.positionTitle} ${item.academicRank ?? ''} ${item.holderName} ${item.majorSubject} ${item.note}`.toLowerCase();
+          const hay = `${item.directPayNo ?? ''} ${item.positionNo} ${item.schoolCode} ${item.schoolName} ${rec?.district ?? ''} ${item.positionTitle} ${item.academicRank ?? ''} ${item.majorSubject} ${item.note}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -384,6 +386,10 @@ export function PositionNumbersView({
   }, [payrollCsvText, records]);
 
   function openAddModal() {
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return;
+    }
     const defaultSchool =
       selectedSchoolCode !== 'all'
         ? selectedSchoolCode
@@ -407,7 +413,6 @@ export function PositionNumbersView({
     setAddStatus('occupied');
     setAddTitle(DEFAULT_TITLES_BY_CATEGORY[defaultCat]);
     setAddAcademicRank('');
-    setAddHolder('');
     setAddMajor('');
     setAddNote('');
     setAddError('');
@@ -459,7 +464,7 @@ export function PositionNumbersView({
       positionTitle: addTitle.trim() || DEFAULT_TITLES_BY_CATEGORY[addCategory],
       academicRank: addAcademicRank.trim(),
       status: addStatus,
-      holderName: addStatus === 'vacant' ? '' : addHolder.trim(),
+      holderName: '',
       majorSubject: addMajor.trim(),
       sourcePeriod: '',
       note: addNote.trim(),
@@ -482,7 +487,6 @@ export function PositionNumbersView({
       setAddDirectPayNo('');
       setAddPosNo('');
       setAddAcademicRank('');
-      setAddHolder('');
       setAddMajor('');
       setAddNote('');
       setAddError('');
@@ -492,6 +496,10 @@ export function PositionNumbersView({
   }
 
   function handleScaffoldSchoolFromJ18() {
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return;
+    }
     if (!selectedRecord) return;
     const created = buildMissingJ18ScaffoldItems(selectedRecord, selectedSchoolItems);
     if (created.length === 0) {
@@ -511,6 +519,10 @@ export function PositionNumbersView({
   }
 
   function startInlineEdit(item: SchoolPositionItem) {
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return;
+    }
     setEditingId(item.id);
     setEditDraft({
       directPayNo: item.directPayNo ?? '',
@@ -519,13 +531,16 @@ export function PositionNumbersView({
       status: item.status,
       positionTitle: item.positionTitle,
       academicRank: item.academicRank ?? '',
-      holderName: item.holderName,
       majorSubject: item.majorSubject,
       note: item.note,
     });
   }
 
   function saveInlineEdit(original: SchoolPositionItem) {
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return;
+    }
     if (!editDraft) return;
     const trimmedPosNo = editDraft.positionNo.trim();
     if (!trimmedPosNo) return;
@@ -538,7 +553,7 @@ export function PositionNumbersView({
       status: editDraft.status,
       positionTitle: editDraft.positionTitle.trim(),
       academicRank: editDraft.academicRank.trim(),
-      holderName: editDraft.status === 'vacant' ? '' : editDraft.holderName.trim(),
+      holderName: '',
       majorSubject: editDraft.majorSubject.trim(),
       note: editDraft.note.trim(),
       updatedAt: new Date().toISOString(),
@@ -559,6 +574,10 @@ export function PositionNumbersView({
   }
 
   function handleDeletePosition(item: SchoolPositionItem) {
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return;
+    }
     onReplacePositionNumbers(
       positionNumbers.filter((x) => x.id !== item.id),
       {
@@ -573,6 +592,10 @@ export function PositionNumbersView({
   }
 
   function handleClearSelectedSchoolItems() {
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return;
+    }
     if (!selectedRecord || selectedSchoolItems.length === 0) return;
     const count = selectedSchoolItems.length;
     onReplacePositionNumbers(
@@ -674,6 +697,10 @@ export function PositionNumbersView({
           <button
             type="button"
             onClick={() => {
+              if (!isStaffAuthenticated) {
+                onRequireStaffAuth?.();
+                return;
+              }
               setPayrollImportError('');
               setIsImportOpen(true);
             }}
@@ -1051,44 +1078,46 @@ export function PositionNumbersView({
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleScaffoldSchoolFromJ18}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[#1E3A8A] bg-[#EFF6FF] px-3 py-1.5 text-xs font-semibold text-[#1E3A8A] hover:bg-[#DBEAFE] whitespace-nowrap"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>สร้างโครงตามยอด จ.18</span>
-                  </button>
-                  {selectedSchoolItems.length > 0 && (
-                    confirmClearSchool ? (
-                      <div className="flex items-center gap-1.5 text-xs">
+                {isStaffAuthenticated && (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleScaffoldSchoolFromJ18}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#1E3A8A] bg-[#EFF6FF] px-3 py-1.5 text-xs font-semibold text-[#1E3A8A] hover:bg-[#DBEAFE] whitespace-nowrap"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>สร้างโครงตามยอด จ.18</span>
+                    </button>
+                    {selectedSchoolItems.length > 0 && (
+                      confirmClearSchool ? (
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <button
+                            type="button"
+                            onClick={handleClearSelectedSchoolItems}
+                            className="font-semibold text-[#B91C1C] hover:underline"
+                          >
+                            ยืนยันล้างทั้งหมด
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearSchool(false)}
+                            className="text-[#6B7280] hover:text-[#111827]"
+                          >
+                            ยกเลิก
+                          </button>
+                        </div>
+                      ) : (
                         <button
                           type="button"
-                          onClick={handleClearSelectedSchoolItems}
-                          className="font-semibold text-[#B91C1C] hover:underline"
+                          onClick={() => setConfirmClearSchool(true)}
+                          className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1.5 text-xs font-medium text-[#B91C1C] hover:bg-[#FEE2E2] whitespace-nowrap"
                         >
-                          ยืนยันล้างทั้งหมด
+                          ล้างรายการโรงเรียนนี้
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmClearSchool(false)}
-                          className="text-[#6B7280] hover:text-[#111827]"
-                        >
-                          ยกเลิก
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmClearSchool(true)}
-                        className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1.5 text-xs font-medium text-[#B91C1C] hover:bg-[#FEE2E2] whitespace-nowrap"
-                      >
-                        ล้างรายการโรงเรียนนี้
-                      </button>
-                    )
-                  )}
-                </div>
+                      )
+                    )}
+                  </div>
+                )}
               </div>
 
               {scaffoldNotice && (
@@ -1444,27 +1473,15 @@ export function PositionNumbersView({
                                   className="h-7 w-1/2 rounded border border-[#D1D5DB] bg-white px-2 text-xs"
                                 />
                               </div>
-                              <div className="flex gap-1">
-                                <input
-                                  type="text"
-                                  disabled={editDraft.status === 'vacant'}
-                                  value={editDraft.status === 'vacant' ? '' : editDraft.holderName}
-                                  onChange={(e) =>
-                                    setEditDraft({ ...editDraft, holderName: e.target.value })
-                                  }
-                                  placeholder={editDraft.status === 'vacant' ? 'ตำแหน่งว่าง' : 'ชื่อ-สกุล (ไม่บังคับ)'}
-                                  className="h-7 w-1/2 rounded border border-[#D1D5DB] bg-white px-2 text-xs disabled:bg-[#F3F4F6]"
-                                />
-                                <input
-                                  type="text"
-                                  value={editDraft.majorSubject}
-                                  onChange={(e) =>
-                                    setEditDraft({ ...editDraft, majorSubject: e.target.value })
-                                  }
-                                  placeholder="วิชาเอก"
-                                  className="h-7 w-1/2 rounded border border-[#D1D5DB] bg-white px-2 text-xs"
-                                />
-                              </div>
+                              <input
+                                type="text"
+                                value={editDraft.majorSubject}
+                                onChange={(e) =>
+                                  setEditDraft({ ...editDraft, majorSubject: e.target.value })
+                                }
+                                placeholder="วิชาเอก (ถ้ามี)"
+                                className="h-7 w-full rounded border border-[#D1D5DB] bg-white px-2 text-xs"
+                              />
                             </td>
                             <td className="px-2 py-2">
                               <input
@@ -1579,8 +1596,6 @@ export function PositionNumbersView({
                               <span className="text-[11px] text-[#B45309]">
                                 อัตราว่างพร้อมตรวจสอบ/ตัดโอน
                               </span>
-                            ) : item.holderName ? (
-                              <div className="text-xs text-[#374151]">{item.holderName}</div>
                             ) : (
                               <span className="text-[11px] text-[#6B7280]">
                                 เฉพาะตำแหน่งเลขที่ (ปลอดข้อมูลส่วนบุคคล)
@@ -1600,60 +1615,64 @@ export function PositionNumbersView({
                             )}
                           </td>
                           <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1.5">
-                              {transferType && !txOut && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onQuickTransferFromPosition({
-                                      fromSchoolCode: item.schoolCode,
-                                      positionType: transferType,
-                                      positionNo: item.positionNo,
-                                    })
-                                  }
-                                  title={`ตัดโอนตำแหน่งเลขที่ ${item.positionNo}`}
-                                  className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-1 text-[11px] font-medium text-[#1E3A8A] hover:bg-[#DBEAFE]"
-                                >
-                                  <ArrowRightLeft className="h-3 w-3" aria-hidden="true" />
-                                  <span>ตัดโอน</span>
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => startInlineEdit(item)}
-                                aria-label={`แก้ไข ${item.positionNo}`}
-                                className="rounded p-1 text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827]"
-                              >
-                                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
-                              {confirmDeleteId === item.id ? (
-                                <span className="inline-flex items-center gap-1 text-[11px]">
+                            {isStaffAuthenticated ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                {transferType && !txOut && (
                                   <button
                                     type="button"
-                                    onClick={() => handleDeletePosition(item)}
-                                    className="font-semibold text-[#B91C1C] hover:underline"
+                                    onClick={() =>
+                                      onQuickTransferFromPosition({
+                                        fromSchoolCode: item.schoolCode,
+                                        positionType: transferType,
+                                        positionNo: item.positionNo,
+                                      })
+                                    }
+                                    title={`ตัดโอนตำแหน่งเลขที่ ${item.positionNo}`}
+                                    className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-1 text-[11px] font-medium text-[#1E3A8A] hover:bg-[#DBEAFE]"
                                   >
-                                    ลบ
+                                    <ArrowRightLeft className="h-3 w-3" aria-hidden="true" />
+                                    <span>ตัดโอน</span>
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(null)}
-                                    className="text-[#6B7280]"
-                                  >
-                                    ยกเลิก
-                                  </button>
-                                </span>
-                              ) : (
+                                )}
                                 <button
                                   type="button"
-                                  onClick={() => setConfirmDeleteId(item.id)}
-                                  aria-label={`ลบ ${item.positionNo}`}
-                                  className="rounded p-1 text-[#9CA3AF] hover:bg-[#FEF2F2] hover:text-[#B91C1C]"
+                                  onClick={() => startInlineEdit(item)}
+                                  aria-label={`แก้ไข ${item.positionNo}`}
+                                  className="rounded p-1 text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827]"
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                                 </button>
-                              )}
-                            </div>
+                                {confirmDeleteId === item.id ? (
+                                  <span className="inline-flex items-center gap-1 text-[11px]">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeletePosition(item)}
+                                      className="font-semibold text-[#B91C1C] hover:underline"
+                                    >
+                                      ลบ
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteId(null)}
+                                      className="text-[#6B7280]"
+                                    >
+                                      ยกเลิก
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(item.id)}
+                                    aria-label={`ลบ ${item.positionNo}`}
+                                    className="rounded p-1 text-[#9CA3AF] hover:bg-[#FEF2F2] hover:text-[#B91C1C]"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-[#9CA3AF]">ดูอย่างเดียว</span>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1791,32 +1810,17 @@ export function PositionNumbersView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-semibold text-[#374151]">
-                    ชื่อ-สกุลผู้ดำรงตำแหน่ง (ไม่บังคับ)
-                  </label>
-                  <input
-                    type="text"
-                    disabled={addStatus === 'vacant'}
-                    value={addStatus === 'vacant' ? '' : addHolder}
-                    onChange={(e) => setAddHolder(e.target.value)}
-                    placeholder={addStatus === 'vacant' ? 'ตำแหน่งว่าง (ไม่ต้องระบุ)' : 'เว้นว่างได้เพื่อความปลอดภัย'}
-                    className="mt-1 h-10 w-full rounded-md border border-[#D1D5DB] px-3 text-sm text-[#111827] disabled:bg-[#F3F4F6]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#374151]">
-                    วิชาเอก / กลุ่มสาระ
-                  </label>
-                  <input
-                    type="text"
-                    value={addMajor}
-                    onChange={(e) => setAddMajor(e.target.value)}
-                    placeholder="เช่น คณิตศาสตร์, ปฐมวัย"
-                    className="mt-1 h-10 w-full rounded-md border border-[#D1D5DB] px-3 text-sm text-[#111827]"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#374151]">
+                  วิชาเอก / กลุ่มสาระ (ไม่เก็บข้อมูลส่วนบุคคล)
+                </label>
+                <input
+                  type="text"
+                  value={addMajor}
+                  onChange={(e) => setAddMajor(e.target.value)}
+                  placeholder="เช่น คณิตศาสตร์, ปฐมวัย"
+                  className="mt-1 h-10 w-full rounded-md border border-[#D1D5DB] px-3 text-sm text-[#111827]"
+                />
               </div>
 
               <div>

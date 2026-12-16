@@ -1,3 +1,28 @@
+let inMemoryStaffToken: string | null = null;
+
+export function setStaffAuthToken(token: string | null): void {
+  inMemoryStaffToken = token && token.trim() ? token.trim() : null;
+}
+
+export function getStaffAuthToken(): string | null {
+  return inMemoryStaffToken;
+}
+
+export function getStaffAuthHeaders(extra?: HeadersInit): Headers {
+  const headers = new Headers(extra);
+  if (inMemoryStaffToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${inMemoryStaffToken}`);
+  }
+  return headers;
+}
+
+export function staffFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  return fetch(input, {
+    ...init,
+    headers: getStaffAuthHeaders(init.headers),
+  });
+}
+
 export async function parseJsonResponse<T>(res: Response): Promise<T> {
   const contentType = res.headers.get('content-type') || '';
   const text = await res.text();

@@ -280,14 +280,15 @@ export type CriteriaStatusFilter =
   | 'overall_surplus'
   | 'overall_deficit';
 
+export interface StaffAuthStatus {
+  mode: 'passcode_env' | 'claimed' | 'unclaimed';
+  authenticated: boolean;
+  expiresAt: number | null;
+}
+
 export type ActiveTab =
   | 'overview'
-  | 'schools'
   | 'overall-meeting'
   | 'position-numbers'
-  | 'student-breakdowns'
   | 'workload'
-  | 'compare-schools'
   | 'compare';
-
-

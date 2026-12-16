@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   ArrowDown,
   ArrowDownUp,
+  ArrowRight,
   ArrowRightLeft,
   ArrowUp,
   ChevronDown,
@@ -17,6 +18,7 @@ import {
   Minimize2,
   Minus,
   Plus,
+  Printer,
   RotateCcw,
   Search,
   SlidersHorizontal,
@@ -28,7 +30,7 @@ import type {
   SchoolStaffingRecord,
   SupabaseStatus,
 } from '../types/staffing';
-import { parseJsonResponse } from '../utils/api';
+import { parseJsonResponse, staffFetch } from '../utils/api';
 import { getRelatedBranchGroupCodes } from '../utils/branchGrouping';
 import {
   CRITERIA_FILTER_OPTIONS,
@@ -72,6 +74,11 @@ interface OverallMeetingViewProps {
   onOpenPositionRegistry?: () => void;
   supabaseStatus?: SupabaseStatus | null;
   onOpenSetup?: () => void;
+  isStaffAuthenticated?: boolean;
+  onRequireStaffAuth?: () => void;
+  compareCodes?: string[];
+  onToggleCompareCode?: (code: string) => void;
+  onGoToCompare?: () => void;
 }
 
 type ExtraMeetingStatusFilter =
@@ -328,8 +335,15 @@ export function OverallMeetingView({
   onOpenPositionRegistry,
   supabaseStatus = null,
   onOpenSetup,
+  isStaffAuthenticated = false,
+  onRequireStaffAuth,
+  compareCodes = [],
+  onToggleCompareCode,
+  onGoToCompare,
 }: OverallMeetingViewProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [viewDataMode, setViewDataMode] = useState<'meeting' | 'raw'>('meeting');
+  const [showTransferSummaryBanner, setShowTransferSummaryBanner] = useState(true);
   const [search, setSearch] = useState('');
   const [extraStatusFilter, setExtraStatusFilter] =
     useState<ExtraMeetingStatusFilter | null>(null);
@@ -574,6 +588,7 @@ export function OverallMeetingView({
   // Auto-save simulation overrides and UI settings to Supabase (debounced)
   useEffect(() => {
     if (
+      !isStaffAuthenticated ||
       !selectedPeriodId ||
       !supabaseStateReady ||
       hydratedPeriodRef.current !== selectedPeriodId ||
@@ -583,7 +598,7 @@ export function OverallMeetingView({
     }
 
     const timer = window.setTimeout(() => {
-      fetch(`/api/overall-state/${encodeURIComponent(selectedPeriodId)}`, {
+      staffFetch(`/api/overall-state/${encodeURIComponent(selectedPeriodId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -610,6 +625,7 @@ export function OverallMeetingView({
 
     return () => window.clearTimeout(timer);
   }, [
+    isStaffAuthenticated,
     selectedPeriodId,
     supabaseStateReady,
     simOverrides,
@@ -635,7 +651,8 @@ export function OverallMeetingView({
       school_name?: string;
       details?: Record<string, unknown>;
     }) => {
-      fetch('/api/logs', {
+      if (!isStaffAuthenticated) return;
+      staffFetch('/api/logs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -647,7 +664,7 @@ export function OverallMeetingView({
         // Non-blocking audit log write
       });
     },
-    [selectedPeriodId]
+    [selectedPeriodId, isStaffAuthenticated]
   );
 
   const relatedBranchCodes = useMemo(
@@ -659,6 +676,8 @@ export function OverallMeetingView({
     () => buildTransferAdjustmentsMap(transfers),
     [transfers]
   );
+
+  const isRawView = viewDataMode === 'raw';
 
   const allPeriodComputedSchools = useMemo(
     () =>
@@ -681,16 +700,16 @@ export function OverallMeetingView({
     const computedAll = records.map((r) =>
       computeOverallSchool(
         r,
-        simOverrides[r.school_code],
+        isRawView ? undefined : simOverrides[r.school_code],
         {
           includeSection73,
           applySection73Criteria,
         },
-        transferAdjMap.get(r.school_code)
+        isRawView ? undefined : transferAdjMap.get(r.school_code)
       )
     );
     return groupOverallSchools(computedAll);
-  }, [records, simOverrides, includeSection73, applySection73Criteria, transferAdjMap]);
+  }, [records, isRawView, simOverrides, includeSection73, applySection73Criteria, transferAdjMap]);
 
   const unitCriteriaCounts = useMemo(() => {
     let surplus = 0;
@@ -1190,6 +1209,10 @@ export function OverallMeetingView({
   }
 
   function handleCreateTransfer(payload: Omit<PositionTransfer, 'id' | 'createdAt'>) {
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return;
+    }
     const id =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
@@ -1464,7 +1487,7 @@ export function OverallMeetingView({
       );
     }
 
-    if (!editable) {
+    if (!editable || isRawView) {
       return (
         <span className={`font-mono-num ${options?.bold ? 'font-semibold' : ''} ${options?.textClass ?? 'text-[#111827]'}`}>
           {formatNumber(value)}
@@ -1477,7 +1500,7 @@ export function OverallMeetingView({
 
     return (
       <div className="inline-flex items-center justify-center gap-1">
-        {quickStepperMode && (
+        {quickStepperMode && isStaffAuthenticated && (
           <button
             type="button"
             onClick={(e) => {
@@ -1500,13 +1523,21 @@ export function OverallMeetingView({
           type="button"
           onClick={(e) => {
             e.stopPropagation();
+            if (!isStaffAuthenticated) {
+              onRequireStaffAuth?.();
+              return;
+            }
             setEditingCell({
               schoolCode: item.schoolCode,
               field,
               draft: String(value),
             });
           }}
-          title="คลิกเพื่อแก้ไขตัวเลขจำลอง"
+          title={
+            isStaffAuthenticated
+              ? 'คลิกเพื่อแก้ไขตัวเลขจำลอง'
+              : 'โหมดผู้บริหาร (ดูอย่างเดียว) · คลิกเพื่อเข้าสู่โหมดเจ้าหน้าที่'
+          }
           className={`rounded px-1.5 py-0.5 font-mono-num transition-colors hover:bg-[#E0E7FF]/70 ${
             options?.bold ? 'font-semibold' : ''
           } ${options?.textClass ?? 'text-[#111827]'}`}
@@ -1576,6 +1607,42 @@ export function OverallMeetingView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex h-9 items-center rounded-md border border-[#E5E7EB] bg-[#F3F4F6] p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setViewDataMode('meeting')}
+                className={`h-7 rounded px-2.5 font-medium transition-colors whitespace-nowrap ${
+                  viewDataMode === 'meeting'
+                    ? 'bg-white text-[#1E3A8A] shadow-xs'
+                    : 'text-[#6B7280] hover:text-[#111827]'
+                }`}
+              >
+                หลังจำลอง & ตัดโอน
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewDataMode('raw')}
+                className={`h-7 rounded px-2.5 font-medium transition-colors whitespace-nowrap ${
+                  viewDataMode === 'raw'
+                    ? 'bg-white text-[#111827] shadow-xs'
+                    : 'text-[#6B7280] hover:text-[#111827]'
+                }`}
+              >
+                ข้อมูลจริง (จ.18 เดิม)
+              </button>
+            </div>
+
+            {onGoToCompare && compareCodes.length >= 2 && (
+              <button
+                type="button"
+                onClick={onGoToCompare}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[#1E3A8A] bg-[#EFF6FF] px-3 text-xs sm:text-sm font-medium text-[#1E3A8A] transition-colors hover:bg-[#DBEAFE] whitespace-nowrap"
+              >
+                <span>เทียบ {formatNumber(compareCodes.length)} ร.ร.</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setShowFilters((prev) => !prev)}
@@ -1603,7 +1670,7 @@ export function OverallMeetingView({
               </button>
             )}
 
-            {modifiedCount > 0 && (
+            {isStaffAuthenticated && !isRawView && modifiedCount > 0 && (
               <button
                 type="button"
                 onClick={() => {
@@ -1662,6 +1729,15 @@ export function OverallMeetingView({
             >
               <History className="h-4 w-4 text-[#1E3A8A]" aria-hidden="true" />
               <span>บันทึกรายวัน</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3 text-xs sm:text-sm font-medium text-[#111827] transition-colors hover:bg-[#F9FAFB] whitespace-nowrap print:hidden"
+            >
+              <Printer className="h-4 w-4 text-[#4B5563]" aria-hidden="true" />
+              <span>พิมพ์ A4</span>
             </button>
 
             <button
@@ -2295,14 +2371,70 @@ export function OverallMeetingView({
               </div>
 
               <span className="text-xs text-[#6B7280]">
-                ลากเส้นขอบขวาของหัวคอลัมน์เพื่อย่อ/ขยายขนาดแต่ละช่องเหมือน Excel ·{' '}
-                {includeSection73
-                  ? applySection73Criteria
-                    ? 'นำเกณฑ์ข้อ 7.3 (1/2/3 อัตรา) เทียบกับอัตราเสริมแล้ว'
-                    : 'เกณฑ์ข้อ 7.3 กำหนดเอง'
-                  : 'ไม่ใช้เกณฑ์ข้อ 7.3'}
+                {isRawView
+                  ? 'กำลังดูข้อมูลจริงตาม จ.18 ต้นฉบับ (ยังไม่รวมจำลองและตัดโอน)'
+                  : 'ลากเส้นขอบขวาของหัวคอลัมน์เพื่อปรับขนาด · ' +
+                    (includeSection73
+                      ? applySection73Criteria
+                        ? 'นำเกณฑ์ข้อ 7.3 (1/2/3 อัตรา) เทียบกับอัตราเสริมแล้ว'
+                        : 'เกณฑ์ข้อ 7.3 กำหนดเอง'
+                      : 'ไม่ใช้เกณฑ์ข้อ 7.3')}
               </span>
             </div>
+          </div>
+        )}
+
+        {/* Origin -> Destination Transfer Summary Banner */}
+        {transfers.length > 0 && (
+          <div className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF]/65 px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowTransferSummaryBanner((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 font-semibold text-[#1E3A8A] hover:underline"
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  เส้นทางตัดโอนตำแหน่งงวดนี้ (ต้นทาง → ปลายทาง): {formatNumber(transfers.length)} รายการ (รวม{' '}
+                  {formatNumber(transfers.reduce((sum, t) => sum + t.quantity, 0))} อัตรา)
+                </span>
+                {showTransferSummaryBanner ? (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => openTransferModalForSchool(null)}
+                className="font-semibold text-[#1E3A8A] hover:underline whitespace-nowrap"
+              >
+                {isStaffAuthenticated ? 'จัดการ / เพิ่มรายการตัดโอน →' : 'ดูรายละเอียดตัดโอนทั้งหมด →'}
+              </button>
+            </div>
+            {showTransferSummaryBanner && (
+              <div className="mt-2 grid grid-cols-1 gap-1.5 md:grid-cols-2">
+                {transfers.map((t) => (
+                  <div
+                    key={`banner-tx-${t.id}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#DBEAFE] bg-white px-2.5 py-1.5 text-[11px]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <span className="font-semibold text-[#B45309]">{t.fromSchoolName}</span>
+                      <span className="mx-1.5 font-bold text-[#1E3A8A]">→</span>
+                      <span className="font-semibold text-[#0F766E]">{t.toSchoolName}</span>
+                      {t.note && <span className="ml-1.5 text-[#6B7280]">({t.note})</span>}
+                    </div>
+                    <div className="shrink-0 font-mono-num font-semibold text-[#1E3A8A]">
+                      {TRANSFER_POSITION_LABELS[t.positionType]} {formatNumber(t.quantity)} อัตรา
+                      {t.positionNumbers && t.positionNumbers.length > 0
+                        ? ` · เลขที่ ${t.positionNumbers.join(', ')}`
+                        : ''}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -2688,54 +2820,67 @@ export function OverallMeetingView({
                       {/* Col 2: โรงเรียน / รหัส */}
                       <td className={cellPad}>
                         <div className="flex items-start justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onSelectSchool(data.record)}
-                            className="min-w-0 text-left group"
-                          >
-                            <div className="font-medium text-[#111827] group-hover:text-[#1E3A8A] group-hover:underline">
-                              {isMainOnly
-                                ? `เฉพาะโรงเรียนหลัก: ${data.schoolName}`
-                                : isBranch
-                                  ? `สาขา: ${data.schoolName}`
-                                  : data.schoolName}
-                            </div>
-                            <div
-                              className="mt-0.5 font-mono-num text-[#6B7280]"
-                              style={{ fontSize: subFontSize }}
+                          <div className="flex items-start gap-2 min-w-0">
+                            {onToggleCompareCode && (
+                              <input
+                                type="checkbox"
+                                checked={compareCodes.includes(data.schoolCode)}
+                                onChange={() => onToggleCompareCode(data.schoolCode)}
+                                onClick={(e) => e.stopPropagation()}
+                                title="เลือกเพื่อเปรียบเทียบโรงเรียน"
+                                aria-label={`เลือก ${data.schoolName} เพื่อเปรียบเทียบ`}
+                                className="mt-1 h-3.5 w-3.5 shrink-0 rounded border-[#D1D5DB] text-[#1E3A8A]"
+                              />
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onSelectSchool(data.record)}
+                              className="min-w-0 text-left group"
                             >
-                              {isGroupSummary ? (
-                                <>
-                                  {data.schoolCode} ·{' '}
-                                  <span className="font-medium text-[#0284C7]">
-                                    รวม {rowItem.branches.length} สาขา
-                                  </span>{' '}
-                                  · นร.รวม {formatNumber(data.studentsCount)} คน (แยกคิด ว23)
-                                </>
-                              ) : (
-                                <>
-                                  {data.schoolCode} · {data.sizeBracketLabel}
-                                  {data.isModified ? (
-                                    <span className="ml-1.5 font-semibold text-[#B45309]">
-                                      (ปรับจำลอง)
-                                    </span>
-                                  ) : null}
-                                </>
-                              )}
-                              {data.transferOutCount > 0 && (
-                                <span className="ml-1.5 font-semibold text-[#B45309]">
-                                  · โอนออก -{data.transferOutCount}
-                                </span>
-                              )}
-                              {data.transferInCount > 0 && (
-                                <span className="ml-1.5 font-semibold text-[#0F766E]">
-                                  · รับโอน +{data.transferInCount}
-                                </span>
-                              )}
-                            </div>
-                          </button>
+                              <div className="font-medium text-[#111827] group-hover:text-[#1E3A8A] group-hover:underline">
+                                {isMainOnly
+                                  ? `เฉพาะโรงเรียนหลัก: ${data.schoolName}`
+                                  : isBranch
+                                    ? `สาขา: ${data.schoolName}`
+                                    : data.schoolName}
+                              </div>
+                              <div
+                                className="mt-0.5 font-mono-num text-[#6B7280]"
+                                style={{ fontSize: subFontSize }}
+                              >
+                                {isGroupSummary ? (
+                                  <>
+                                    {data.schoolCode} ·{' '}
+                                    <span className="font-medium text-[#0284C7]">
+                                      รวม {rowItem.branches.length} สาขา
+                                    </span>{' '}
+                                    · นร.รวม {formatNumber(data.studentsCount)} คน (แยกคิด ว23)
+                                  </>
+                                ) : (
+                                  <>
+                                    {data.schoolCode} · {data.sizeBracketLabel}
+                                    {data.isModified ? (
+                                      <span className="ml-1.5 font-semibold text-[#B45309]">
+                                        (ปรับจำลอง)
+                                      </span>
+                                    ) : null}
+                                  </>
+                                )}
+                                {data.transferOutCount > 0 && (
+                                  <span className="ml-1.5 font-semibold text-[#B45309]">
+                                    · โอนออก -{data.transferOutCount}
+                                  </span>
+                                )}
+                                {data.transferInCount > 0 && (
+                                  <span className="ml-1.5 font-semibold text-[#0F766E]">
+                                    · รับโอน +{data.transferInCount}
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          </div>
 
-                          {(data.diffTeacher > 0 || data.diffAdmin > 0 || data.diffTotal > 0) && (
+                          {!isRawView && (data.diffTeacher > 0 || data.diffAdmin > 0 || data.diffTotal > 0) && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -2993,23 +3138,25 @@ export function OverallMeetingView({
                                   <span>{cn.text}</span>
                                 </div>
                               ))}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setEditingNoteCell({
-                                    schoolCode: targetNoteCode,
-                                    schoolName: targetNoteName,
-                                    draft: schoolNotes[targetNoteCode] ?? '',
-                                  });
-                                }}
-                                className="inline-flex items-center gap-1 text-[11px] text-[#6B7280] hover:text-[#1E3A8A] hover:underline"
-                              >
-                                <Edit3 className="h-3 w-3" aria-hidden="true" />
-                                <span>
-                                  {schoolNotes[targetNoteCode] ? 'แก้ไขบันทึก' : 'เขียนหมายเหตุ'}
-                                </span>
-                              </button>
+                              {isStaffAuthenticated && !isRawView && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditingNoteCell({
+                                      schoolCode: targetNoteCode,
+                                      schoolName: targetNoteName,
+                                      draft: schoolNotes[targetNoteCode] ?? '',
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[11px] text-[#6B7280] hover:text-[#1E3A8A] hover:underline"
+                                >
+                                  <Edit3 className="h-3 w-3" aria-hidden="true" />
+                                  <span>
+                                    {schoolNotes[targetNoteCode] ? 'แก้ไขบันทึก' : 'เขียนหมายเหตุ'}
+                                  </span>
+                                </button>
+                              )}
                             </div>
                           );
                         })()}
@@ -3302,6 +3449,8 @@ export function OverallMeetingView({
         onDeleteTransfer={handleDeleteTransfer}
         onClearAllTransfers={handleClearAllTransfers}
         onOpenPositionRegistry={onOpenPositionRegistry}
+        isStaffAuthenticated={isStaffAuthenticated}
+        onRequireStaffAuth={onRequireStaffAuth}
       />
 
       <ActivityLogDrawer
@@ -3309,6 +3458,8 @@ export function OverallMeetingView({
         onClose={() => setIsLogOpen(false)}
         periodId={selectedPeriodId}
         periodLabel={periodLabel}
+        isStaffAuthenticated={isStaffAuthenticated}
+        onRequireStaffAuth={onRequireStaffAuth}
         onOpenSetup={onOpenSetup}
       />
     </section>

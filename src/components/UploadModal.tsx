@@ -21,7 +21,7 @@ import {
   formatSigned,
   getDiffToneClass,
 } from '../utils/formatters';
-import { parseJsonResponse } from '../utils/api';
+import { parseJsonResponse, staffFetch } from '../utils/api';
 
 type UploadMode = 'staffing' | 'students';
 
@@ -37,6 +37,7 @@ interface UploadModalProps {
     mode: 'supabase' | 'preview'
   ) => void;
   onOpenSetup: () => void;
+  onRequireStaffAuth?: () => void;
 }
 
 export function UploadModal({
@@ -48,6 +49,7 @@ export function UploadModal({
   onSuccess,
   onStudentBreakdownSuccess,
   onOpenSetup,
+  onRequireStaffAuth,
 }: UploadModalProps) {
   const [uploadMode, setUploadMode] = useState<UploadMode>(initialMode);
 
@@ -146,7 +148,7 @@ export function UploadModal({
           ...r,
           semester: cleanSemester,
         }));
-        const response = await fetch('/api/student-breakdowns', {
+        const response = await staffFetch('/api/student-breakdowns', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -160,6 +162,10 @@ export function UploadModal({
           records?: SchoolStudentBreakdown[];
           error?: string;
         }>(response);
+        if (response.status === 401) {
+          onRequireStaffAuth?.();
+          throw new Error(data.error || 'กรุณาเข้าสู่โหมดเจ้าหน้าที่ก่อนนำเข้าไฟล์ CSV');
+        }
         if (!response.ok) {
           throw new Error(data.error || 'บันทึกข้อมูลนักเรียนแยกชั้นแยกห้องไม่สำเร็จ');
         }
@@ -189,7 +195,7 @@ export function UploadModal({
     setSubmitError('');
 
     try {
-      const response = await fetch('/api/periods', {
+      const response = await staffFetch('/api/periods', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -202,6 +208,10 @@ export function UploadModal({
         }),
       });
       const data = await parseJsonResponse<{ period?: ReportPeriod; error?: string }>(response);
+      if (response.status === 401) {
+        onRequireStaffAuth?.();
+        throw new Error(data.error || 'กรุณาเข้าสู่โหมดเจ้าหน้าที่ก่อนนำเข้าไฟล์ CSV');
+      }
       if (!response.ok || !data.period) {
         throw new Error(data.error || 'บันทึกข้อมูลไม่สำเร็จ');
       }
