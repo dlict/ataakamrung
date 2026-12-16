@@ -266,15 +266,23 @@ export async function exportOverallStaffingExcel(
       const adj = transferAdjMap.get(code);
       if (adj) {
         for (const t of adj.outgoing) {
+          const posTxt =
+            t.positionNumbers && t.positionNumbers.length > 0
+              ? ` [เลขที่ ${t.positionNumbers.join(', ')}]`
+              : '';
           const reason = t.note ? ` (${t.note})` : '';
           lines.push(
-            `โอนออก -${t.quantity} ${TRANSFER_POSITION_LABELS[t.positionType]} → ${t.toSchoolName}${reason}`
+            `โอนออก -${t.quantity} ${TRANSFER_POSITION_LABELS[t.positionType]}${posTxt} → ${t.toSchoolName}${reason}`
           );
         }
         for (const t of adj.incoming) {
+          const posTxt =
+            t.positionNumbers && t.positionNumbers.length > 0
+              ? ` [เลขที่ ${t.positionNumbers.join(', ')}]`
+              : '';
           const reason = t.note ? ` (${t.note})` : '';
           lines.push(
-            `รับโอน +${t.quantity} ${TRANSFER_POSITION_LABELS[t.positionType]} ← ${t.fromSchoolName}${reason}`
+            `รับโอน +${t.quantity} ${TRANSFER_POSITION_LABELS[t.positionType]}${posTxt} ← ${t.fromSchoolName}${reason}`
           );
         }
       }
@@ -720,22 +728,23 @@ export async function exportOverallStaffingExcel(
 
     transferSheet.columns = [
       { width: 7 },
-      { width: 32 },
-      { width: 32 },
-      { width: 22 },
-      { width: 15 },
-      { width: 38 },
-      { width: 22 },
+      { width: 30 },
+      { width: 30 },
+      { width: 20 },
+      { width: 24 },
+      { width: 14 },
+      { width: 34 },
+      { width: 20 },
     ];
 
-    transferSheet.mergeCells('A1:G1');
+    transferSheet.mergeCells('A1:H1');
     const tTitle = transferSheet.getCell('A1');
     tTitle.value = `รายการตัดโอนย้ายตำแหน่ง · ${yearLabel} (${options.periodLabel})`;
     tTitle.font = { name: 'TH Sarabun New', size: 17, bold: true, color: { argb: 'FF111827' } };
     tTitle.alignment = { vertical: 'middle', horizontal: 'left' };
     transferSheet.getRow(1).height = 26;
 
-    transferSheet.mergeCells('A2:G2');
+    transferSheet.mergeCells('A2:H2');
     const tSub = transferSheet.getCell('A2');
     const totalTransferQty = transfers.reduce((sum, t) => sum + t.quantity, 0);
     tSub.value = `รวมทั้งสิ้น ${transfers.length} รายการ (${totalTransferQty} อัตรา) · สพป.แม่ฮ่องสอน เขต 1`;
@@ -748,6 +757,7 @@ export async function exportOverallStaffingExcel(
       'โรงเรียนต้นทาง (โอนออก)',
       'โรงเรียนปลายทาง (รับโอน)',
       'ประเภทตำแหน่ง',
+      'เลขที่ตำแหน่ง',
       'จำนวน (อัตรา)',
       'หมายเหตุ / เหตุผล',
       'วันที่บันทึก',
@@ -776,11 +786,14 @@ export async function exportOverallStaffingExcel(
           return t.createdAt;
         }
       })();
+      const posNosText =
+        t.positionNumbers && t.positionNumbers.length > 0 ? t.positionNumbers.join(', ') : '—';
       const vals: Array<[ExcelJS.CellValue, 'left' | 'center']> = [
         [idx + 1, 'center'],
         [`${t.fromSchoolName} (${t.fromSchoolCode})`, 'left'],
         [`${t.toSchoolName} (${t.toSchoolCode})`, 'left'],
         [TRANSFER_POSITION_LABELS[t.positionType], 'center'],
+        [posNosText, t.positionNumbers && t.positionNumbers.length > 0 ? 'left' : 'center'],
         [t.quantity, 'center'],
         [t.note || '—', t.note ? 'left' : 'center'],
         [createdText, 'center'],
@@ -796,7 +809,7 @@ export async function exportOverallStaffingExcel(
           fgColor: { argb: idx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF' },
         };
         cell.border = dataCellBorder;
-        if (cIdx === 4) {
+        if (cIdx === 5) {
           cell.numFmt = '#,##0';
           cell.font = { ...cell.font, bold: true, color: { argb: 'FF1D4ED8' } };
         }
@@ -806,20 +819,20 @@ export async function exportOverallStaffingExcel(
     const tTotalRowNum = 4 + transfers.length;
     const tTotalRow = transferSheet.getRow(tTotalRowNum);
     tTotalRow.height = 24;
-    transferSheet.mergeCells(`A${tTotalRowNum}:D${tTotalRowNum}`);
+    transferSheet.mergeCells(`A${tTotalRowNum}:E${tTotalRowNum}`);
     tTotalRow.getCell(1).value = `รวมทั้งหมด (${transfers.length} รายการ)`;
     tTotalRow.getCell(1).alignment = { vertical: 'middle', horizontal: 'left' };
-    tTotalRow.getCell(5).value = {
-      formula: `SUM(E4:E${tTotalRowNum - 1})`,
+    tTotalRow.getCell(6).value = {
+      formula: `SUM(F4:F${tTotalRowNum - 1})`,
       result: totalTransferQty,
     };
-    tTotalRow.getCell(5).numFmt = '#,##0';
-    tTotalRow.getCell(5).alignment = { vertical: 'middle', horizontal: 'center' };
-    tTotalRow.getCell(6).value = '—';
+    tTotalRow.getCell(6).numFmt = '#,##0';
     tTotalRow.getCell(6).alignment = { vertical: 'middle', horizontal: 'center' };
     tTotalRow.getCell(7).value = '—';
     tTotalRow.getCell(7).alignment = { vertical: 'middle', horizontal: 'center' };
-    for (let c = 1; c <= 7; c += 1) {
+    tTotalRow.getCell(8).value = '—';
+    tTotalRow.getCell(8).alignment = { vertical: 'middle', horizontal: 'center' };
+    for (let c = 1; c <= 8; c += 1) {
       const cell = tTotalRow.getCell(c);
       cell.font = { name: 'TH Sarabun New', size: 13, bold: true, color: { argb: 'FF0F172A' } };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDBEAFE' } };

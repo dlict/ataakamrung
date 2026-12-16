@@ -47,6 +47,7 @@ import {
   type OverallSimulationOverride,
   type PositionTransfer,
 } from '../utils/overallStaffingModel';
+import type { SchoolPositionItem } from '../utils/positionNumbersModel';
 import { ActivityLogDrawer } from './ActivityLogDrawer';
 import { PositionTransferModal } from './PositionTransferModal';
 
@@ -64,6 +65,10 @@ interface OverallMeetingViewProps {
   selectedCriteriaFilter: CriteriaStatusFilter;
   onSelectCriteriaFilter: (filter: CriteriaStatusFilter) => void;
   onSelectSchool: (school: SchoolStaffingRecord) => void;
+  positionNumbers?: SchoolPositionItem[];
+  transfers: PositionTransfer[];
+  onTransfersChange: (next: PositionTransfer[]) => void;
+  onOpenPositionRegistry?: () => void;
   supabaseStatus?: SupabaseStatus | null;
   onOpenSetup?: () => void;
 }
@@ -316,6 +321,10 @@ export function OverallMeetingView({
   selectedCriteriaFilter,
   onSelectCriteriaFilter,
   onSelectSchool,
+  positionNumbers = [],
+  transfers,
+  onTransfersChange,
+  onOpenPositionRegistry,
   supabaseStatus = null,
   onOpenSetup,
 }: OverallMeetingViewProps) {
@@ -338,7 +347,6 @@ export function OverallMeetingView({
   const [quickStepperMode, setQuickStepperMode] = useState(false);
   const [expandedMainCodes, setExpandedMainCodes] = useState<Set<string>>(() => new Set());
   const [simOverrides, setSimOverrides] = useState<Record<string, OverallSimulationOverride>>({});
-  const [transfers, setTransfers] = useState<PositionTransfer[]>([]);
   const [schoolNotes, setSchoolNotes] = useState<Record<string, string>>({});
   const [editingCell, setEditingCell] = useState<{
     schoolCode: string;
@@ -446,7 +454,6 @@ export function OverallMeetingView({
     setEditingCell(null);
     setEditingNoteCell(null);
     setSimOverrides({});
-    setTransfers([]);
     setSchoolNotes({});
 
     async function loadOverallState() {
@@ -540,7 +547,9 @@ export function OverallMeetingView({
               setColWidths(ui.colWidths);
             }
             if (Array.isArray(ui.transfers)) {
-              setTransfers(ui.transfers);
+              onTransfersChange(ui.transfers);
+            } else {
+              onTransfersChange([]);
             }
             if (ui.schoolNotes && typeof ui.schoolNotes === 'object' && !Array.isArray(ui.schoolNotes)) {
               setSchoolNotes(ui.schoolNotes);
@@ -1185,12 +1194,16 @@ export function OverallMeetingView({
       createdAt: new Date().toISOString(),
     };
     hasStateEditsRef.current = true;
-    setTransfers((prev) => [...prev, nextItem]);
+    onTransfersChange([...transfers, nextItem]);
+    const posNoText =
+      payload.positionNumbers && payload.positionNumbers.length > 0
+        ? ` [เลขที่ ${payload.positionNumbers.join(', ')}]`
+        : '';
     recordLog({
       action_type: 'position_transfer',
       school_code: payload.fromSchoolCode,
       school_name: payload.fromSchoolName,
-      summary: `ตัดโอน ${TRANSFER_POSITION_LABELS[payload.positionType]} ${payload.quantity} อัตรา: ${payload.fromSchoolName} → ${payload.toSchoolName}${
+      summary: `ตัดโอน ${TRANSFER_POSITION_LABELS[payload.positionType]}${posNoText} ${payload.quantity} อัตรา: ${payload.fromSchoolName} → ${payload.toSchoolName}${
         payload.note ? ` (หมายเหตุ: ${payload.note})` : ''
       }`,
       details: { transfer: nextItem },
@@ -1201,8 +1214,8 @@ export function OverallMeetingView({
     const target = transfers.find((t) => t.id === id);
     if (!target || target.note === nextNote) return;
     hasStateEditsRef.current = true;
-    setTransfers((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, note: nextNote } : t))
+    onTransfersChange(
+      transfers.map((t) => (t.id === id ? { ...t, note: nextNote } : t))
     );
     recordLog({
       action_type: 'school_note_edit',
@@ -1219,7 +1232,7 @@ export function OverallMeetingView({
     const target = transfers.find((t) => t.id === id);
     if (!target) return;
     hasStateEditsRef.current = true;
-    setTransfers((prev) => prev.filter((t) => t.id !== id));
+    onTransfersChange(transfers.filter((t) => t.id !== id));
     recordLog({
       action_type: 'position_transfer_undo',
       school_code: target.fromSchoolCode,
@@ -1233,7 +1246,7 @@ export function OverallMeetingView({
     if (transfers.length === 0) return;
     const count = transfers.length;
     hasStateEditsRef.current = true;
-    setTransfers([]);
+    onTransfersChange([]);
     recordLog({
       action_type: 'position_transfer_undo',
       summary: `ล้างรายการตัดโอนย้ายตำแหน่งทั้งหมด (${count} รายการ)`,
@@ -1254,18 +1267,26 @@ export function OverallMeetingView({
       const adj = transferAdjMap.get(code);
       if (adj) {
         for (const t of adj.outgoing) {
+          const posTxt =
+            t.positionNumbers && t.positionNumbers.length > 0
+              ? ` · เลขที่ ${t.positionNumbers.join(', ')}`
+              : '';
           transferLines.push({
             id: `out-${t.id}`,
             dir: 'out',
-            text: `โอนออก -${t.quantity} (${TRANSFER_POSITION_LABELS[t.positionType]}) → ${t.toSchoolName}`,
+            text: `โอนออก -${t.quantity} (${TRANSFER_POSITION_LABELS[t.positionType]}${posTxt}) → ${t.toSchoolName}`,
             note: t.note,
           });
         }
         for (const t of adj.incoming) {
+          const posTxt =
+            t.positionNumbers && t.positionNumbers.length > 0
+              ? ` · เลขที่ ${t.positionNumbers.join(', ')}`
+              : '';
           transferLines.push({
             id: `in-${t.id}`,
             dir: 'in',
-            text: `รับโอน +${t.quantity} (${TRANSFER_POSITION_LABELS[t.positionType]}) ← ${t.fromSchoolName}`,
+            text: `รับโอน +${t.quantity} (${TRANSFER_POSITION_LABELS[t.positionType]}${posTxt}) ← ${t.fromSchoolName}`,
             note: t.note,
           });
         }
@@ -3241,11 +3262,13 @@ export function OverallMeetingView({
         periodLabel={periodLabel}
         schools={allPeriodComputedSchools}
         transfers={transfers}
+        positionNumbers={positionNumbers}
         initialFromCode={transferPreselectCode}
         onCreateTransfer={handleCreateTransfer}
         onUpdateTransferNote={handleUpdateTransferNote}
         onDeleteTransfer={handleDeleteTransfer}
         onClearAllTransfers={handleClearAllTransfers}
+        onOpenPositionRegistry={onOpenPositionRegistry}
       />
 
       <ActivityLogDrawer

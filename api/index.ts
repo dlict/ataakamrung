@@ -97,6 +97,9 @@ interface SupabaseStatus {
   overallStateReady?: boolean;
   activityLogReady?: boolean;
   workloadStateReady?: boolean;
+  positionNumbersReady?: boolean;
+  positionNumbersTableReady?: boolean;
+  positionNumbersColumnsReady?: boolean;
   mode: 'supabase' | 'preview';
   message: string;
   diagnostic?: {
@@ -304,6 +307,39 @@ create table if not exists public.workload_report_states (
 alter table public.workload_report_states enable row level security;
 grant select, insert, update, delete on table public.workload_report_states to service_role;
 revoke all on table public.workload_report_states from anon;
+
+create table if not exists public.school_position_numbers (
+  id text primary key,
+  school_code text not null,
+  school_name text not null default '',
+  unit_type text not null default 'school',
+  direct_pay_no text not null default '',
+  position_no text not null,
+  category text not null default 'teacher',
+  position_title text not null default '',
+  academic_rank text not null default '',
+  status text not null default 'occupied',
+  holder_name text not null default '',
+  major_subject text not null default '',
+  source_period text not null default '',
+  note text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+alter table public.school_position_numbers add column if not exists unit_type text not null default 'school';
+alter table public.school_position_numbers add column if not exists direct_pay_no text not null default '';
+alter table public.school_position_numbers add column if not exists academic_rank text not null default '';
+alter table public.school_position_numbers add column if not exists source_period text not null default '';
+
+create index if not exists idx_position_numbers_school_code on public.school_position_numbers(school_code);
+create index if not exists idx_position_numbers_category on public.school_position_numbers(category);
+create index if not exists idx_position_numbers_direct_pay_no on public.school_position_numbers(direct_pay_no);
+create index if not exists idx_position_numbers_position_no on public.school_position_numbers(position_no);
+create index if not exists idx_position_numbers_unit_type on public.school_position_numbers(unit_type);
+
+alter table public.school_position_numbers enable row level security;
+grant select, insert, update, delete on table public.school_position_numbers to service_role;
+revoke all on table public.school_position_numbers from anon;
 `;
 
 const UUID_REGEX =
@@ -569,12 +605,23 @@ async function checkSupabaseStatus(): Promise<SupabaseStatus> {
       };
     }
 
-    const [bdRes, overallStateRes, logRes, workloadRes] = await Promise.all([
+    const [bdRes, overallStateRes, logRes, workloadRes, posColsRes] = await Promise.all([
       client.from('school_student_breakdowns').select('id').limit(1),
       client.from('overall_meeting_states').select('period_id').limit(1),
       client.from('activity_logs').select('id').limit(1),
       client.from('workload_report_states').select('id').limit(1),
+      client
+        .from('school_position_numbers')
+        .select('id, direct_pay_no, unit_type, academic_rank, source_period')
+        .limit(1),
     ]);
+
+    let positionNumbersTableReady = !posColsRes.error;
+    const positionNumbersColumnsReady = !posColsRes.error;
+    if (posColsRes.error && isMissingColumnError(posColsRes.error)) {
+      const basicPosRes = await client.from('school_position_numbers').select('id').limit(1);
+      positionNumbersTableReady = !basicPosRes.error;
+    }
 
     return {
       configured: true,
@@ -583,6 +630,9 @@ async function checkSupabaseStatus(): Promise<SupabaseStatus> {
       overallStateReady: !overallStateRes.error,
       activityLogReady: !logRes.error,
       workloadStateReady: !workloadRes.error,
+      positionNumbersReady: (positionNumbersTableReady && positionNumbersColumnsReady) || !workloadRes.error,
+      positionNumbersTableReady,
+      positionNumbersColumnsReady,
       mode: 'supabase',
       message: 'เชื่อมต่อฐานข้อมูล Supabase พร้อมใช้งาน',
       diagnostic: {
@@ -865,6 +915,7 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
     toSchoolName: string;
     positionType: string;
     quantity: number;
+    positionNumbers?: string[];
     note: string;
     createdAt: string;
   }> = [];
@@ -880,6 +931,12 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
       const positionType = typeof obj.positionType === 'string' ? obj.positionType.trim() : '';
       const qtyRaw = Number(obj.quantity);
       const quantity = Number.isFinite(qtyRaw) ? Math.max(1, Math.min(100, Math.round(qtyRaw))) : 0;
+      const positionNumbers = Array.isArray(obj.positionNumbers)
+        ? obj.positionNumbers
+            .map((p) => sanitizeText(p, 64))
+            .filter(Boolean)
+            .slice(0, 100)
+        : [];
       const note = sanitizeText(obj.note, 500);
       const createdAt = sanitizeText(obj.createdAt, 64) || new Date().toISOString();
       if (
@@ -900,6 +957,7 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
         toSchoolName: toSchoolName || toSchoolCode,
         positionType,
         quantity,
+        ...(positionNumbers.length > 0 ? { positionNumbers } : {}),
         note,
         createdAt,
       });
@@ -936,6 +994,282 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
     colWidths,
     transfers,
     schoolNotes,
+  };
+}
+
+interface SanitizedPositionNumberItem {
+  id: string;
+  schoolCode: string;
+  schoolName: string;
+  unitType: 'school' | 'district_office';
+  directPayNo: string;
+  positionNo: string;
+  category:
+    | 'director'
+    | 'deputy'
+    | 'teacher'
+    | 'royal_decree'
+    | 'contract'
+    | 'support'
+    | 'district_admin'
+    | 'supervisor'
+    | 'other';
+  positionTitle: string;
+  academicRank: string;
+  status: 'occupied' | 'vacant';
+  holderName: string;
+  majorSubject: string;
+  sourcePeriod: string;
+  note: string;
+  updatedAt: string;
+}
+
+const ALLOWED_POSITION_CATEGORIES = new Set([
+  'director',
+  'deputy',
+  'teacher',
+  'royal_decree',
+  'contract',
+  'support',
+  'district_admin',
+  'supervisor',
+  'other',
+]);
+
+function sanitizePositionNumbers(
+  raw: unknown,
+  options?: { privacyStrip?: boolean; defaultSourcePeriod?: string }
+): SanitizedPositionNumberItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: SanitizedPositionNumberItem[] = [];
+  const seenIds = new Set<string>();
+  const privacyStrip = Boolean(options?.privacyStrip);
+  const defaultPeriod = sanitizeText(options?.defaultSourcePeriod, 120);
+
+  for (const entry of raw.slice(0, 5000)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const obj = entry as Record<string, unknown>;
+    const schoolCode = sanitizeText(obj.schoolCode ?? obj.school_code, 32);
+    const schoolName = sanitizeText(obj.schoolName ?? obj.school_name, 200);
+    const unitTypeRaw = sanitizeText(obj.unitType ?? obj.unit_type, 32);
+    const unitType: 'school' | 'district_office' =
+      unitTypeRaw === 'district_office' ||
+      schoolCode === '1058010000' ||
+      schoolName.includes('สำนักงานเขตพื้นที่')
+        ? 'district_office'
+        : 'school';
+    const directPayNo = sanitizeText(obj.directPayNo ?? obj.direct_pay_no, 32);
+    const positionNo = sanitizeText(obj.positionNo ?? obj.position_no, 80);
+    const id =
+      sanitizeText(obj.id, 64) ||
+      (directPayNo ? `pay-${directPayNo}` : schoolCode && positionNo ? `pos-${schoolCode}-${positionNo}` : '');
+    const catRaw = sanitizeText(obj.category, 32);
+    const category = ALLOWED_POSITION_CATEGORIES.has(catRaw)
+      ? (catRaw as SanitizedPositionNumberItem['category'])
+      : 'teacher';
+    const positionTitle = sanitizeText(obj.positionTitle ?? obj.position_title, 160);
+    const academicRank = sanitizeText(obj.academicRank ?? obj.academic_rank, 120);
+    const statusRaw = sanitizeText(obj.status, 16);
+    const status: 'occupied' | 'vacant' = statusRaw === 'vacant' ? 'vacant' : 'occupied';
+    const holderName =
+      privacyStrip || status === 'vacant'
+        ? ''
+        : sanitizeText(obj.holderName ?? obj.holder_name, 160);
+    const majorSubject = privacyStrip
+      ? ''
+      : sanitizeText(obj.majorSubject ?? obj.major_subject, 120);
+    const sourcePeriod =
+      sanitizeText(obj.sourcePeriod ?? obj.source_period, 120) || defaultPeriod;
+    const note = privacyStrip ? '' : sanitizeText(obj.note, 500);
+    const updatedAt = sanitizeText(obj.updatedAt ?? obj.updated_at, 64) || new Date().toISOString();
+
+    if (!id || !schoolCode || !positionNo || seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    items.push({
+      id,
+      schoolCode,
+      schoolName: schoolName || schoolCode,
+      unitType,
+      directPayNo,
+      positionNo,
+      category,
+      positionTitle,
+      academicRank,
+      status,
+      holderName,
+      majorSubject,
+      sourcePeriod,
+      note,
+      updatedAt,
+    });
+  }
+
+  return items;
+}
+
+function isMissingRelationError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = (err.code || '').toUpperCase();
+  const msg = (err.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('does not exist') ||
+    msg.includes('schema cache') ||
+    msg.includes('could not find the table')
+  );
+}
+
+function isMissingColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = (err.code || '').toUpperCase();
+  const msg = (err.message || '').toLowerCase();
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    (msg.includes('column') && (msg.includes('does not exist') || msg.includes('schema cache')))
+  );
+}
+
+async function fetchAllPositionTableRows(client: SupabaseClient): Promise<SanitizedPositionNumberItem[]> {
+  const collected: unknown[] = [];
+  const pageSize = 1000;
+  for (let offset = 0; offset < 10000; offset += pageSize) {
+    const { data, error } = await client
+      .from('school_position_numbers')
+      .select('*')
+      .order('school_code', { ascending: true })
+      .order('category', { ascending: true })
+      .order('position_no', { ascending: true })
+      .range(offset, offset + pageSize - 1);
+    if (error) throw new Error(error.message);
+    const rows = data ?? [];
+    collected.push(...rows);
+    if (rows.length < pageSize) break;
+  }
+  return sanitizePositionNumbers(collected);
+}
+
+async function fetchAllPositionTableIds(client: SupabaseClient): Promise<string[]> {
+  const ids: string[] = [];
+  const pageSize = 1000;
+  for (let offset = 0; offset < 10000; offset += pageSize) {
+    const { data, error } = await client
+      .from('school_position_numbers')
+      .select('id')
+      .order('id', { ascending: true })
+      .range(offset, offset + pageSize - 1);
+    if (error) throw new Error(error.message);
+    const rows = data ?? [];
+    for (const r of rows) {
+      const id = String((r as Record<string, unknown>).id ?? '');
+      if (id) ids.push(id);
+    }
+    if (rows.length < pageSize) break;
+  }
+  return ids;
+}
+
+async function writePositionItemsToTable(
+  client: SupabaseClient,
+  items: SanitizedPositionNumberItem[],
+  updatedAt: string
+): Promise<void> {
+  const existingIds = await fetchAllPositionTableIds(client);
+  const nextIds = new Set(items.map((x) => x.id));
+  const idsToDelete = existingIds.filter((id) => !nextIds.has(id));
+
+  for (let i = 0; i < idsToDelete.length; i += 200) {
+    const chunk = idsToDelete.slice(i, i + 200);
+    const { error: delErr } = await client
+      .from('school_position_numbers')
+      .delete()
+      .in('id', chunk);
+    if (delErr) throw new Error(delErr.message);
+  }
+
+  const rowsToUpsert = items.map((x) => ({
+    id: x.id,
+    school_code: x.schoolCode,
+    school_name: x.schoolName,
+    unit_type: x.unitType,
+    direct_pay_no: x.directPayNo,
+    position_no: x.positionNo,
+    category: x.category,
+    position_title: x.positionTitle,
+    academic_rank: x.academicRank,
+    status: x.status,
+    holder_name: x.holderName,
+    major_subject: x.majorSubject,
+    source_period: x.sourcePeriod,
+    note: x.note,
+    updated_at: x.updatedAt || updatedAt,
+  }));
+
+  for (let i = 0; i < rowsToUpsert.length; i += 500) {
+    const chunk = rowsToUpsert.slice(i, i + 500);
+    const { error: upErr } = await client
+      .from('school_position_numbers')
+      .upsert(chunk, { onConflict: 'id' });
+    if (upErr) throw new Error(upErr.message);
+  }
+}
+
+async function readPositionItemsFromWorkloadState(
+  client: SupabaseClient
+): Promise<{ items: SanitizedPositionNumberItem[]; updatedAt: string | null }> {
+  const fallbackRes = await client
+    .from('workload_report_states')
+    .select('schools_data, updated_at')
+    .eq('id', 'position_numbers')
+    .maybeSingle();
+
+  if (fallbackRes.error) {
+    throw new Error(fallbackRes.error.message);
+  }
+
+  const rawObj =
+    fallbackRes.data?.schools_data &&
+    typeof fallbackRes.data.schools_data === 'object' &&
+    !Array.isArray(fallbackRes.data.schools_data)
+      ? (fallbackRes.data.schools_data as Record<string, unknown>)
+      : {};
+  return {
+    items: sanitizePositionNumbers(rawObj.items),
+    updatedAt: fallbackRes.data?.updated_at ?? null,
+  };
+}
+
+async function savePositionItemsToSupabase(
+  client: SupabaseClient,
+  status: SupabaseStatus,
+  items: SanitizedPositionNumberItem[],
+  updatedAt: string
+): Promise<{ storage: 'table' | 'workload_state'; schemaUpgradeNeeded: boolean }> {
+  if (status.positionNumbersTableReady && status.positionNumbersColumnsReady) {
+    await writePositionItemsToTable(client, items, updatedAt);
+    return { storage: 'table', schemaUpgradeNeeded: false };
+  }
+
+  if (!status.workloadStateReady) {
+    throw new Error('ยังไม่ได้สร้างตารางสำหรับจัดเก็บเลขที่ตำแหน่งใน Supabase');
+  }
+
+  const { error: fallbackErr } = await client.from('workload_report_states').upsert(
+    {
+      id: 'position_numbers',
+      schools_data: { items },
+      signoff_meta: { count: items.length },
+      updated_at: updatedAt,
+    },
+    { onConflict: 'id' }
+  );
+  if (fallbackErr) throw new Error(fallbackErr.message);
+
+  return {
+    storage: 'workload_state',
+    schemaUpgradeNeeded: Boolean(status.positionNumbersTableReady && !status.positionNumbersColumnsReady),
   };
 }
 
@@ -1740,6 +2074,67 @@ export function createApiApp(): Express {
     }
   });
 
+  app.patch('/api/overall-state/:periodId/transfers', async (req, res) => {
+    try {
+      const { periodId } = req.params;
+      if (!UUID_REGEX.test(periodId)) {
+        res.status(400).json({ error: 'รหัสงวดข้อมูลไม่ถูกต้อง' });
+        return;
+      }
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.overallStateReady) {
+        res.status(503).json({
+          ready: false,
+          error: 'ยังไม่ได้สร้างตาราง overall_meeting_states ใน Supabase',
+        });
+        return;
+      }
+
+      const client = getSupabaseClient()!;
+      const { data: existing, error: fetchErr } = await client
+        .from('overall_meeting_states')
+        .select('sim_overrides, ui_settings')
+        .eq('period_id', periodId)
+        .maybeSingle();
+      if (fetchErr) throw new Error(fetchErr.message);
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const existingUi =
+        existing?.ui_settings &&
+        typeof existing.ui_settings === 'object' &&
+        !Array.isArray(existing.ui_settings)
+          ? (existing.ui_settings as Record<string, unknown>)
+          : {};
+      const nextUi = sanitizeUiSettings({
+        ...existingUi,
+        transfers: Array.isArray(body.transfers) ? body.transfers : [],
+      });
+      const updatedAt = new Date().toISOString();
+
+      const { error } = await client.from('overall_meeting_states').upsert(
+        {
+          period_id: periodId,
+          sim_overrides: existing?.sim_overrides ?? {},
+          ui_settings: nextUi,
+          updated_at: updatedAt,
+        },
+        { onConflict: 'period_id' }
+      );
+      if (error) throw new Error(error.message);
+
+      res.json({
+        ok: true,
+        ready: true,
+        transfers: (nextUi.transfers as unknown[]) ?? [],
+        updated_at: updatedAt,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'บันทึกรายการตัดโอนลง Supabase ไม่สำเร็จ',
+      });
+    }
+  });
+
   // Activity Logs (Supabase-only)
   app.get('/api/logs', async (req, res) => {
     try {
@@ -1945,6 +2340,255 @@ export function createApiApp(): Express {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'บันทึกข้อมูลแบบรายงานปริมาณงานลง Supabase ไม่สำเร็จ',
+      });
+    }
+  });
+
+  // Position Numbers Registry (เลขที่ตำแหน่งแต่ละโรงเรียน & สพป. - Supabase-only)
+  app.get('/api/position-numbers', async (_req, res) => {
+    try {
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady) {
+        res.json({
+          mode: status.mode,
+          ready: false,
+          items: [],
+        });
+        return;
+      }
+
+      const client = getSupabaseClient()!;
+
+      if (status.positionNumbersTableReady && status.positionNumbersColumnsReady) {
+        let items = await fetchAllPositionTableRows(client);
+        // Auto-migrate from workload_report_states fallback if user newly created school_position_numbers
+        if (items.length === 0 && status.workloadStateReady) {
+          const fallback = await readPositionItemsFromWorkloadState(client);
+          if (fallback.items.length > 0) {
+            await writePositionItemsToTable(
+              client,
+              fallback.items,
+              fallback.updatedAt || new Date().toISOString()
+            );
+            items = fallback.items;
+          }
+        }
+        res.json({
+          mode: 'supabase',
+          ready: true,
+          storage: 'table',
+          schemaUpgradeNeeded: false,
+          items,
+        });
+        return;
+      }
+
+      if (!status.workloadStateReady) {
+        res.json({
+          mode: status.mode,
+          ready: false,
+          items: [],
+        });
+        return;
+      }
+
+      const fallback = await readPositionItemsFromWorkloadState(client);
+      res.json({
+        mode: 'supabase',
+        ready: true,
+        storage: 'workload_state',
+        schemaUpgradeNeeded: Boolean(
+          status.positionNumbersTableReady && !status.positionNumbersColumnsReady
+        ),
+        items: fallback.items,
+        updated_at: fallback.updatedAt,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลเลขที่ตำแหน่งได้',
+      });
+    }
+  });
+
+  app.put('/api/position-numbers', async (req, res) => {
+    try {
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady) {
+        res.status(503).json({
+          ready: false,
+          error: 'ยังไม่ได้เชื่อมต่อตารางฐานข้อมูล Supabase',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const items = sanitizePositionNumbers(body.items);
+      const updatedAt = new Date().toISOString();
+      const client = getSupabaseClient()!;
+
+      const result = await savePositionItemsToSupabase(client, status, items, updatedAt);
+      res.json({
+        ok: true,
+        ready: true,
+        storage: result.storage,
+        schemaUpgradeNeeded: result.schemaUpgradeNeeded,
+        count: items.length,
+        updated_at: updatedAt,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'บันทึกเลขที่ตำแหน่งลง Supabase ไม่สำเร็จ',
+      });
+    }
+  });
+
+  app.post('/api/position-numbers/import-payroll', async (req, res) => {
+    try {
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady) {
+        res.status(503).json({
+          ready: false,
+          error: 'ยังไม่ได้เชื่อมต่อตารางฐานข้อมูล Supabase',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const sourcePeriod = sanitizeText(body.sourcePeriod ?? body.source_period, 120);
+      const sourceFilename = sanitizeText(body.sourceFilename ?? body.source_filename, 160);
+      const replaceScopeRaw = sanitizeText(body.replaceScope ?? body.replace_scope, 32);
+      const replaceScope: 'all' | 'matching_units' | 'merge' =
+        replaceScopeRaw === 'matching_units'
+          ? 'matching_units'
+          : replaceScopeRaw === 'merge'
+            ? 'merge'
+            : 'all';
+
+      // Strictly strip any personal fields (holderName, majorSubject, note) on server
+      const incoming = sanitizePositionNumbers(body.items, {
+        privacyStrip: true,
+        defaultSourcePeriod: sourcePeriod,
+      });
+
+      if (incoming.length === 0) {
+        res.status(400).json({
+          error: 'ไม่พบรายการเลขที่ตำแหน่งที่ถูกต้องสำหรับนำเข้า',
+        });
+        return;
+      }
+
+      // Deduplicate incoming rows by directPayNo (if present) else schoolCode::positionNo
+      const dedupedIncoming: SanitizedPositionNumberItem[] = [];
+      const seenIncomingKeys = new Set<string>();
+      for (const item of incoming) {
+        const key = item.directPayNo
+          ? `pay::${item.directPayNo}`
+          : `pos::${item.schoolCode}::${item.positionNo.toLowerCase()}`;
+        if (seenIncomingKeys.has(key)) continue;
+        seenIncomingKeys.add(key);
+        dedupedIncoming.push(item);
+      }
+
+      const client = getSupabaseClient()!;
+      const updatedAt = new Date().toISOString();
+
+      let currentItems: SanitizedPositionNumberItem[] = [];
+      if (replaceScope !== 'all') {
+        if (status.positionNumbersTableReady && status.positionNumbersColumnsReady) {
+          currentItems = await fetchAllPositionTableRows(client);
+        } else if (status.workloadStateReady) {
+          currentItems = (await readPositionItemsFromWorkloadState(client)).items;
+        }
+      }
+
+      let finalItems: SanitizedPositionNumberItem[];
+      if (replaceScope === 'all') {
+        finalItems = dedupedIncoming;
+      } else if (replaceScope === 'matching_units') {
+        const importedUnits = new Set(dedupedIncoming.map((x) => x.schoolCode));
+        const kept = currentItems.filter((x) => !importedUnits.has(x.schoolCode));
+        finalItems = [...kept, ...dedupedIncoming];
+      } else {
+        const incomingByKey = new Map<string, SanitizedPositionNumberItem>();
+        for (const item of dedupedIncoming) {
+          const key = item.directPayNo
+            ? `pay::${item.directPayNo}`
+            : `pos::${item.schoolCode}::${item.positionNo.toLowerCase()}`;
+          incomingByKey.set(key, item);
+        }
+        const merged: SanitizedPositionNumberItem[] = [];
+        const matchedKeys = new Set<string>();
+        for (const existing of currentItems) {
+          const key = existing.directPayNo
+            ? `pay::${existing.directPayNo}`
+            : `pos::${existing.schoolCode}::${existing.positionNo.toLowerCase()}`;
+          const replacement = incomingByKey.get(key);
+          if (replacement) {
+            matchedKeys.add(key);
+            merged.push({
+              ...replacement,
+              id: existing.id,
+              note: existing.note,
+              majorSubject: existing.majorSubject,
+            });
+          } else {
+            merged.push(existing);
+          }
+        }
+        for (const [key, item] of incomingByKey.entries()) {
+          if (!matchedKeys.has(key)) merged.push(item);
+        }
+        finalItems = merged;
+      }
+
+      const result = await savePositionItemsToSupabase(client, status, finalItems, updatedAt);
+
+      const schoolUnits = new Set(
+        dedupedIncoming.filter((x) => x.unitType !== 'district_office').map((x) => x.schoolCode)
+      );
+      const districtOfficeCount = dedupedIncoming.filter(
+        (x) => x.unitType === 'district_office'
+      ).length;
+      const vacantCount = dedupedIncoming.filter((x) => x.status === 'vacant').length;
+      const occupiedCount = dedupedIncoming.length - vacantCount;
+
+      await writeActivityLog(client, {
+        action_type: 'position_number_import',
+        target_scope: 'position_numbers',
+        summary: `นำเข้าเลขที่ตำแหน่งจากบัญชีถือจ่าย ${dedupedIncoming.length} ตำแหน่ง (${schoolUnits.size} โรงเรียน${
+          districtOfficeCount > 0 ? ` + สพป. ${districtOfficeCount} อัตรา` : ''
+        } · ว่าง ${vacantCount} · ปลอดข้อมูลส่วนบุคคล)`,
+        details: {
+          importedCount: dedupedIncoming.length,
+          totalCount: finalItems.length,
+          schoolUnitsCount: schoolUnits.size,
+          districtOfficeCount,
+          vacantCount,
+          occupiedCount,
+          replaceScope,
+          sourcePeriod,
+          sourceFilename,
+          privacyStripped: true,
+        },
+      });
+
+      res.json({
+        ok: true,
+        ready: true,
+        storage: result.storage,
+        schemaUpgradeNeeded: result.schemaUpgradeNeeded,
+        importedCount: dedupedIncoming.length,
+        totalCount: finalItems.length,
+        schoolUnitsCount: schoolUnits.size,
+        districtOfficeCount,
+        vacantCount,
+        occupiedCount,
+        items: finalItems,
+        updated_at: updatedAt,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'นำเข้าเลขที่ตำแหน่งจากบัญชีถือจ่ายไม่สำเร็จ',
       });
     }
   });

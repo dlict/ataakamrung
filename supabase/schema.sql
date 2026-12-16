@@ -214,3 +214,36 @@ alter table public.workload_report_states enable row level security;
 grant select, insert, update, delete on table public.workload_report_states to service_role;
 revoke all on table public.workload_report_states from anon;
 
+-- School & District Office Position Numbers Registry (เลขที่ตำแหน่ง — ปลอดข้อมูลส่วนบุคคล)
+create table if not exists public.school_position_numbers (
+  id text primary key,
+  school_code text not null,
+  school_name text not null default '',
+  unit_type text not null default 'school',
+  direct_pay_no text not null default '',
+  position_no text not null,
+  category text not null default 'teacher',
+  position_title text not null default '',
+  academic_rank text not null default '',
+  status text not null default 'occupied',
+  holder_name text not null default '',
+  major_subject text not null default '',
+  source_period text not null default '',
+  note text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+alter table public.school_position_numbers add column if not exists unit_type text not null default 'school';
+alter table public.school_position_numbers add column if not exists direct_pay_no text not null default '';
+alter table public.school_position_numbers add column if not exists academic_rank text not null default '';
+alter table public.school_position_numbers add column if not exists source_period text not null default '';
+
+create index if not exists idx_position_numbers_school_code on public.school_position_numbers(school_code);
+create index if not exists idx_position_numbers_category on public.school_position_numbers(category);
+create index if not exists idx_position_numbers_direct_pay_no on public.school_position_numbers(direct_pay_no);
+create index if not exists idx_position_numbers_position_no on public.school_position_numbers(position_no);
+create index if not exists idx_position_numbers_unit_type on public.school_position_numbers(unit_type);
+
+alter table public.school_position_numbers enable row level security;
+grant select, insert, update, delete on table public.school_position_numbers to service_role;
+revoke all on table public.school_position_numbers from anon;

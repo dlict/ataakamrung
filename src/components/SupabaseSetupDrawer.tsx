@@ -113,6 +113,22 @@ export function SupabaseSetupDrawer({
                         ? 'สร้างแล้ว พร้อมใช้งาน ✓'
                         : 'ยังไม่พบตาราง — กรุณาคัดลอก SQL ด้านล่างไปกด Run ใน SQL Editor'}
                     </div>
+                    <div
+                      className={
+                        status.positionNumbersTableReady && status.positionNumbersColumnsReady
+                          ? 'text-[#15803D]'
+                          : status.positionNumbersReady
+                            ? 'text-[#1E3A8A]'
+                            : 'text-[#B45309]'
+                      }
+                    >
+                      • ทะเบียนเลขที่ตำแหน่ง (school_position_numbers):{' '}
+                      {status.positionNumbersTableReady && status.positionNumbersColumnsReady
+                        ? 'สร้างตารางเฉพาะแล้ว พร้อมใช้งาน ✓'
+                        : status.positionNumbersReady
+                          ? 'เชื่อมต่อ Supabase พร้อมบันทึกแล้ว (แนะนำรัน SQL ด้านล่างเพื่อแยกตารางเฉพาะและรองรับคอลัมน์เลขที่จ่ายตรง)'
+                          : 'ยังไม่พบตาราง — กรุณาคัดลอก SQL ด้านล่างไปกด Run ใน SQL Editor'}
+                    </div>
                   </>
                 )}
                 {status.diagnostic.errorDetail && (

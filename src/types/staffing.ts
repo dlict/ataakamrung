@@ -242,6 +242,9 @@ export interface SupabaseStatus {
   overallStateReady?: boolean;
   activityLogReady?: boolean;
   workloadStateReady?: boolean;
+  positionNumbersReady?: boolean;
+  positionNumbersTableReady?: boolean;
+  positionNumbersColumnsReady?: boolean;
   mode: 'supabase' | 'preview';
   message: string;
   diagnostic?: {
@@ -281,6 +284,7 @@ export type ActiveTab =
   | 'overview'
   | 'schools'
   | 'overall-meeting'
+  | 'position-numbers'
   | 'student-breakdowns'
   | 'workload'
   | 'compare-schools'

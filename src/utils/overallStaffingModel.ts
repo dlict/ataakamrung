@@ -29,6 +29,7 @@ export interface PositionTransfer {
   toSchoolName: string;
   positionType: TransferPositionType;
   quantity: number;
+  positionNumbers?: string[];
   note: string;
   createdAt: string;
 }
