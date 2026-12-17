@@ -906,12 +906,14 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
     'j18PaidTeacher',
     'criteriaTeacher',
     'diffTeacher',
+    'diffTeacherPct',
     'royalDecreeTeacher',
     'contractTeacher',
     'supplementTotal',
     'supportCriteria',
     'diffSupport',
     'realityTotal',
+    'realityTeacherPct',
   ]);
   const sortRules: Array<{ field: string; dir: 'asc' | 'desc' }> = [];
   if (Array.isArray(s.sortRules)) {
@@ -1059,6 +1061,8 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
     includeSection73: Boolean(s.includeSection73),
     applySection73Criteria: Boolean(s.applySection73Criteria),
     showSpecialAreaCol: Boolean(s.showSpecialAreaCol),
+    showPctJ18Col: Boolean(s.showPctJ18Col),
+    showPctRealityCol: Boolean(s.showPctRealityCol),
     colWidths,
     transfers,
     schoolNotes,

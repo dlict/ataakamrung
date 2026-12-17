@@ -20,6 +20,7 @@ import {
   Maximize2,
   Minimize2,
   Minus,
+  Percent,
   Plus,
   Printer,
   RotateCcw,
@@ -120,12 +121,14 @@ type SortField =
   | 'j18PaidTeacher'
   | 'criteriaTeacher'
   | 'diffTeacher'
+  | 'diffTeacherPct'
   | 'royalDecreeTeacher'
   | 'contractTeacher'
   | 'supplementTotal'
   | 'supportCriteria'
   | 'diffSupport'
-  | 'realityTotal';
+  | 'realityTotal'
+  | 'realityTeacherPct';
 
 type SortDirection = 'asc' | 'desc';
 
@@ -157,12 +160,14 @@ const SORT_FIELD_OPTIONS: ReadonlyArray<{
   { field: 'j18PaidTeacher', label: 'รวมถือจ่าย (ครู)' },
   { field: 'criteriaTeacher', label: 'เกณฑ์ครู ว23' },
   { field: 'diffTeacher', label: 'ขาด/เกิน ครู' },
+  { field: 'diffTeacherPct', label: '% ขาด/เกินครู (จ.18)' },
   { field: 'royalDecreeTeacher', label: 'พรก.' },
   { field: 'contractTeacher', label: 'อัตราจ้าง' },
   { field: 'supplementTotal', label: 'รวมอัตราเสริม' },
   { field: 'supportCriteria', label: 'เกณฑ์ข้อ 7.3', section73Only: true },
   { field: 'diffSupport', label: 'ขาด/เกิน อัตราเสริม', section73Only: true },
   { field: 'realityTotal', label: 'รวมสภาพจริง' },
+  { field: 'realityTeacherPct', label: '% สภาพจริงสุทธิ (เทียบ ว23)' },
 ];
 
 function isTextSortField(field: SortField): boolean {
@@ -220,12 +225,14 @@ const DEFAULT_COL_WIDTHS: Record<string, number> = {
   paidTea: 78,
   critTea: 80,
   diffTea: 84,
+  pctJ18: 98,
   royal: 68,
   contract: 78,
   supp: 82,
   crit73: 80,
   diffSup: 90,
   reality: 124,
+  pctReality: 108,
   specialArea: 220,
   note: 230,
 };
@@ -310,6 +317,20 @@ function getDiffCellStyle(val: number): string {
   return 'text-[#4B5563]';
 }
 
+function getPctCellStyle(val: number): string {
+  if (val <= -20) return 'bg-[#FEE2E2] text-[#991B1B] font-bold';
+  if (val < 0) return 'bg-[#FEF2F2] text-[#B91C1C] font-semibold';
+  if (val > 0) return 'bg-[#ECFDF5] text-[#065F46] font-semibold';
+  return 'text-[#6B7280] font-medium';
+}
+
+function formatPctSigned(val: number): string {
+  const normalized = Object.is(val, -0) || Math.abs(val) < 0.05 ? 0 : val;
+  if (normalized > 0) return `+${normalized.toFixed(1)}%`;
+  if (normalized < 0) return `${normalized.toFixed(1)}%`;
+  return '0.0%';
+}
+
 function getFooterDiffCellStyle(val: number): string {
   if (val < 0) return 'bg-[#FCA5A5] text-[#991B1B] font-bold';
   if (val > 0) return 'bg-[#86EFAC] text-[#14532D] font-bold';
@@ -378,6 +399,10 @@ export function OverallMeetingView({
   const [schoolNotes, setSchoolNotes] = useState<Record<string, string>>({});
   const [specialAreas, setSpecialAreas] = useState<Record<string, string[]>>({});
   const [showSpecialAreaCol, setShowSpecialAreaCol] = useState(false);
+  const [showPctJ18Col, setShowPctJ18Col] = useState(false);
+  const [showPctRealityCol, setShowPctRealityCol] = useState(false);
+  const [showPctMenu, setShowPctMenu] = useState(false);
+  const pctMenuRef = useRef<HTMLDivElement | null>(null);
   const [specialAreaModalTarget, setSpecialAreaModalTarget] = useState<{
     schoolCode: string;
     schoolName: string;
@@ -403,6 +428,17 @@ export function OverallMeetingView({
 
   const hydratedPeriodRef = useRef<string | null>(null);
   const hasStateEditsRef = useRef(false);
+
+  useEffect(() => {
+    if (!showPctMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (pctMenuRef.current && !pctMenuRef.current.contains(e.target as Node)) {
+        setShowPctMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [showPctMenu]);
 
   useEffect(() => {
     setExtraStatusFilter(null);
@@ -495,6 +531,8 @@ export function OverallMeetingView({
     setSchoolNotes({});
     setSpecialAreas({});
     setShowSpecialAreaCol(false);
+    setShowPctJ18Col(false);
+    setShowPctRealityCol(false);
 
     async function loadOverallState() {
       try {
@@ -523,6 +561,8 @@ export function OverallMeetingView({
             schoolNotes?: Record<string, string>;
             specialAreas?: Record<string, string[]>;
             showSpecialAreaCol?: boolean;
+            showPctJ18Col?: boolean;
+            showPctRealityCol?: boolean;
           };
         }>(res);
         if (cancelled) return;
@@ -606,6 +646,12 @@ export function OverallMeetingView({
             if (typeof ui.showSpecialAreaCol === 'boolean') {
               setShowSpecialAreaCol(ui.showSpecialAreaCol);
             }
+            if (typeof ui.showPctJ18Col === 'boolean') {
+              setShowPctJ18Col(ui.showPctJ18Col);
+            }
+            if (typeof ui.showPctRealityCol === 'boolean') {
+              setShowPctRealityCol(ui.showPctRealityCol);
+            }
           }
         }
         hydratedPeriodRef.current = selectedPeriodId;
@@ -672,6 +718,8 @@ export function OverallMeetingView({
             schoolNotes,
             specialAreas,
             showSpecialAreaCol,
+            showPctJ18Col,
+            showPctRealityCol,
           },
         }),
       }).catch(() => {
@@ -700,6 +748,8 @@ export function OverallMeetingView({
     schoolNotes,
     specialAreas,
     showSpecialAreaCol,
+    showPctJ18Col,
+    showPctRealityCol,
   ]);
 
   const recordLog = useCallback(
@@ -1044,6 +1094,7 @@ export function OverallMeetingView({
       'paidTea',
       'critTea',
       'diffTea',
+      ...(showPctJ18Col ? ['pctJ18'] : []),
       'royal',
       'contract',
       'supp',
@@ -1051,9 +1102,20 @@ export function OverallMeetingView({
     const specialKeys = showSpecialAreaCol
       ? Array.from({ length: maxSpecialAreaCols }, (_, idx) => `specialArea_${idx}`)
       : [];
-    const tail = ['reality', ...specialKeys, 'note'];
+    const tail = [
+      'reality',
+      ...(showPctRealityCol ? ['pctReality'] : []),
+      ...specialKeys,
+      'note',
+    ];
     return effectiveIncludeSection73 ? [...base, 'crit73', 'diffSup', ...tail] : [...base, ...tail];
-  }, [effectiveIncludeSection73, showSpecialAreaCol, maxSpecialAreaCols]);
+  }, [
+    effectiveIncludeSection73,
+    showPctJ18Col,
+    showPctRealityCol,
+    showSpecialAreaCol,
+    maxSpecialAreaCols,
+  ]);
 
   function getColWidth(key: string): number {
     if (colWidths[key] !== undefined) return colWidths[key];
@@ -1566,6 +1628,8 @@ export function OverallMeetingView({
         transfers: effectiveTransfers,
         schoolNotes: effectiveSchoolNotes,
         showSpecialAreaCol,
+        showPctJ18Col,
+        showPctRealityCol,
         specialAreas: effectiveSpecialAreas,
       });
       recordLog({
@@ -1577,6 +1641,8 @@ export function OverallMeetingView({
           schoolsCount: computedSchools.length,
           includeSection73: effectiveIncludeSection73,
           showSpecialAreaCol,
+          showPctJ18Col,
+          showPctRealityCol,
           borderThickness,
           districtFilter: selectedDistrict,
           transfersCount: effectiveTransfers.length,
@@ -1935,6 +2001,127 @@ export function OverallMeetingView({
                   : 'พื้นที่พิเศษ'}
               </span>
             </button>
+
+            <div className="relative" ref={pctMenuRef}>
+              <button
+                type="button"
+                onClick={() => setShowPctMenu((prev) => !prev)}
+                title="เพิ่มหรือซ่อนคอลัมน์ % ความจำเป็นต้องการครู"
+                className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                  showPctJ18Col || showPctRealityCol
+                    ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A] hover:bg-[#DBEAFE]'
+                    : 'border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F9FAFB]'
+                }`}
+              >
+                <Percent
+                  className={`h-4 w-4 ${
+                    showPctJ18Col || showPctRealityCol ? 'text-[#1E3A8A]' : 'text-[#6B7280]'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {showPctJ18Col && showPctRealityCol
+                    ? '% ความจำเป็นครู (2)'
+                    : showPctJ18Col || showPctRealityCol
+                      ? '% ความจำเป็นครู (1)'
+                      : '+ คอลัมน์ % ครู'}
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 opacity-70" aria-hidden="true" />
+              </button>
+
+              {showPctMenu && (
+                <div className="absolute right-0 z-40 mt-1.5 w-80 rounded-lg border border-[#D1D5DB] bg-white p-3.5 shadow-lg text-left">
+                  <div className="flex items-center justify-between gap-2 border-b border-[#E5E7EB] pb-2">
+                    <span className="text-xs font-semibold text-[#111827]">
+                      เลือกคอลัมน์ % ความจำเป็นต้องการครู
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowPctMenu(false)}
+                      className="text-[#6B7280] hover:text-[#111827]"
+                      aria-label="ปิดเมนูคอลัมน์เปอร์เซ็นต์"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <div className="mt-2.5 space-y-2.5 text-xs">
+                    <label className="flex items-start gap-2.5 rounded-md border border-[#E5E7EB] p-2.5 cursor-pointer hover:bg-[#F9FAFB]">
+                      <input
+                        type="checkbox"
+                        checked={showPctJ18Col}
+                        onChange={(e) => {
+                          if (isStaffAuthenticated && !isRoundPreview) {
+                            hasStateEditsRef.current = true;
+                          }
+                          setShowPctJ18Col(e.target.checked);
+                        }}
+                        className="mt-0.5 h-4 w-4 rounded border-[#D1D5DB] text-[#1E3A8A]"
+                      />
+                      <div>
+                        <p className="font-semibold text-[#111827]">
+                          แบบที่ 1: % ขาด/เกิน (จ.18)
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-[#6B7280]">
+                          สูตร: (ขาด/เกินครู ÷ เกณฑ์ครู ว23) × 100 — เหมาะดูจัดสรร/ตัดโอน จ.18
+                        </p>
+                      </div>
+                    </label>
+
+                    <label className="flex items-start gap-2.5 rounded-md border border-[#E5E7EB] p-2.5 cursor-pointer hover:bg-[#F9FAFB]">
+                      <input
+                        type="checkbox"
+                        checked={showPctRealityCol}
+                        onChange={(e) => {
+                          if (isStaffAuthenticated && !isRoundPreview) {
+                            hasStateEditsRef.current = true;
+                          }
+                          setShowPctRealityCol(e.target.checked);
+                        }}
+                        className="mt-0.5 h-4 w-4 rounded border-[#D1D5DB] text-[#1E3A8A]"
+                      />
+                      <div>
+                        <p className="font-semibold text-[#111827]">
+                          แบบที่ 2: % สภาพจริงสุทธิ (รวม พรก./จ้าง)
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-[#6B7280]">
+                          สูตร: (รวมสภาพจริง ÷ เกณฑ์ครู ว23) × 100 — เหมาะดูความขาดแคลนหน้างานจริง
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-[#E5E7EB] pt-2.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isStaffAuthenticated && !isRoundPreview) {
+                          hasStateEditsRef.current = true;
+                        }
+                        setShowPctJ18Col(true);
+                        setShowPctRealityCol(true);
+                      }}
+                      className="font-semibold text-[#1E3A8A] hover:underline"
+                    >
+                      แสดงทั้ง 2 แบบ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isStaffAuthenticated && !isRoundPreview) {
+                          hasStateEditsRef.current = true;
+                        }
+                        setShowPctJ18Col(false);
+                        setShowPctRealityCol(false);
+                      }}
+                      className="font-medium text-[#6B7280] hover:text-[#111827] hover:underline"
+                    >
+                      ซ่อนทั้งหมด
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
@@ -2772,7 +2959,7 @@ export function OverallMeetingView({
                     ฝ่ายบริหารสถานศึกษา
                   </th>
                   <th
-                    colSpan={5}
+                    colSpan={showPctJ18Col ? 6 : 5}
                     className="border-r border-[#D1D5DB] bg-[#EBF3FA] px-3 py-2 text-center"
                   >
                     ครูผู้สอน
@@ -2783,7 +2970,10 @@ export function OverallMeetingView({
                   >
                     {includeSection73 ? 'อัตราเสริม (พรก. / จ้าง + เกณฑ์ 7.3)' : 'อัตราเสริม (พรก. / จ้าง)'}
                   </th>
-                  <th className="border-r border-[#D1D5DB] bg-[#E2E8F0] px-3 py-2 text-center text-[#111827]">
+                  <th
+                    colSpan={showPctRealityCol ? 2 : 1}
+                    className="border-r border-[#D1D5DB] bg-[#E2E8F0] px-3 py-2 text-center text-[#111827]"
+                  >
                     สภาพจริง
                   </th>
                   {showSpecialAreaCol && (
@@ -2951,7 +3141,11 @@ export function OverallMeetingView({
                     )}
                     {renderResizeHandle('critTea')}
                   </th>
-                  <th className={`${headerPad} relative border-r border-[#E5E7EB] whitespace-nowrap`}>
+                  <th
+                    className={`${headerPad} relative ${
+                      showPctJ18Col ? '' : 'border-r border-[#E5E7EB]'
+                    } whitespace-nowrap`}
+                  >
                     {renderSortHeader(
                       'diffTeacher',
                       <span className="block text-center">
@@ -2963,6 +3157,20 @@ export function OverallMeetingView({
                     )}
                     {renderResizeHandle('diffTea')}
                   </th>
+                  {showPctJ18Col && (
+                    <th className={`${headerPad} relative border-r border-[#E5E7EB] bg-[#F8FAFC] whitespace-nowrap`}>
+                      {renderSortHeader(
+                        'diffTeacherPct',
+                        <span className="block text-center">
+                          % ขาด/เกิน
+                          <br />
+                          (จ.18)
+                        </span>,
+                        'center'
+                      )}
+                      {renderResizeHandle('pctJ18')}
+                    </th>
+                  )}
 
                   {/* อัตราเสริม (พรก./จ้าง + เกณฑ์ 7.3 เมื่อเปิดใช้) */}
                   <th className={`${headerPad} relative whitespace-nowrap`}>
@@ -3020,7 +3228,11 @@ export function OverallMeetingView({
                   )}
 
                   {/* สภาพจริง */}
-                  <th className={`${headerPad} relative border-r border-[#E5E7EB] bg-[#F1F5F9] whitespace-nowrap`}>
+                  <th
+                    className={`${headerPad} relative ${
+                      showPctRealityCol ? '' : 'border-r border-[#E5E7EB]'
+                    } bg-[#F1F5F9] whitespace-nowrap`}
+                  >
                     {renderSortHeader(
                       'realityTotal',
                       <span className="block text-center">
@@ -3032,6 +3244,20 @@ export function OverallMeetingView({
                     )}
                     {renderResizeHandle('reality')}
                   </th>
+                  {showPctRealityCol && (
+                    <th className={`${headerPad} relative border-r border-[#E5E7EB] bg-[#F1F5F9] whitespace-nowrap`}>
+                      {renderSortHeader(
+                        'realityTeacherPct',
+                        <span className="block text-center">
+                          % สภาพจริง
+                          <br />
+                          (เทียบ ว23)
+                        </span>,
+                        'center'
+                      )}
+                      {renderResizeHandle('pctReality')}
+                    </th>
+                  )}
 
                   {/* พื้นที่พิเศษ (ขยายเป็นคอลัมน์ตามจำนวนข้อ เลื่อนดูแนวนอนได้) */}
                   {showSpecialAreaCol &&
@@ -3312,12 +3538,22 @@ export function OverallMeetingView({
                       {/* Col 15: ขาด/เกิน ครู */}
                       <td
                         title={`รวมถือจ่าย ${data.j18PaidTeacher} − เกณฑ์ครู ว23 ${data.criteriaTeacher}`}
-                        className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num ${getDiffCellStyle(
-                          data.diffTeacher
-                        )}`}
+                        className={`${cellPad} ${
+                          showPctJ18Col ? '' : 'border-r border-[#E5E7EB]'
+                        } text-center font-mono-num ${getDiffCellStyle(data.diffTeacher)}`}
                       >
                         {formatSigned(data.diffTeacher)}
                       </td>
+                      {showPctJ18Col && (
+                        <td
+                          title={`ขาด/เกินครู (${formatSigned(data.diffTeacher)}) ÷ เกณฑ์ครู ว23 (${data.criteriaTeacher}) × 100`}
+                          className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num ${getPctCellStyle(
+                            data.diffTeacherPct
+                          )}`}
+                        >
+                          {formatPctSigned(data.diffTeacherPct)}
+                        </td>
+                      )}
 
                       {/* Col 16-20: พรก. / อัตราจ้าง / รวมอัตราเสริม (+ เกณฑ์ 7.3 และ ขาด/เกินอัตราเสริม) */}
                       <td className={`${cellPad} text-center`}>
@@ -3362,12 +3598,22 @@ export function OverallMeetingView({
 
                       {/* รวมสภาพจริง */}
                       <td
-                        className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num ${getDiffCellStyle(
-                          data.realityTotal
-                        )}`}
+                        className={`${cellPad} ${
+                          showPctRealityCol ? '' : 'border-r border-[#E5E7EB]'
+                        } text-center font-mono-num ${getDiffCellStyle(data.realityTotal)}`}
                       >
                         {formatSigned(data.realityTotal)}
                       </td>
+                      {showPctRealityCol && (
+                        <td
+                          title={`รวมสภาพจริง (${formatSigned(data.realityTotal)}) ÷ เกณฑ์ครู ว23 (${data.criteriaTeacher}) × 100`}
+                          className={`${cellPad} border-r border-[#E5E7EB] text-center font-mono-num ${getPctCellStyle(
+                            data.realityTeacherPct
+                          )}`}
+                        >
+                          {formatPctSigned(data.realityTeacherPct)}
+                        </td>
+                      )}
 
                       {/* พื้นที่พิเศษ (ขยายเป็นคอลัมน์ตามจำนวนข้อ เลื่อนดูแนวนอนได้) */}
                       {showSpecialAreaCol &&
@@ -3623,12 +3869,27 @@ export function OverallMeetingView({
                     {formatNumber(grandTotals.critTea)}
                   </td>
                   <td
-                    className={`border-r border-[#93C5FD] px-2.5 py-3 text-center font-mono-num ${getFooterDiffCellStyle(
+                    className={`${
+                      showPctJ18Col ? '' : 'border-r border-[#93C5FD]'
+                    } px-2.5 py-3 text-center font-mono-num ${getFooterDiffCellStyle(
                       grandTotals.diffTea
                     )}`}
                   >
                     {formatSigned(grandTotals.diffTea)}
                   </td>
+                  {showPctJ18Col && (
+                    <td
+                      className={`border-r border-[#93C5FD] px-2.5 py-3 text-center font-mono-num ${getFooterDiffCellStyle(
+                        grandTotals.diffTea
+                      )}`}
+                    >
+                      {formatPctSigned(
+                        grandTotals.critTea > 0
+                          ? Number(((grandTotals.diffTea / grandTotals.critTea) * 100).toFixed(1))
+                          : 0
+                      )}
+                    </td>
+                  )}
 
                   <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.royal)}
@@ -3660,12 +3921,27 @@ export function OverallMeetingView({
                   )}
 
                   <td
-                    className={`border-r border-[#93C5FD] px-2.5 py-3 text-center font-mono-num font-bold ${getFooterDiffCellStyle(
+                    className={`${
+                      showPctRealityCol ? '' : 'border-r border-[#93C5FD]'
+                    } px-2.5 py-3 text-center font-mono-num font-bold ${getFooterDiffCellStyle(
                       grandTotals.reality
                     )}`}
                   >
                     {formatSigned(grandTotals.reality)}
                   </td>
+                  {showPctRealityCol && (
+                    <td
+                      className={`border-r border-[#93C5FD] px-2.5 py-3 text-center font-mono-num font-bold ${getFooterDiffCellStyle(
+                        grandTotals.reality
+                      )}`}
+                    >
+                      {formatPctSigned(
+                        grandTotals.critTea > 0
+                          ? Number(((grandTotals.reality / grandTotals.critTea) * 100).toFixed(1))
+                          : 0
+                      )}
+                    </td>
+                  )}
                   {showSpecialAreaCol && (
                     <td
                       colSpan={maxSpecialAreaCols}
@@ -3745,8 +4021,14 @@ export function OverallMeetingView({
                       {formatSigned(data.diffAdmin)})
                     </span>
                     <span>
-                      ครูถือจ่าย {data.j18PaidTeacher}/{data.criteriaTeacher} ({formatSigned(data.diffTeacher)})
+                      ครูถือจ่าย {data.j18PaidTeacher}/{data.criteriaTeacher} ({formatSigned(data.diffTeacher)}
+                      {showPctJ18Col ? ` · ${formatPctSigned(data.diffTeacherPct)}` : ''})
                     </span>
+                    {showPctRealityCol && (
+                      <span className={`rounded px-1.5 py-0.5 font-mono-num ${getPctCellStyle(data.realityTeacherPct)}`}>
+                        สภาพจริง {formatPctSigned(data.realityTeacherPct)}
+                      </span>
+                    )}
                     <span>
                       พรก.{data.royalDecreeTeacher} + จ้าง{data.contractTeacher}
                     </span>
@@ -3931,6 +4213,8 @@ export function OverallMeetingView({
             colWidths,
             schoolNotes,
             showSpecialAreaCol,
+            showPctJ18Col,
+            showPctRealityCol,
           },
           transfers,
           specialAreas,

@@ -106,6 +106,7 @@ export interface ComputedOverallSchool {
   j18PaidTeacher: number;
   criteriaTeacher: number;
   diffTeacher: number;
+  diffTeacherPct: number;
   diffTotal: number;
   royalDecreeTeacher: number;
   contractTeacher: number;
@@ -114,6 +115,7 @@ export interface ComputedOverallSchool {
   supportCriteria: number;
   diffSupport: number;
   realityTotal: number;
+  realityTeacherPct: number;
 }
 
 export type OverallDisplayRow =
@@ -323,6 +325,11 @@ export function computeOverallSchool(
     ? diffTeacher + diffSupport
     : diffTeacher + supplementTotal;
 
+  const diffTeacherPct =
+    criteriaTeacher > 0 ? Number(((diffTeacher / criteriaTeacher) * 100).toFixed(1)) : 0;
+  const realityTeacherPct =
+    criteriaTeacher > 0 ? Number(((realityTotal / criteriaTeacher) * 100).toFixed(1)) : 0;
+
   const isModified = Boolean(override && Object.keys(override).length > 0);
   const transferOutCount = transferAdj?.outCount ?? 0;
   const transferInCount = transferAdj?.inCount ?? 0;
@@ -358,6 +365,7 @@ export function computeOverallSchool(
     j18PaidTeacher,
     criteriaTeacher,
     diffTeacher,
+    diffTeacherPct,
     diffTotal: diffAdmin + diffTeacher,
     royalDecreeTeacher,
     contractTeacher,
@@ -366,6 +374,7 @@ export function computeOverallSchool(
     supportCriteria,
     diffSupport,
     realityTotal,
+    realityTeacherPct,
   };
 }
 
@@ -406,6 +415,10 @@ export function combineComputedOverallSchools(
   const realityTotal = includeSection73
     ? diffTeacher + diffSupport
     : diffTeacher + supplementTotal;
+  const diffTeacherPct =
+    criteriaTeacher > 0 ? Number(((diffTeacher / criteriaTeacher) * 100).toFixed(1)) : 0;
+  const realityTeacherPct =
+    criteriaTeacher > 0 ? Number(((realityTotal / criteriaTeacher) * 100).toFixed(1)) : 0;
 
   return {
     ...main,
@@ -431,6 +444,7 @@ export function combineComputedOverallSchools(
     j18PaidTeacher,
     criteriaTeacher,
     diffTeacher,
+    diffTeacherPct,
     diffTotal: diffAdmin + diffTeacher,
     royalDecreeTeacher,
     contractTeacher,
@@ -439,6 +453,7 @@ export function combineComputedOverallSchools(
     supportCriteria,
     diffSupport,
     realityTotal,
+    realityTeacherPct,
   };
 }
 

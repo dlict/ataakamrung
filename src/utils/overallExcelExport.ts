@@ -23,6 +23,8 @@ export interface OverallExcelExportOptions {
   transfers?: readonly PositionTransfer[];
   schoolNotes?: Record<string, string>;
   showSpecialAreaCol?: boolean;
+  showPctJ18Col?: boolean;
+  showPctRealityCol?: boolean;
   specialAreas?: Record<string, string[]>;
 }
 
@@ -85,6 +87,8 @@ export async function exportOverallStaffingExcel(
 ): Promise<void> {
   const with73 = Boolean(options.includeSection73);
   const withSpecial = Boolean(options.showSpecialAreaCol);
+  const withPctJ18 = Boolean(options.showPctJ18Col);
+  const withPctReality = Boolean(options.showPctRealityCol);
   const transfers = options.transfers ?? [];
   const schoolNotes = options.schoolNotes ?? {};
   const specialAreas = options.specialAreas ?? {};
@@ -124,12 +128,31 @@ export async function exportOverallStaffingExcel(
     }
   }
 
-  const realityCol = with73 ? 21 : 19;
-  const specialAreaStartCol = withSpecial ? realityCol + 1 : -1;
-  const specialAreaEndCol = withSpecial ? realityCol + maxSpecialCols : -1;
-  const noteCol = withSpecial ? specialAreaEndCol + 1 : realityCol + 1;
+  const diffTeaCol = 15;
+  const pctJ18Col = withPctJ18 ? 16 : -1;
+  const royalCol = withPctJ18 ? 17 : 16;
+  const contractCol = royalCol + 1;
+  const suppCol = royalCol + 2;
+  const crit73Col = with73 ? suppCol + 1 : -1;
+  const diffSupCol = with73 ? suppCol + 2 : -1;
+  const realityCol = (with73 ? diffSupCol : suppCol) + 1;
+  const pctRealityCol = withPctReality ? realityCol + 1 : -1;
+  const specialAreaStartCol = withSpecial
+    ? (withPctReality ? pctRealityCol : realityCol) + 1
+    : -1;
+  const specialAreaEndCol = withSpecial ? specialAreaStartCol + maxSpecialCols - 1 : -1;
+  const noteCol = withSpecial
+    ? specialAreaEndCol + 1
+    : (withPctReality ? pctRealityCol : realityCol) + 1;
   const totalCols = noteCol;
   const lastColLetter = colNumToLetter(totalCols);
+
+  const royalLetter = colNumToLetter(royalCol);
+  const contractLetter = colNumToLetter(contractCol);
+  const suppLetter = colNumToLetter(suppCol);
+  const crit73Letter = with73 ? colNumToLetter(crit73Col) : '';
+  const diffSupLetter = with73 ? colNumToLetter(diffSupCol) : '';
+  const realityLetter = colNumToLetter(realityCol);
 
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'สพป.แม่ฮ่องสอน เขต 1';
@@ -175,6 +198,7 @@ export async function exportOverallStaffingExcel(
     ['paidTea', 10.5],
     ['critTea', 11],
     ['diffTea', 11.5],
+    ...(withPctJ18 ? [['pctJ18', 13] as [string, number]] : []),
     ['royal', 10],
     ['contract', 10.5],
     ['supp', 11.5],
@@ -184,6 +208,7 @@ export async function exportOverallStaffingExcel(
     : [];
   const tailColEntries: Array<[string, number]> = [
     ['reality', 16],
+    ...(withPctReality ? [['pctReality', 14] as [string, number]] : []),
     ...specialTailEntries,
     ['note', 34],
   ];
@@ -230,32 +255,26 @@ export async function exportOverallStaffingExcel(
   sheet.getRow(2).height = 22;
 
   // Row 3: Tier 1 Group Headers
+  const teacherEndLetter = colNumToLetter(withPctJ18 ? pctJ18Col : diffTeaCol);
+  const suppEndLetter = colNumToLetter(with73 ? diffSupCol : suppCol);
+  const realityEndLetter = colNumToLetter(withPctReality ? pctRealityCol : realityCol);
   const specialStartLetter = withSpecial ? colNumToLetter(specialAreaStartCol) : '';
   const specialEndLetter = withSpecial ? colNumToLetter(specialAreaEndCol) : '';
   const noteColLetter = colNumToLetter(noteCol);
-  const tier1Groups: Array<{ range: string; label: string }> = with73
-    ? [
-        { range: 'A3:E3', label: 'ข้อมูลพื้นฐานสถานศึกษา' },
-        { range: 'F3:J3', label: 'ฝ่ายบริหารสถานศึกษา' },
-        { range: 'K3:O3', label: 'ครูผู้สอน' },
-        { range: 'P3:T3', label: 'อัตราเสริม (พรก./จ้าง + เกณฑ์ 7.3)' },
-        { range: 'U3:U3', label: 'สภาพจริง' },
-        ...(withSpecial
-          ? [{ range: `${specialStartLetter}3:${specialEndLetter}3`, label: 'ข้อมูลเสริม · พื้นที่พิเศษ' }]
-          : []),
-        { range: `${noteColLetter}3:${noteColLetter}3`, label: 'หมายเหตุ' },
-      ]
-    : [
-        { range: 'A3:E3', label: 'ข้อมูลพื้นฐานสถานศึกษา' },
-        { range: 'F3:J3', label: 'ฝ่ายบริหารสถานศึกษา' },
-        { range: 'K3:O3', label: 'ครูผู้สอน' },
-        { range: 'P3:R3', label: 'อัตราเสริม (พรก./จ้าง)' },
-        { range: 'S3:S3', label: 'สภาพจริง' },
-        ...(withSpecial
-          ? [{ range: `${specialStartLetter}3:${specialEndLetter}3`, label: 'ข้อมูลเสริม · พื้นที่พิเศษ' }]
-          : []),
-        { range: `${noteColLetter}3:${noteColLetter}3`, label: 'หมายเหตุ' },
-      ];
+  const tier1Groups: Array<{ range: string; label: string }> = [
+    { range: 'A3:E3', label: 'ข้อมูลพื้นฐานสถานศึกษา' },
+    { range: 'F3:J3', label: 'ฝ่ายบริหารสถานศึกษา' },
+    { range: `K3:${teacherEndLetter}3`, label: 'ครูผู้สอน' },
+    {
+      range: `${royalLetter}3:${suppEndLetter}3`,
+      label: with73 ? 'อัตราเสริม (พรก./จ้าง + เกณฑ์ 7.3)' : 'อัตราเสริม (พรก./จ้าง)',
+    },
+    { range: `${realityLetter}3:${realityEndLetter}3`, label: 'สภาพจริง' },
+    ...(withSpecial
+      ? [{ range: `${specialStartLetter}3:${specialEndLetter}3`, label: 'ข้อมูลเสริม · พื้นที่พิเศษ' }]
+      : []),
+    { range: `${noteColLetter}3:${noteColLetter}3`, label: 'หมายเหตุ' },
+  ];
 
   for (const grp of tier1Groups) {
     const [startRef, endRef] = grp.range.split(':');
@@ -271,9 +290,8 @@ export async function exportOverallStaffingExcel(
     const cell = sheet.getCell(3, c);
     let fillArgb = 'FFEBF3FA';
     if (c >= 6 && c <= 10) fillArgb = 'FFE8F0FE';
-    else if (with73 && c >= 16 && c <= 20) fillArgb = 'FFE8F0FE';
-    else if (!with73 && c >= 16 && c <= 18) fillArgb = 'FFE8F0FE';
-    else if (c === realityCol) fillArgb = 'FFE2E8F0';
+    else if (c >= royalCol && c <= (with73 ? diffSupCol : suppCol)) fillArgb = 'FFE8F0FE';
+    else if (c === realityCol || c === pctRealityCol) fillArgb = 'FFE2E8F0';
     else if (withSpecial && c >= specialAreaStartCol && c <= specialAreaEndCol) fillArgb = 'FFFEF3C7';
     else if (c === noteCol) fillArgb = 'FFF8FAFC';
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
@@ -298,6 +316,7 @@ export async function exportOverallStaffingExcel(
     'รวม\nถือจ่าย',
     'เกณฑ์ครู\nว23',
     'ขาด/เกิน\nครู',
+    ...(withPctJ18 ? ['% ขาด/เกิน\n(จ.18)'] : []),
     'พรก.',
     'อัตราจ้าง',
     'รวม\nอัตราเสริม',
@@ -311,12 +330,14 @@ export async function exportOverallStaffingExcel(
         'เกณฑ์\nข้อ 7.3',
         'ขาด/เกิน\nอัตราเสริม',
         'รวมสภาพจริง\n(ครู+เสริม-เกณฑ์7.3)',
+        ...(withPctReality ? ['% สภาพจริง\n(เทียบ ว23)'] : []),
         ...specialColHeaders,
         'หมายเหตุ / บันทึก',
       ]
     : [
         ...baseHeaders,
         'รวมสภาพจริง\n(ครู+พรก.+จ้าง)',
+        ...(withPctReality ? ['% สภาพจริง\n(เทียบ ว23)'] : []),
         ...specialColHeaders,
         'หมายเหตุ / บันทึก',
       ];
@@ -430,8 +451,10 @@ export async function exportOverallStaffingExcel(
             col === 8 ||
             col === 10 ||
             col === 15 ||
-            col === 18 ||
-            col === realityCol),
+            col === pctJ18Col ||
+            col === suppCol ||
+            col === realityCol ||
+            col === pctRealityCol),
         color: { argb: isTextMetaCol && !hasMetaVal ? 'FF9CA3AF' : 'FF111827' },
       };
       cell.alignment = {
@@ -454,6 +477,22 @@ export async function exportOverallStaffingExcel(
         cell.font = { ...cell.font, bold: true, color: { argb: 'FF15803D' } };
       }
       cell.numFmt = '+#,##0;-#,##0;0';
+    };
+
+    const setPctTone = (cell: ExcelJS.Cell, pctVal: number) => {
+      if (pctVal <= -20) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+        cell.font = { ...cell.font, bold: true, color: { argb: 'FF991B1B' } };
+      } else if (pctVal < 0) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF2F2' } };
+        cell.font = { ...cell.font, bold: true, color: { argb: 'FFB91C1C' } };
+      } else if (pctVal > 0) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
+        cell.font = { ...cell.font, bold: true, color: { argb: 'FF065F46' } };
+      } else {
+        cell.font = { ...cell.font, color: { argb: 'FF4B5563' } };
+      }
+      cell.numFmt = '+0.0%;-0.0%;0.0%';
     };
 
     setCell(1, opts.seqLabel, 'center');
@@ -508,46 +547,87 @@ export async function exportOverallStaffingExcel(
     );
     setSignedTone(diffTeaCell, d.diffTeacher);
 
-    // Col 16-18: พรก. / อัตราจ้าง / รวมอัตราเสริม
+    if (withPctJ18) {
+      const pctJ18Cell = setCell(
+        pctJ18Col,
+        { formula: `IF(N${rowNum}>0,O${rowNum}/N${rowNum},0)`, result: d.diffTeacherPct / 100 },
+        'center'
+      );
+      setPctTone(pctJ18Cell, d.diffTeacherPct);
+    }
+
+    // พรก. / อัตราจ้าง / รวมอัตราเสริม (+ เกณฑ์ 7.3)
     if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
       const startR = opts.formulaSourceRows[0];
       const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
-      setCell(16, { formula: `SUM(P${startR}:P${endR})`, result: d.royalDecreeTeacher }, 'center', '#,##0');
-      setCell(17, { formula: `SUM(Q${startR}:Q${endR})`, result: d.contractTeacher }, 'center', '#,##0');
+      setCell(
+        royalCol,
+        { formula: `SUM(${royalLetter}${startR}:${royalLetter}${endR})`, result: d.royalDecreeTeacher },
+        'center',
+        '#,##0'
+      );
+      setCell(
+        contractCol,
+        { formula: `SUM(${contractLetter}${startR}:${contractLetter}${endR})`, result: d.contractTeacher },
+        'center',
+        '#,##0'
+      );
     } else {
-      setCell(16, d.royalDecreeTeacher, 'center', '#,##0');
-      setCell(17, d.contractTeacher, 'center', '#,##0');
+      setCell(royalCol, d.royalDecreeTeacher, 'center', '#,##0');
+      setCell(contractCol, d.contractTeacher, 'center', '#,##0');
     }
-    setCell(18, { formula: `P${rowNum}+Q${rowNum}`, result: d.supplementTotal }, 'center', '#,##0');
+    setCell(
+      suppCol,
+      { formula: `${royalLetter}${rowNum}+${contractLetter}${rowNum}`, result: d.supplementTotal },
+      'center',
+      '#,##0'
+    );
 
     if (with73) {
       if (opts.formulaSourceRows && opts.formulaSourceRows.length > 0) {
         const startR = opts.formulaSourceRows[0];
         const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
-        setCell(19, { formula: `SUM(S${startR}:S${endR})`, result: d.supportCriteria }, 'center', '#,##0');
+        setCell(
+          crit73Col,
+          { formula: `SUM(${crit73Letter}${startR}:${crit73Letter}${endR})`, result: d.supportCriteria },
+          'center',
+          '#,##0'
+        );
       } else {
-        setCell(19, d.supportCriteria, 'center', '#,##0');
+        setCell(crit73Col, d.supportCriteria, 'center', '#,##0');
       }
       const diffSupCell = setCell(
-        20,
-        { formula: `R${rowNum}-S${rowNum}`, result: d.diffSupport },
+        diffSupCol,
+        { formula: `${suppLetter}${rowNum}-${crit73Letter}${rowNum}`, result: d.diffSupport },
         'center'
       );
       setSignedTone(diffSupCell, d.diffSupport);
 
       const realityCell = setCell(
-        21,
-        { formula: `O${rowNum}+T${rowNum}`, result: d.realityTotal },
+        realityCol,
+        { formula: `O${rowNum}+${diffSupLetter}${rowNum}`, result: d.realityTotal },
         'center'
       );
       setSignedTone(realityCell, d.realityTotal);
     } else {
       const realityCell = setCell(
-        19,
-        { formula: `O${rowNum}+R${rowNum}`, result: d.realityTotal },
+        realityCol,
+        { formula: `O${rowNum}+${suppLetter}${rowNum}`, result: d.realityTotal },
         'center'
       );
       setSignedTone(realityCell, d.realityTotal);
+    }
+
+    if (withPctReality) {
+      const pctRealityCell = setCell(
+        pctRealityCol,
+        {
+          formula: `IF(N${rowNum}>0,${realityLetter}${rowNum}/N${rowNum},0)`,
+          result: d.realityTeacherPct / 100,
+        },
+        'center'
+      );
+      setPctTone(pctRealityCell, d.realityTeacherPct);
     }
 
     if (withSpecial) {
@@ -721,6 +801,15 @@ export async function exportOverallStaffingExcel(
   grandRow.getCell(3).value = '—';
   grandRow.getCell(3).alignment = { vertical: 'middle', horizontal: 'center' };
 
+  const grandDiffTeaPct =
+    grandTotals.critTea > 0
+      ? Number(((grandTotals.diffTea / grandTotals.critTea) * 100).toFixed(1))
+      : 0;
+  const grandRealityPct =
+    grandTotals.critTea > 0
+      ? Number(((grandTotals.reality / grandTotals.critTea) * 100).toFixed(1))
+      : 0;
+
   const numericTotalValues: Record<number, number> = {
     4: grandTotals.students,
     5: grandTotals.rooms,
@@ -734,21 +823,20 @@ export async function exportOverallStaffingExcel(
     13: grandTotals.paidTea,
     14: grandTotals.critTea,
     15: grandTotals.diffTea,
-    16: grandTotals.royal,
-    17: grandTotals.contract,
-    18: grandTotals.supp,
+    [royalCol]: grandTotals.royal,
+    [contractCol]: grandTotals.contract,
+    [suppCol]: grandTotals.supp,
     ...(with73
       ? {
-          19: grandTotals.supCrit,
-          20: grandTotals.diffSup,
-          21: grandTotals.reality,
+          [crit73Col]: grandTotals.supCrit,
+          [diffSupCol]: grandTotals.diffSup,
         }
-      : {
-          19: grandTotals.reality,
-        }),
+      : {}),
+    [realityCol]: grandTotals.reality,
   };
 
-  const signedCols = new Set(with73 ? [10, 15, 20, 21] : [10, 15, 19]);
+  const signedCols = new Set([10, 15, ...(with73 ? [diffSupCol] : []), realityCol]);
+  const lastNumericCol = withPctReality ? pctRealityCol : realityCol;
 
   for (let c = 1; c <= totalCols; c += 1) {
     const cell = grandRow.getCell(c);
@@ -760,8 +848,38 @@ export async function exportOverallStaffingExcel(
       left: dataCellBorder.left ?? { style: 'thin', color: { argb: 'FF93C5FD' } },
       right: dataCellBorder.right ?? { style: 'thin', color: { argb: 'FF93C5FD' } },
     };
-    if (c >= 4 && c <= realityCol) {
+    if (c >= 4 && c <= lastNumericCol) {
       const colLetter = colNumToLetter(c);
+      if (withPctJ18 && c === pctJ18Col) {
+        cell.value = { formula: `IF(N${totalRowNum}>0,O${totalRowNum}/N${totalRowNum},0)`, result: grandDiffTeaPct / 100 };
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+        cell.numFmt = '+0.0%;-0.0%;0.0%';
+        if (grandTotals.diffTea < 0) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFECACA' } };
+          cell.font = { ...cell.font, color: { argb: 'FF991B1B' } };
+        } else if (grandTotals.diffTea > 0) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFBBF7D0' } };
+          cell.font = { ...cell.font, color: { argb: 'FF14532D' } };
+        }
+        continue;
+      }
+      if (withPctReality && c === pctRealityCol) {
+        cell.value = {
+          formula: `IF(N${totalRowNum}>0,${realityLetter}${totalRowNum}/N${totalRowNum},0)`,
+          result: grandRealityPct / 100,
+        };
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+        cell.numFmt = '+0.0%;-0.0%;0.0%';
+        if (grandTotals.reality < 0) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFECACA' } };
+          cell.font = { ...cell.font, color: { argb: 'FF991B1B' } };
+        } else if (grandTotals.reality > 0) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFBBF7D0' } };
+          cell.font = { ...cell.font, color: { argb: 'FF14532D' } };
+        }
+        continue;
+      }
+
       const resVal = numericTotalValues[c] ?? 0;
       if (c === 8) {
         cell.value = { formula: `F${totalRowNum}+G${totalRowNum}`, result: resVal };
@@ -769,14 +887,14 @@ export async function exportOverallStaffingExcel(
         cell.value = { formula: `K${totalRowNum}+L${totalRowNum}`, result: resVal };
       } else if (c === 15) {
         cell.value = { formula: `M${totalRowNum}-N${totalRowNum}`, result: resVal };
-      } else if (c === 18) {
-        cell.value = { formula: `P${totalRowNum}+Q${totalRowNum}`, result: resVal };
-      } else if (with73 && c === 20) {
-        cell.value = { formula: `R${totalRowNum}-S${totalRowNum}`, result: resVal };
-      } else if (with73 && c === 21) {
-        cell.value = { formula: `O${totalRowNum}+T${totalRowNum}`, result: resVal };
-      } else if (!with73 && c === 19) {
-        cell.value = { formula: `O${totalRowNum}+R${totalRowNum}`, result: resVal };
+      } else if (c === suppCol) {
+        cell.value = { formula: `${royalLetter}${totalRowNum}+${contractLetter}${totalRowNum}`, result: resVal };
+      } else if (with73 && c === diffSupCol) {
+        cell.value = { formula: `${suppLetter}${totalRowNum}-${crit73Letter}${totalRowNum}`, result: resVal };
+      } else if (with73 && c === realityCol) {
+        cell.value = { formula: `O${totalRowNum}+${diffSupLetter}${totalRowNum}`, result: resVal };
+      } else if (!with73 && c === realityCol) {
+        cell.value = { formula: `O${totalRowNum}+${suppLetter}${totalRowNum}`, result: resVal };
       } else {
         cell.value = { formula: buildLeafSumFormula(colLetter), result: resVal };
       }
