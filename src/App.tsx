@@ -211,13 +211,9 @@ export default function App() {
         if (!active) return;
         const loaded = data.records ?? [];
         setRecords(loaded);
-        setCompareSchoolCodes((prev) => {
-          const valid = prev.filter((code) =>
-            loaded.some((r) => r.school_code === code)
-          );
-          if (valid.length >= 2) return valid;
-          return loaded.slice(0, 2).map((r) => r.school_code);
-        });
+        setCompareSchoolCodes((prev) =>
+          prev.filter((code) => loaded.some((r) => r.school_code === code))
+        );
       })
       .catch((err) => {
         if (!active) return;

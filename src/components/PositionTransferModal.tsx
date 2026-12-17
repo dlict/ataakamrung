@@ -126,6 +126,7 @@ export function PositionTransferModal({
   isStaffAuthenticated = false,
   onRequireStaffAuth,
 }: PositionTransferModalProps) {
+  const [onlyVacantMode, setOnlyVacantMode] = useState(true);
   const [fromSearch, setFromSearch] = useState('');
   const [toSearch, setToSearch] = useState('');
   const [fromCode, setFromCode] = useState('');
@@ -145,27 +146,44 @@ export function PositionTransferModal({
     [schools]
   );
 
-  // Sorted source candidates: surplus schools first
-  const { surplusSources, otherSources } = useMemo(() => {
+  // Sorted source candidates: surplus schools first (respecting onlyVacantMode)
+  const { surplusSources, otherSources, vacantSchoolsCount } = useMemo(() => {
     const q = fromSearch.trim().toLowerCase();
     const matches = (s: ComputedOverallSchool) => {
       if (!q) return true;
       return `${s.schoolCode} ${s.schoolName} ${s.district}`.toLowerCase().includes(q);
     };
+    const totalVacantSchools = schools.filter((s) => s.vacantTeacher > 0).length;
     const allTransferable = schools.filter(
       (s) =>
         matches(s) &&
-        POSITION_TYPES_ORDER.some((pos) => getAvailableForPosition(s, pos) > 0)
+        (onlyVacantMode
+          ? s.vacantTeacher > 0
+          : POSITION_TYPES_ORDER.some((pos) => getAvailableForPosition(s, pos) > 0))
     );
     const surplus = allTransferable
-      .filter((s) => s.diffTeacher > 0 || s.diffAdmin > 0 || s.diffTotal > 0)
-      .sort((a, b) => b.diffTotal - a.diffTotal || b.diffTeacher - a.diffTeacher || a.seqNo - b.seqNo);
+      .filter((s) =>
+        onlyVacantMode
+          ? s.diffTeacher > 0 || s.diffTotal > 0
+          : s.diffTeacher > 0 || s.diffAdmin > 0 || s.diffTotal > 0
+      )
+      .sort((a, b) =>
+        onlyVacantMode
+          ? b.diffTeacher - a.diffTeacher || b.vacantTeacher - a.vacantTeacher || a.seqNo - b.seqNo
+          : b.diffTotal - a.diffTotal || b.diffTeacher - a.diffTeacher || a.seqNo - b.seqNo
+      );
     const surplusSet = new Set(surplus.map((s) => s.schoolCode));
     const others = allTransferable
       .filter((s) => !surplusSet.has(s.schoolCode))
-      .sort((a, b) => a.seqNo - b.seqNo);
-    return { surplusSources: surplus, otherSources: others };
-  }, [schools, fromSearch]);
+      .sort((a, b) =>
+        onlyVacantMode ? b.vacantTeacher - a.vacantTeacher || a.seqNo - b.seqNo : a.seqNo - b.seqNo
+      );
+    return {
+      surplusSources: surplus,
+      otherSources: others,
+      vacantSchoolsCount: totalVacantSchools,
+    };
+  }, [schools, fromSearch, onlyVacantMode]);
 
   // Sorted destination candidates: deficit schools first
   const { deficitDestinations, otherDestinations } = useMemo(() => {
@@ -208,8 +226,21 @@ export function PositionTransferModal({
     setConfirmClearAll(false);
     setEditingNoteId(null);
 
+    const hasNonVacantPreset = Boolean(
+      initialPositionType && initialPositionType !== 'vacant_teacher'
+    );
+    const defaultVacantOnly = !hasNonVacantPreset;
+    setOnlyVacantMode(defaultVacantOnly);
+
+    const vacantPool = schools.filter((s) => s.vacantTeacher > 0);
     const preferredSource =
       (initialFromCode && schoolByCode.get(initialFromCode)) ||
+      (defaultVacantOnly
+        ? vacantPool
+            .filter((s) => s.diffTeacher > 0 || s.diffTotal > 0)
+            .sort((a, b) => b.diffTeacher - a.diffTeacher || b.vacantTeacher - a.vacantTeacher)[0] ||
+          vacantPool.sort((a, b) => b.vacantTeacher - a.vacantTeacher || a.seqNo - b.seqNo)[0]
+        : undefined) ||
       schools
         .filter((s) => s.diffTotal > 0 || s.diffTeacher > 0)
         .sort((a, b) => b.diffTotal - a.diffTotal || b.diffTeacher - a.diffTeacher)[0] ||
@@ -217,8 +248,9 @@ export function PositionTransferModal({
 
     if (preferredSource) {
       setFromCode(preferredSource.schoolCode);
-      const nextPos =
-        initialPositionType && getAvailableForPosition(preferredSource, initialPositionType) > 0
+      const nextPos: TransferPositionType = defaultVacantOnly
+        ? 'vacant_teacher'
+        : initialPositionType && getAvailableForPosition(preferredSource, initialPositionType) > 0
           ? initialPositionType
           : pickDefaultPositionType(preferredSource);
       setPositionType(nextPos);
@@ -277,7 +309,7 @@ export function PositionTransferModal({
   function handleChangeSource(nextCode: string) {
     setFromCode(nextCode);
     const nextSource = schoolByCode.get(nextCode);
-    const nextPos = pickDefaultPositionType(nextSource);
+    const nextPos = onlyVacantMode ? 'vacant_teacher' : pickDefaultPositionType(nextSource);
     setPositionType(nextPos);
     setSelectedPosNos([]);
     setPosFilterQuery('');
@@ -286,6 +318,42 @@ export function PositionTransferModal({
     if (toCode === nextCode) {
       const fallback = schools.find((s) => s.schoolCode !== nextCode);
       setToCode(fallback?.schoolCode ?? '');
+    }
+  }
+
+  function handleToggleOnlyVacantMode(nextVacantOnly: boolean) {
+    setOnlyVacantMode(nextVacantOnly);
+    setSelectedPosNos([]);
+    setPosFilterQuery('');
+    setCustomPosNosInput('');
+    setQuantity(1);
+    if (nextVacantOnly) {
+      setPositionType('vacant_teacher');
+      if (!fromSchool || fromSchool.vacantTeacher <= 0) {
+        const vacantPool = schools.filter((s) => s.vacantTeacher > 0);
+        const nextSource =
+          vacantPool
+            .filter((s) => s.diffTeacher > 0 || s.diffTotal > 0)
+            .sort((a, b) => b.diffTeacher - a.diffTeacher || b.vacantTeacher - a.vacantTeacher)[0] ||
+          vacantPool.sort((a, b) => b.vacantTeacher - a.vacantTeacher || a.seqNo - b.seqNo)[0];
+        if (nextSource) {
+          setFromCode(nextSource.schoolCode);
+          if (toCode === nextSource.schoolCode) {
+            const fallback = schools.find((s) => s.schoolCode !== nextSource.schoolCode);
+            setToCode(fallback?.schoolCode ?? '');
+          }
+        } else {
+          setFromCode('');
+        }
+      }
+    } else if (!fromSchool && schools.length > 0) {
+      const fallbackSource =
+        schools
+          .filter((s) => s.diffTotal > 0 || s.diffTeacher > 0)
+          .sort((a, b) => b.diffTotal - a.diffTotal || b.diffTeacher - a.diffTeacher)[0] ||
+        schools[0];
+      setFromCode(fallbackSource.schoolCode);
+      setPositionType(pickDefaultPositionType(fallbackSource));
     }
   }
 
@@ -466,6 +534,37 @@ export function PositionTransferModal({
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Left: Transfer Form */}
             <form onSubmit={handleSubmit} className="space-y-4 lg:col-span-7">
+              {/* Filter Mode Switch: Vacant Only (Default) vs All Positions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#DBEAFE] bg-[#EFF6FF]/60 px-3.5 py-2.5">
+                <span className="text-xs font-semibold text-[#1E3A8A]">
+                  ตัวกรองตำแหน่งต้นทาง:
+                </span>
+                <div className="inline-flex rounded-md border border-[#BFDBFE] bg-white p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleOnlyVacantMode(true)}
+                    className={`rounded px-2.5 py-1 font-medium transition-colors ${
+                      onlyVacantMode
+                        ? 'bg-[#1E3A8A] text-white'
+                        : 'text-[#4B5563] hover:text-[#111827]'
+                    }`}
+                  >
+                    เฉพาะตำแหน่งว่าง ({formatNumber(vacantSchoolsCount)} ร.ร.)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleOnlyVacantMode(false)}
+                    className={`rounded px-2.5 py-1 font-medium transition-colors ${
+                      !onlyVacantMode
+                        ? 'bg-[#1E3A8A] text-white'
+                        : 'text-[#4B5563] hover:text-[#111827]'
+                    }`}
+                  >
+                    ทุกตำแหน่ง (ว่าง + ครอง)
+                  </button>
+                </div>
+              </div>
+
               {/* 1. Source School */}
               <div className="space-y-2 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -493,8 +592,21 @@ export function PositionTransferModal({
                   onChange={(e) => handleChangeSource(e.target.value)}
                   className="h-10 w-full rounded-md border border-[#D1D5DB] bg-white px-3 text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
                 >
+                  {surplusSources.length === 0 && otherSources.length === 0 ? (
+                    <option value="">
+                      {onlyVacantMode
+                        ? 'ไม่พบโรงเรียนที่มีตำแหน่งว่าง จ.18 — กด "ทุกตำแหน่ง" ด้านบนเพื่อดูตำแหน่งมีผู้ครอง'
+                        : 'ไม่พบโรงเรียนที่ตรงกับคำค้นหา'}
+                    </option>
+                  ) : null}
                   {surplusSources.length > 0 && (
-                    <optgroup label={`โรงเรียนที่เกินเกณฑ์ (${surplusSources.length} แห่ง)`}>
+                    <optgroup
+                      label={
+                        onlyVacantMode
+                          ? `โรงเรียนเกินเกณฑ์ที่มีตำแหน่งว่าง (${surplusSources.length} แห่ง)`
+                          : `โรงเรียนที่เกินเกณฑ์ (${surplusSources.length} แห่ง)`
+                      }
+                    >
                       {surplusSources.map((s) => (
                         <option key={s.schoolCode} value={s.schoolCode}>
                           {s.seqNo}. {s.schoolName} · ครู {formatSigned(s.diffTeacher)} (ว่าง{' '}
@@ -505,7 +617,13 @@ export function PositionTransferModal({
                     </optgroup>
                   )}
                   {otherSources.length > 0 && (
-                    <optgroup label={`โรงเรียนอื่น ๆ (${otherSources.length} แห่ง)`}>
+                    <optgroup
+                      label={
+                        onlyVacantMode
+                          ? `โรงเรียนอื่นที่มีตำแหน่งว่าง (${otherSources.length} แห่ง)`
+                          : `โรงเรียนอื่น ๆ (${otherSources.length} แห่ง)`
+                      }
+                    >
                       {otherSources.map((s) => (
                         <option key={s.schoolCode} value={s.schoolCode}>
                           {s.seqNo}. {s.schoolName} · ครู {formatSigned(s.diffTeacher)} (ว่าง{' '}
@@ -555,14 +673,16 @@ export function PositionTransferModal({
                     }
                     className="mt-1.5 h-10 w-full rounded-md border border-[#D1D5DB] bg-white px-3 text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
                   >
-                    {POSITION_TYPES_ORDER.map((pos) => {
-                      const avail = getAvailableForPosition(fromSchool, pos);
-                      return (
-                        <option key={pos} value={pos} disabled={avail <= 0}>
-                          {TRANSFER_POSITION_LABELS[pos]} (คงเหลือ {formatNumber(avail)} อัตรา)
-                        </option>
-                      );
-                    })}
+                    {(onlyVacantMode ? (['vacant_teacher'] as const) : POSITION_TYPES_ORDER).map(
+                      (pos) => {
+                        const avail = getAvailableForPosition(fromSchool, pos);
+                        return (
+                          <option key={pos} value={pos} disabled={avail <= 0}>
+                            {TRANSFER_POSITION_LABELS[pos]} (คงเหลือ {formatNumber(avail)} อัตรา)
+                          </option>
+                        );
+                      }
+                    )}
                   </select>
                 </div>
 

@@ -746,25 +746,14 @@ export function CompareSchoolsView({
                     })}
                   </tr>
 
-                  {/* Section: เกษียณ & อัตราเสริม */}
+                  {/* Section: ช่วยราชการ & อัตราเสริม */}
                   <tr className="bg-[#F9FAFB]/60">
                     <td
                       colSpan={selectedSchools.length + 1}
                       className="py-2.5 pl-6 pr-4 text-[13px] font-semibold text-[#374151]"
                     >
-                      5. เกษียณอายุราชการและอัตรากำลังเสริม
+                      5. ช่วยราชการและอัตรากำลังเสริม
                     </td>
-                  </tr>
-                  <tr>
-                    <td className="py-3 pl-6 pr-4 text-[#6B7280]">เกษียณ / หลังเกษียณ (1 ต.ค.)</td>
-                    {selectedSchools.map((s) => (
-                      <td key={s.school_code} className="px-4 py-3 font-mono-num text-[#111827]">
-                        เกษียณ {s.retire_total} · หลังเกษียณ{' '}
-                        <span className={getDiffToneClass(s.post_retire_total)}>
-                          {formatSigned(s.post_retire_total)}
-                        </span>
-                      </td>
-                    ))}
                   </tr>
                   <tr>
                     <td className="py-3 pl-6 pr-4 text-[#6B7280]">ช่วยราชการ (ไป / มา)</td>
