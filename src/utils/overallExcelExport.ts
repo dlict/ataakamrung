@@ -67,10 +67,16 @@ function getHeaderCellBorder(thickness: 0 | 1 | 2 | 3): Partial<ExcelJS.Borders>
   };
 }
 
-const COL_LETTERS = [
-  'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J',
-  'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W',
-] as const;
+function colNumToLetter(col1Based: number): string {
+  let n = col1Based;
+  let result = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    result = String.fromCharCode(65 + rem) + result;
+    n = Math.floor((n - 1) / 26);
+  }
+  return result || 'A';
+}
 
 export async function exportOverallStaffingExcel(
   displayRows: readonly OverallDisplayRow[],
@@ -79,15 +85,51 @@ export async function exportOverallStaffingExcel(
 ): Promise<void> {
   const with73 = Boolean(options.includeSection73);
   const withSpecial = Boolean(options.showSpecialAreaCol);
-  const realityCol = with73 ? 21 : 19;
-  const specialAreaCol = withSpecial ? realityCol + 1 : -1;
-  const noteCol = withSpecial ? realityCol + 2 : realityCol + 1;
-  const totalCols = noteCol;
-  const lastColLetter = COL_LETTERS[totalCols - 1];
   const transfers = options.transfers ?? [];
   const schoolNotes = options.schoolNotes ?? {};
   const specialAreas = options.specialAreas ?? {};
   const transferAdjMap = buildTransferAdjustmentsMap(transfers);
+
+  const schoolNameByCode = new Map<string, string>();
+  for (const s of uniqueSchools) {
+    schoolNameByCode.set(s.schoolCode, s.schoolName);
+  }
+
+  function buildExcelSpecialAreaList(codes: string[]): string[] {
+    const result: string[] = [];
+    for (const code of codes) {
+      const items = specialAreas[code] ?? [];
+      if (items.length === 0) continue;
+      const prefix =
+        codes.length > 1 && code !== codes[0]
+          ? `[${schoolNameByCode.get(code) ?? code}] `
+          : '';
+      for (const txt of items) {
+        result.push(`${prefix}${txt}`);
+      }
+    }
+    return result;
+  }
+
+  let maxSpecialCols = 0;
+  if (withSpecial) {
+    maxSpecialCols = 1;
+    for (const rowItem of displayRows) {
+      const codes =
+        rowItem.kind === 'group_summary'
+          ? [rowItem.main.schoolCode, ...rowItem.branches.map((b) => b.schoolCode)]
+          : [rowItem.item.schoolCode];
+      const count = buildExcelSpecialAreaList(codes).length;
+      if (count > maxSpecialCols) maxSpecialCols = count;
+    }
+  }
+
+  const realityCol = with73 ? 21 : 19;
+  const specialAreaStartCol = withSpecial ? realityCol + 1 : -1;
+  const specialAreaEndCol = withSpecial ? realityCol + maxSpecialCols : -1;
+  const noteCol = withSpecial ? specialAreaEndCol + 1 : realityCol + 1;
+  const totalCols = noteCol;
+  const lastColLetter = colNumToLetter(totalCols);
 
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'สพป.แม่ฮ่องสอน เขต 1';
@@ -137,9 +179,14 @@ export async function exportOverallStaffingExcel(
     ['contract', 10.5],
     ['supp', 11.5],
   ];
-  const tailColEntries: Array<[string, number]> = withSpecial
-    ? [['reality', 16], ['specialArea', 30], ['note', 34]]
-    : [['reality', 16], ['note', 34]];
+  const specialTailEntries: Array<[string, number]> = withSpecial
+    ? Array.from({ length: maxSpecialCols }, (_, idx) => [`specialArea_${idx}`, 24])
+    : [];
+  const tailColEntries: Array<[string, number]> = [
+    ['reality', 16],
+    ...specialTailEntries,
+    ['note', 34],
+  ];
   const colEntries: Array<[string, number]> = with73
     ? [...baseColEntries, ['crit73', 11], ['diffSup', 12.5], ...tailColEntries]
     : [...baseColEntries, ...tailColEntries];
@@ -183,8 +230,9 @@ export async function exportOverallStaffingExcel(
   sheet.getRow(2).height = 22;
 
   // Row 3: Tier 1 Group Headers
-  const specialColLetter = withSpecial ? COL_LETTERS[specialAreaCol - 1] : '';
-  const noteColLetter = COL_LETTERS[noteCol - 1];
+  const specialStartLetter = withSpecial ? colNumToLetter(specialAreaStartCol) : '';
+  const specialEndLetter = withSpecial ? colNumToLetter(specialAreaEndCol) : '';
+  const noteColLetter = colNumToLetter(noteCol);
   const tier1Groups: Array<{ range: string; label: string }> = with73
     ? [
         { range: 'A3:E3', label: 'ข้อมูลพื้นฐานสถานศึกษา' },
@@ -193,7 +241,7 @@ export async function exportOverallStaffingExcel(
         { range: 'P3:T3', label: 'อัตราเสริม (พรก./จ้าง + เกณฑ์ 7.3)' },
         { range: 'U3:U3', label: 'สภาพจริง' },
         ...(withSpecial
-          ? [{ range: `${specialColLetter}3:${specialColLetter}3`, label: 'ข้อมูลเสริม' }]
+          ? [{ range: `${specialStartLetter}3:${specialEndLetter}3`, label: 'ข้อมูลเสริม · พื้นที่พิเศษ' }]
           : []),
         { range: `${noteColLetter}3:${noteColLetter}3`, label: 'หมายเหตุ' },
       ]
@@ -204,7 +252,7 @@ export async function exportOverallStaffingExcel(
         { range: 'P3:R3', label: 'อัตราเสริม (พรก./จ้าง)' },
         { range: 'S3:S3', label: 'สภาพจริง' },
         ...(withSpecial
-          ? [{ range: `${specialColLetter}3:${specialColLetter}3`, label: 'ข้อมูลเสริม' }]
+          ? [{ range: `${specialStartLetter}3:${specialEndLetter}3`, label: 'ข้อมูลเสริม · พื้นที่พิเศษ' }]
           : []),
         { range: `${noteColLetter}3:${noteColLetter}3`, label: 'หมายเหตุ' },
       ];
@@ -226,7 +274,7 @@ export async function exportOverallStaffingExcel(
     else if (with73 && c >= 16 && c <= 20) fillArgb = 'FFE8F0FE';
     else if (!with73 && c >= 16 && c <= 18) fillArgb = 'FFE8F0FE';
     else if (c === realityCol) fillArgb = 'FFE2E8F0';
-    else if (c === specialAreaCol) fillArgb = 'FFFEF3C7';
+    else if (withSpecial && c >= specialAreaStartCol && c <= specialAreaEndCol) fillArgb = 'FFFEF3C7';
     else if (c === noteCol) fillArgb = 'FFF8FAFC';
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
     cell.border = headerCellBorder;
@@ -254,19 +302,22 @@ export async function exportOverallStaffingExcel(
     'อัตราจ้าง',
     'รวม\nอัตราเสริม',
   ];
+  const specialColHeaders = withSpecial
+    ? Array.from({ length: maxSpecialCols }, (_, idx) => `พื้นที่พิเศษ ${idx + 1}`)
+    : [];
   const colHeaders = with73
     ? [
         ...baseHeaders,
         'เกณฑ์\nข้อ 7.3',
         'ขาด/เกิน\nอัตราเสริม',
         'รวมสภาพจริง\n(ครู+เสริม-เกณฑ์7.3)',
-        ...(withSpecial ? ['พื้นที่พิเศษ\n(เป็นข้อๆ)'] : []),
+        ...specialColHeaders,
         'หมายเหตุ / บันทึก',
       ]
     : [
         ...baseHeaders,
         'รวมสภาพจริง\n(ครู+พรก.+จ้าง)',
-        ...(withSpecial ? ['พื้นที่พิเศษ\n(เป็นข้อๆ)'] : []),
+        ...specialColHeaders,
         'หมายเหตุ / บันทึก',
       ];
 
@@ -284,11 +335,6 @@ export async function exportOverallStaffingExcel(
   let currentRow = firstDataRow;
   let leafDisplayIndex = 0;
   const leafRowNumbers: number[] = [];
-
-  const schoolNameByCode = new Map<string, string>();
-  for (const s of uniqueSchools) {
-    schoolNameByCode.set(s.schoolCode, s.schoolName);
-  }
 
   function buildExcelNoteText(codes: string[]): string {
     const lines: string[] = [];
@@ -325,17 +371,6 @@ export async function exportOverallStaffingExcel(
     return lines.join('\n');
   }
 
-  function buildExcelSpecialAreaText(codes: string[]): string {
-    const lines: string[] = [];
-    for (const code of codes) {
-      const items = specialAreas[code] ?? [];
-      if (items.length === 0) continue;
-      const prefix = codes.length > 1 ? `[${schoolNameByCode.get(code) ?? code}]\n` : '';
-      lines.push(`${prefix}${items.map((txt, idx) => `${idx + 1}. ${txt}`).join('\n')}`);
-    }
-    return lines.join('\n');
-  }
-
   function writeDataRow(
     rowNum: number,
     opts: {
@@ -347,15 +382,13 @@ export async function exportOverallStaffingExcel(
       isLeaf: boolean;
       formulaSourceRows?: number[];
       noteText?: string;
-      specialText?: string;
+      specialItems?: string[];
     }
   ) {
     const d = opts.data;
     const row = sheet.getRow(rowNum);
     const noteLineCount = opts.noteText ? opts.noteText.split('\n').length : 0;
-    const specialLineCount = opts.specialText ? opts.specialText.split('\n').length : 0;
-    const maxLines = Math.max(noteLineCount, specialLineCount);
-    row.height = maxLines > 1 ? Math.max(24, maxLines * 16 + 8) : 24;
+    row.height = noteLineCount > 1 ? Math.max(24, noteLineCount * 16 + 8) : 24;
     if (opts.isLeaf) {
       leafRowNumbers.push(rowNum);
     }
@@ -380,8 +413,14 @@ export async function exportOverallStaffingExcel(
     const setCell = (col: number, val: ExcelJS.CellValue, align: 'left' | 'center' | 'right', numFmt?: string) => {
       const cell = row.getCell(col);
       cell.value = val;
-      const isTextMetaCol = col === noteCol || col === specialAreaCol;
-      const hasMetaVal = col === noteCol ? Boolean(opts.noteText) : col === specialAreaCol ? Boolean(opts.specialText) : true;
+      const isSpecialCol = withSpecial && col >= specialAreaStartCol && col <= specialAreaEndCol;
+      const isTextMetaCol = col === noteCol || isSpecialCol;
+      const hasMetaVal =
+        col === noteCol
+          ? Boolean(opts.noteText)
+          : isSpecialCol
+            ? Boolean(opts.specialItems?.[col - specialAreaStartCol])
+            : true;
       cell.font = {
         name: 'TH Sarabun New',
         size: isTextMetaCol ? 12 : 13,
@@ -512,11 +551,10 @@ export async function exportOverallStaffingExcel(
     }
 
     if (withSpecial) {
-      setCell(
-        specialAreaCol,
-        opts.specialText ? opts.specialText : '—',
-        opts.specialText ? 'left' : 'center'
-      );
+      for (let i = 0; i < maxSpecialCols; i += 1) {
+        const val = opts.specialItems?.[i];
+        setCell(specialAreaStartCol + i, val ? val : '—', val ? 'left' : 'center');
+      }
     }
     setCell(noteCol, opts.noteText ? opts.noteText : '—', opts.noteText ? 'left' : 'center');
   }
@@ -528,7 +566,7 @@ export async function exportOverallStaffingExcel(
       const branchLabel = `รวม ${rowItem.branches.length} สาขา`;
       const groupCodes = [rowItem.main.schoolCode, ...rowItem.branches.map((b) => b.schoolCode)];
       const groupNoteText = buildExcelNoteText(groupCodes);
-      const groupSpecialText = withSpecial ? buildExcelSpecialAreaText(groupCodes) : '';
+      const groupSpecialItems = withSpecial ? buildExcelSpecialAreaList(groupCodes) : [];
       if (rowItem.expanded) {
         const subRowStart = currentRow + 1;
         const subRowEnd = currentRow + 1 + rowItem.branches.length;
@@ -543,7 +581,7 @@ export async function exportOverallStaffingExcel(
           isLeaf: false,
           formulaSourceRows: subRows,
           noteText: groupNoteText,
-          specialText: groupSpecialText,
+          specialItems: groupSpecialItems,
         });
       } else {
         writeDataRow(currentRow, {
@@ -554,7 +592,7 @@ export async function exportOverallStaffingExcel(
           rowTone: isZebra ? 'zebra' : 'normal',
           isLeaf: true,
           noteText: groupNoteText,
-          specialText: groupSpecialText,
+          specialItems: groupSpecialItems,
         });
       }
       currentRow += 1;
@@ -567,7 +605,7 @@ export async function exportOverallStaffingExcel(
         rowTone: 'main_only',
         isLeaf: true,
         noteText: buildExcelNoteText([rowItem.item.schoolCode]),
-        specialText: withSpecial ? buildExcelSpecialAreaText([rowItem.item.schoolCode]) : '',
+        specialItems: withSpecial ? buildExcelSpecialAreaList([rowItem.item.schoolCode]) : [],
       });
       currentRow += 1;
     } else if (rowItem.kind === 'branch') {
@@ -579,7 +617,7 @@ export async function exportOverallStaffingExcel(
         rowTone: 'branch',
         isLeaf: true,
         noteText: buildExcelNoteText([rowItem.item.schoolCode]),
-        specialText: withSpecial ? buildExcelSpecialAreaText([rowItem.item.schoolCode]) : '',
+        specialItems: withSpecial ? buildExcelSpecialAreaList([rowItem.item.schoolCode]) : [],
       });
       currentRow += 1;
     } else {
@@ -593,7 +631,7 @@ export async function exportOverallStaffingExcel(
         rowTone: isZebra ? 'zebra' : 'normal',
         isLeaf: true,
         noteText: buildExcelNoteText([rowItem.item.schoolCode]),
-        specialText: withSpecial ? buildExcelSpecialAreaText([rowItem.item.schoolCode]) : '',
+        specialItems: withSpecial ? buildExcelSpecialAreaList([rowItem.item.schoolCode]) : [],
       });
       currentRow += 1;
     }
@@ -723,7 +761,7 @@ export async function exportOverallStaffingExcel(
       right: dataCellBorder.right ?? { style: 'thin', color: { argb: 'FF93C5FD' } },
     };
     if (c >= 4 && c <= realityCol) {
-      const colLetter = COL_LETTERS[c - 1];
+      const colLetter = colNumToLetter(c);
       const resVal = numericTotalValues[c] ?? 0;
       if (c === 8) {
         cell.value = { formula: `F${totalRowNum}+G${totalRowNum}`, result: resVal };
@@ -763,7 +801,14 @@ export async function exportOverallStaffingExcel(
       } else {
         cell.numFmt = '#,##0';
       }
-    } else if (c === specialAreaCol) {
+    } else if (withSpecial && c === specialAreaStartCol) {
+      if (maxSpecialCols > 1) {
+        sheet.mergeCells(
+          `${colNumToLetter(specialAreaStartCol)}${totalRowNum}:${colNumToLetter(
+            specialAreaEndCol
+          )}${totalRowNum}`
+        );
+      }
       const count = uniqueSchools.filter((s) => (specialAreas[s.schoolCode]?.length ?? 0) > 0).length;
       cell.value = count > 0 ? `พื้นที่พิเศษ ${count} โรงเรียน` : '—';
       cell.alignment = { vertical: 'middle', horizontal: 'center' };

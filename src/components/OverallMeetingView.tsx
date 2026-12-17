@@ -990,6 +990,40 @@ export function OverallMeetingView({
     [allPeriodRecords, effectiveSpecialAreas]
   );
 
+  const getFlatSpecialAreaItems = useCallback(
+    (schoolCodes: readonly string[]): string[] => {
+      const result: string[] = [];
+      for (const code of schoolCodes) {
+        const items = effectiveSpecialAreas[code] ?? [];
+        if (items.length === 0) continue;
+        const matched = allPeriodRecords.find((r) => r.school_code === code);
+        const prefix =
+          schoolCodes.length > 1 && code !== schoolCodes[0]
+            ? `[${matched?.school_name ?? code}] `
+            : '';
+        for (const txt of items) {
+          result.push(`${prefix}${txt}`);
+        }
+      }
+      return result;
+    },
+    [effectiveSpecialAreas, allPeriodRecords]
+  );
+
+  const maxSpecialAreaCols = useMemo(() => {
+    if (!showSpecialAreaCol) return 0;
+    let maxCount = 1;
+    for (const rowItem of displayRows) {
+      const codes =
+        rowItem.kind === 'group_summary'
+          ? [rowItem.main.schoolCode, ...rowItem.branches.map((b) => b.schoolCode)]
+          : [rowItem.item.schoolCode];
+      const count = getFlatSpecialAreaItems(codes).length;
+      if (count > maxCount) maxCount = count;
+    }
+    return maxCount;
+  }, [showSpecialAreaCol, displayRows, getFlatSpecialAreaItems]);
+
   const modifiedCount = Object.keys(effectiveSimOverrides).length;
   const hasCustomColWidths = Object.keys(colWidths).length > 0;
 
@@ -1014,16 +1048,28 @@ export function OverallMeetingView({
       'contract',
       'supp',
     ];
-    const tail = showSpecialAreaCol ? ['reality', 'specialArea', 'note'] : ['reality', 'note'];
+    const specialKeys = showSpecialAreaCol
+      ? Array.from({ length: maxSpecialAreaCols }, (_, idx) => `specialArea_${idx}`)
+      : [];
+    const tail = ['reality', ...specialKeys, 'note'];
     return effectiveIncludeSection73 ? [...base, 'crit73', 'diffSup', ...tail] : [...base, ...tail];
-  }, [effectiveIncludeSection73, showSpecialAreaCol]);
+  }, [effectiveIncludeSection73, showSpecialAreaCol, maxSpecialAreaCols]);
 
   function getColWidth(key: string): number {
-    return colWidths[key] ?? DEFAULT_COL_WIDTHS[key] ?? 84;
+    if (colWidths[key] !== undefined) return colWidths[key];
+    if (key.startsWith('specialArea_')) return 190;
+    return DEFAULT_COL_WIDTHS[key] ?? 84;
   }
 
   const totalTableWidth = useMemo(
-    () => visibleColKeys.reduce((sum, key) => sum + (colWidths[key] ?? DEFAULT_COL_WIDTHS[key] ?? 84), 0),
+    () =>
+      visibleColKeys.reduce(
+        (sum, key) =>
+          sum +
+          (colWidths[key] ??
+            (key.startsWith('specialArea_') ? 190 : DEFAULT_COL_WIDTHS[key] ?? 84)),
+        0
+      ),
     [visibleColKeys, colWidths]
   );
 
@@ -2741,8 +2787,13 @@ export function OverallMeetingView({
                     สภาพจริง
                   </th>
                   {showSpecialAreaCol && (
-                    <th className="border-r border-[#D1D5DB] bg-[#FEF3C7]/75 px-3 py-2 text-center text-[#92400E]">
-                      ข้อมูลเสริม
+                    <th
+                      colSpan={maxSpecialAreaCols}
+                      className="border-r border-[#D1D5DB] bg-[#FEF3C7]/75 px-3 py-2 text-center text-[#92400E]"
+                    >
+                      {maxSpecialAreaCols > 1
+                        ? `ข้อมูลเสริม · พื้นที่พิเศษ (${formatNumber(maxSpecialAreaCols)} คอลัมน์)`
+                        : 'ข้อมูลเสริม · พื้นที่พิเศษ'}
                     </th>
                   )}
                   <th className="bg-[#F8FAFC] px-3 py-2 text-center text-[#374151]">
@@ -2982,13 +3033,20 @@ export function OverallMeetingView({
                     {renderResizeHandle('reality')}
                   </th>
 
-                  {/* พื้นที่พิเศษ (แสดงเฉพาะเมื่อเปิดคอลัมน์) */}
-                  {showSpecialAreaCol && (
-                    <th className={`${headerPad} relative border-r border-[#E5E7EB] bg-[#FFFBEB] text-left font-medium text-[#92400E] whitespace-nowrap`}>
-                      พื้นที่พิเศษ (เป็นข้อๆ)
-                      {renderResizeHandle('specialArea')}
-                    </th>
-                  )}
+                  {/* พื้นที่พิเศษ (ขยายเป็นคอลัมน์ตามจำนวนข้อ เลื่อนดูแนวนอนได้) */}
+                  {showSpecialAreaCol &&
+                    Array.from({ length: maxSpecialAreaCols }, (_, idx) => {
+                      const colKey = `specialArea_${idx}`;
+                      return (
+                        <th
+                          key={colKey}
+                          className={`${headerPad} relative border-r border-[#E5E7EB] bg-[#FFFBEB] text-left font-medium text-[#92400E] whitespace-nowrap`}
+                        >
+                          พื้นที่พิเศษ {idx + 1}
+                          {renderResizeHandle(colKey)}
+                        </th>
+                      );
+                    })}
 
                   {/* หมายเหตุ / บันทึก */}
                   <th className={`${headerPad} relative bg-[#F8FAFC] text-left font-medium text-[#374151] whitespace-nowrap`}>
@@ -3311,70 +3369,85 @@ export function OverallMeetingView({
                         {formatSigned(data.realityTotal)}
                       </td>
 
-                      {/* พื้นที่พิเศษ (แสดงเฉพาะเมื่อเปิดคอลัมน์) */}
-                      {showSpecialAreaCol && (
-                        <td className={`${cellPad} border-r border-[#E5E7EB] align-top text-left`}>
-                          {(() => {
-                            const targetCode = isGroupSummary
-                              ? rowItem.main.schoolCode
-                              : data.schoolCode;
-                            const targetName = isGroupSummary
-                              ? rowItem.main.schoolName
-                              : data.schoolName;
-                            const rowScopeCodes = isGroupSummary
-                              ? [rowItem.main.schoolCode, ...rowItem.branches.map((b) => b.schoolCode)]
-                              : [data.schoolCode];
-                            const entries = getSpecialAreaDisplayForCodes(rowScopeCodes);
-                            const canEditSpecial = isStaffAuthenticated && !isRawView && !isRoundPreview;
+                      {/* พื้นที่พิเศษ (ขยายเป็นคอลัมน์ตามจำนวนข้อ เลื่อนดูแนวนอนได้) */}
+                      {showSpecialAreaCol &&
+                        (() => {
+                          const targetCode = isGroupSummary
+                            ? rowItem.main.schoolCode
+                            : data.schoolCode;
+                          const targetName = isGroupSummary
+                            ? rowItem.main.schoolName
+                            : data.schoolName;
+                          const rowScopeCodes = isGroupSummary
+                            ? [rowItem.main.schoolCode, ...rowItem.branches.map((b) => b.schoolCode)]
+                            : [data.schoolCode];
+                          const flatItems = getFlatSpecialAreaItems(rowScopeCodes);
+                          const canEditSpecial = isStaffAuthenticated && !isRawView && !isRoundPreview;
+
+                          return Array.from({ length: maxSpecialAreaCols }, (_, idx) => {
+                            const itemText = flatItems[idx];
+                            const isFirstEmptySlot = idx === flatItems.length;
 
                             return (
-                              <div className="space-y-1 text-xs leading-snug">
-                                {entries.map((entry) => (
-                                  <div key={`sa-${entry.code}`} className="space-y-0.5">
-                                    {isGroupSummary && entry.code !== rowItem.main.schoolCode && (
-                                      <div className="font-medium text-[#92400E]">
-                                        ({entry.schoolName}):
-                                      </div>
+                              <td
+                                key={`sa-col-${data.schoolCode}-${idx}`}
+                                className={`${cellPad} border-r border-[#E5E7EB] align-middle text-left`}
+                              >
+                                {itemText ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSpecialAreaModalTarget({
+                                        schoolCode: targetCode,
+                                        schoolName: targetName,
+                                      });
+                                    }}
+                                    title={
+                                      canEditSpecial
+                                        ? `${itemText} (คลิกเพื่อแก้ไขรายการพื้นที่พิเศษ)`
+                                        : itemText
+                                    }
+                                    className="group flex w-full items-center justify-between gap-1.5 rounded px-1 py-0.5 text-left text-xs text-[#111827] hover:bg-[#FEF3C7]/60"
+                                  >
+                                    <span className="line-clamp-2 leading-snug">{itemText}</span>
+                                    {canEditSpecial && (
+                                      <Edit3
+                                        className="h-3 w-3 shrink-0 text-[#B45309] opacity-0 transition-opacity group-hover:opacity-100"
+                                        aria-hidden="true"
+                                      />
                                     )}
-                                    <ol className="space-y-0.5 text-[#111827]">
-                                      {entry.items.map((txt, idx) => (
-                                        <li key={`${entry.code}-${idx}`} className="flex items-start gap-1">
-                                          <span className="font-mono-num font-semibold text-[#B45309] shrink-0">
-                                            {idx + 1}.
-                                          </span>
-                                          <span>{txt}</span>
-                                        </li>
-                                      ))}
-                                    </ol>
-                                  </div>
-                                ))}
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSpecialAreaModalTarget({
-                                      schoolCode: targetCode,
-                                      schoolName: targetName,
-                                    });
-                                  }}
-                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#B45309] hover:text-[#92400E] hover:underline"
-                                >
-                                  <MapPin className="h-3 w-3" aria-hidden="true" />
-                                  <span>
-                                    {entries.length > 0
-                                      ? canEditSpecial
-                                        ? 'แก้ไขพื้นที่พิเศษ'
-                                        : 'ดูรายละเอียด'
-                                      : canEditSpecial
-                                        ? '+ กรอกพื้นที่พิเศษ'
-                                        : '—'}
-                                  </span>
-                                </button>
-                              </div>
+                                  </button>
+                                ) : isFirstEmptySlot && !isRoundPreview ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSpecialAreaModalTarget({
+                                        schoolCode: targetCode,
+                                        schoolName: targetName,
+                                      });
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-[#B45309] hover:bg-[#FEF3C7]/60 hover:text-[#92400E]"
+                                  >
+                                    <MapPin className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                    <span>
+                                      {idx === 0
+                                        ? canEditSpecial
+                                          ? '+ กรอกพื้นที่พิเศษ'
+                                          : '—'
+                                        : canEditSpecial
+                                          ? `+ เพิ่มข้อ ${idx + 1}`
+                                          : '—'}
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <div className="text-center text-xs text-[#D1D5DB]">—</div>
+                                )}
+                              </td>
                             );
-                          })()}
-                        </td>
-                      )}
+                          });
+                        })()}
 
                       {/* หมายเหตุ / บันทึก */}
                       <td className={`${cellPad} align-top text-left`}>
@@ -3594,9 +3667,16 @@ export function OverallMeetingView({
                     {formatSigned(grandTotals.reality)}
                   </td>
                   {showSpecialAreaCol && (
-                    <td className="border-r border-[#93C5FD] bg-[#FEF3C7]/60 px-2.5 py-3 text-center text-xs font-medium text-[#92400E]">
+                    <td
+                      colSpan={maxSpecialAreaCols}
+                      className="border-r border-[#93C5FD] bg-[#FEF3C7]/60 px-2.5 py-3 text-center text-xs font-medium text-[#92400E]"
+                    >
                       {specialAreaSchoolsCount > 0
-                        ? `พื้นที่พิเศษ ${formatNumber(specialAreaSchoolsCount)} ร.ร.`
+                        ? `พื้นที่พิเศษ ${formatNumber(specialAreaSchoolsCount)} ร.ร.${
+                            maxSpecialAreaCols > 1
+                              ? ` (สูงสุด ${formatNumber(maxSpecialAreaCols)} ข้อ)`
+                              : ''
+                          }`
                         : '—'}
                     </td>
                   )}
