@@ -96,6 +96,7 @@ interface SupabaseStatus {
   tablesReady: boolean;
   studentBreakdownReady?: boolean;
   overallStateReady?: boolean;
+  meetingRoundsReady?: boolean;
   activityLogReady?: boolean;
   workloadStateReady?: boolean;
   positionNumbersReady?: boolean;
@@ -341,6 +342,29 @@ create index if not exists idx_position_numbers_unit_type on public.school_posit
 alter table public.school_position_numbers enable row level security;
 grant select, insert, update, delete on table public.school_position_numbers to service_role;
 revoke all on table public.school_position_numbers from anon;
+
+create table if not exists public.overall_meeting_rounds (
+  id uuid primary key default gen_random_uuid(),
+  period_id uuid not null references public.report_periods(id) on delete cascade,
+  round_no integer not null default 1,
+  round_title text not null,
+  meeting_date text not null default '',
+  summary_note text not null default '',
+  sim_overrides jsonb not null default '{}'::jsonb,
+  ui_settings jsonb not null default '{}'::jsonb,
+  transfers jsonb not null default '[]'::jsonb,
+  special_areas jsonb not null default '{}'::jsonb,
+  totals_summary jsonb not null default '{}'::jsonb,
+  is_locked boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_overall_meeting_rounds_period_id on public.overall_meeting_rounds(period_id, round_no desc);
+create index if not exists idx_overall_meeting_rounds_created_at on public.overall_meeting_rounds(created_at desc);
+
+alter table public.overall_meeting_rounds enable row level security;
+grant select, insert, update, delete on table public.overall_meeting_rounds to service_role;
+revoke all on table public.overall_meeting_rounds from anon;
 `;
 
 const UUID_REGEX =
@@ -606,16 +630,18 @@ async function checkSupabaseStatus(): Promise<SupabaseStatus> {
       };
     }
 
-    const [bdRes, overallStateRes, logRes, workloadRes, posColsRes] = await Promise.all([
-      client.from('school_student_breakdowns').select('id').limit(1),
-      client.from('overall_meeting_states').select('period_id').limit(1),
-      client.from('activity_logs').select('id').limit(1),
-      client.from('workload_report_states').select('id').limit(1),
-      client
-        .from('school_position_numbers')
-        .select('id, direct_pay_no, unit_type, academic_rank, source_period')
-        .limit(1),
-    ]);
+    const [bdRes, overallStateRes, meetingRoundsRes, logRes, workloadRes, posColsRes] =
+      await Promise.all([
+        client.from('school_student_breakdowns').select('id').limit(1),
+        client.from('overall_meeting_states').select('period_id').limit(1),
+        client.from('overall_meeting_rounds').select('id').limit(1),
+        client.from('activity_logs').select('id').limit(1),
+        client.from('workload_report_states').select('id').limit(1),
+        client
+          .from('school_position_numbers')
+          .select('id, direct_pay_no, unit_type, academic_rank, source_period')
+          .limit(1),
+      ]);
 
     let positionNumbersTableReady = !posColsRes.error;
     const positionNumbersColumnsReady = !posColsRes.error;
@@ -629,6 +655,7 @@ async function checkSupabaseStatus(): Promise<SupabaseStatus> {
       tablesReady: true,
       studentBreakdownReady: !bdRes.error,
       overallStateReady: !overallStateRes.error,
+      meetingRoundsReady: !meetingRoundsRes.error,
       activityLogReady: !logRes.error,
       workloadStateReady: !workloadRes.error,
       positionNumbersReady: (positionNumbersTableReady && positionNumbersColumnsReady) || !workloadRes.error,
@@ -902,14 +929,23 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
 
   const allowedTransferPositions = new Set([
     'vacant_teacher',
+    'vacant_director',
+    'vacant_deputy',
     'actual_teacher',
     'royal_decree_teacher',
     'contract_teacher',
     'actual_deputy',
     'actual_director',
   ]);
+  const allowedTransferScopes = new Set([
+    'internal',
+    'inbound_external',
+    'outbound_external',
+  ]);
   const transfers: Array<{
     id: string;
+    transferScope: 'internal' | 'inbound_external' | 'outbound_external';
+    externalDistrictName?: string;
     fromSchoolCode: string;
     fromSchoolName: string;
     toSchoolCode: string;
@@ -926,6 +962,11 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
       const obj = item as Record<string, unknown>;
       const id = sanitizeText(obj.id, 64);
+      const rawScope = typeof obj.transferScope === 'string' ? obj.transferScope.trim() : 'internal';
+      const transferScope = (
+        allowedTransferScopes.has(rawScope) ? rawScope : 'internal'
+      ) as 'internal' | 'inbound_external' | 'outbound_external';
+      const externalDistrictName = sanitizeText(obj.externalDistrictName, 160);
       const fromSchoolCode = sanitizeText(obj.fromSchoolCode, 32);
       const fromSchoolName = sanitizeText(obj.fromSchoolName, 160);
       const toSchoolCode = sanitizeText(obj.toSchoolCode, 32);
@@ -951,7 +992,7 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
         !id ||
         !fromSchoolCode ||
         !toSchoolCode ||
-        fromSchoolCode === toSchoolCode ||
+        (transferScope === 'internal' && fromSchoolCode === toSchoolCode) ||
         !allowedTransferPositions.has(positionType) ||
         quantity <= 0
       ) {
@@ -959,6 +1000,8 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
       }
       transfers.push({
         id,
+        transferScope,
+        ...(externalDistrictName ? { externalDistrictName } : {}),
         fromSchoolCode,
         fromSchoolName: fromSchoolName || fromSchoolCode,
         toSchoolCode,
@@ -984,6 +1027,21 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
     }
   }
 
+  const specialAreas: Record<string, string[]> = {};
+  if (s.specialAreas && typeof s.specialAreas === 'object' && !Array.isArray(s.specialAreas)) {
+    for (const [k, v] of Object.entries(s.specialAreas as Record<string, unknown>).slice(0, 500)) {
+      const code = sanitizeText(k, 32);
+      if (!code || !Array.isArray(v)) continue;
+      const items = v
+        .map((item) => sanitizeText(item, 240))
+        .filter(Boolean)
+        .slice(0, 30);
+      if (items.length > 0) {
+        specialAreas[code] = items;
+      }
+    }
+  }
+
   return {
     fontSizePx:
       typeof s.fontSizePx === 'number' && Number.isFinite(s.fontSizePx)
@@ -1000,9 +1058,11 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
     sortRules: sortRules.length > 0 ? sortRules : [{ field: 'seqNo', dir: 'asc' }],
     includeSection73: Boolean(s.includeSection73),
     applySection73Criteria: Boolean(s.applySection73Criteria),
+    showSpecialAreaCol: Boolean(s.showSpecialAreaCol),
     colWidths,
     transfers,
     schoolNotes,
+    specialAreas,
   };
 }
 
@@ -1651,10 +1711,13 @@ export function createApiApp(): Express {
         return;
       }
       const client = getSupabaseClient()!;
-      const [periodsRes, overallRes, posItems, workloadRes] = await Promise.all([
+      const [periodsRes, overallRes, roundsRes, posItems, workloadRes] = await Promise.all([
         client.from('report_periods').select('*').order('buddhist_year', { ascending: false }),
         status.overallStateReady
           ? client.from('overall_meeting_states').select('*')
+          : Promise.resolve({ data: [], error: null }),
+        status.meetingRoundsReady
+          ? client.from('overall_meeting_rounds').select('*').order('created_at', { ascending: false })
           : Promise.resolve({ data: [], error: null }),
         status.positionNumbersTableReady && status.positionNumbersColumnsReady
           ? fetchAllPositionTableRows(client)
@@ -1671,6 +1734,7 @@ export function createApiApp(): Express {
         district: 'สพป.แม่ฮ่องสอน เขต 1',
         periods: periodsRes.data ?? [],
         overall_meeting_states: overallRes.data ?? [],
+        overall_meeting_rounds: roundsRes.data ?? [],
         school_position_numbers: posItems,
         workload_report_states: workloadRes.data ?? [],
       });
@@ -2459,6 +2523,288 @@ export function createApiApp(): Express {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'บันทึกรายการตัดโอนลง Supabase ไม่สำเร็จ',
+      });
+    }
+  });
+
+  // Transparent Round-by-Round Meeting Snapshots (overall_meeting_rounds)
+  app.get('/api/overall-rounds/:periodId', async (req, res) => {
+    try {
+      const { periodId } = req.params;
+      if (!UUID_REGEX.test(periodId)) {
+        res.status(400).json({ error: 'รหัสงวดข้อมูลไม่ถูกต้อง' });
+        return;
+      }
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.meetingRoundsReady) {
+        res.json({ mode: status.mode, ready: false, rounds: [] });
+        return;
+      }
+
+      const client = getSupabaseClient()!;
+      const { data, error } = await client
+        .from('overall_meeting_rounds')
+        .select(
+          'id, period_id, round_no, round_title, meeting_date, summary_note, totals_summary, is_locked, created_at'
+        )
+        .eq('period_id', periodId)
+        .order('round_no', { ascending: false })
+        .order('created_at', { ascending: false });
+
+      if (error) throw new Error(error.message);
+
+      res.json({ mode: 'supabase', ready: true, rounds: data ?? [] });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดรายการรอบประชุมได้',
+      });
+    }
+  });
+
+  app.get('/api/overall-rounds/detail/:roundId', async (req, res) => {
+    try {
+      const { roundId } = req.params;
+      if (!UUID_REGEX.test(roundId)) {
+        res.status(400).json({ error: 'รหัสรอบประชุมไม่ถูกต้อง' });
+        return;
+      }
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.meetingRoundsReady) {
+        res.status(503).json({
+          ready: false,
+          error: 'ยังไม่ได้สร้างตาราง overall_meeting_rounds ใน Supabase',
+        });
+        return;
+      }
+
+      const client = getSupabaseClient()!;
+      const { data, error } = await client
+        .from('overall_meeting_rounds')
+        .select('*')
+        .eq('id', roundId)
+        .maybeSingle();
+
+      if (error) throw new Error(error.message);
+      if (!data) {
+        res.status(404).json({ error: 'ไม่พบข้อมูลรอบประชุมที่เลือก' });
+        return;
+      }
+
+      res.json({ mode: 'supabase', ready: true, round: data });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดรายละเอียดรอบประชุมได้',
+      });
+    }
+  });
+
+  app.post('/api/overall-rounds/:periodId', requireStaffAuth, async (req, res) => {
+    try {
+      const { periodId } = req.params;
+      if (!UUID_REGEX.test(periodId)) {
+        res.status(400).json({ error: 'รหัสงวดข้อมูลไม่ถูกต้อง' });
+        return;
+      }
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.meetingRoundsReady) {
+        res.status(503).json({
+          ready: false,
+          error: 'ยังไม่ได้สร้างตาราง overall_meeting_rounds ใน Supabase กรุณารัน SQL ในหน้าตั้งค่า Supabase',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const roundTitle = sanitizeText(body.round_title, 180);
+      if (!roundTitle) {
+        res.status(400).json({ error: 'กรุณาระบุชื่อรอบการบันทึก / ครั้งที่ประชุม' });
+        return;
+      }
+      const meetingDate = sanitizeText(body.meeting_date, 60);
+      const summaryNote = sanitizeText(body.summary_note, 1000);
+      const isLocked = Boolean(body.is_locked);
+
+      const simOverrides = sanitizeSimOverrides(body.sim_overrides);
+      const sanitizedUi = sanitizeUiSettings({
+        ...(body.ui_settings && typeof body.ui_settings === 'object' && !Array.isArray(body.ui_settings)
+          ? (body.ui_settings as Record<string, unknown>)
+          : {}),
+        ...(Array.isArray(body.transfers) ? { transfers: body.transfers } : {}),
+        ...(body.special_areas && typeof body.special_areas === 'object'
+          ? { specialAreas: body.special_areas }
+          : {}),
+      });
+
+      const rawTotals =
+        body.totals_summary && typeof body.totals_summary === 'object' && !Array.isArray(body.totals_summary)
+          ? (body.totals_summary as Record<string, unknown>)
+          : {};
+      const totalsSummary = {
+        schoolsCount: Math.max(0, Math.round(Number(rawTotals.schoolsCount) || 0)),
+        studentsCount: Math.max(0, Math.round(Number(rawTotals.studentsCount) || 0)),
+        diffAdmin: Math.round(Number(rawTotals.diffAdmin) || 0),
+        diffTeacher: Math.round(Number(rawTotals.diffTeacher) || 0),
+        realityTotal: Math.round(Number(rawTotals.realityTotal) || 0),
+        transfersCount: Math.max(0, Math.round(Number(rawTotals.transfersCount) || 0)),
+        transfersSeats: Math.max(0, Math.round(Number(rawTotals.transfersSeats) || 0)),
+        specialAreaSchoolsCount: Math.max(
+          0,
+          Math.round(Number(rawTotals.specialAreaSchoolsCount) || 0)
+        ),
+      };
+
+      const client = getSupabaseClient()!;
+      const { data: latestRow, error: latestErr } = await client
+        .from('overall_meeting_rounds')
+        .select('round_no')
+        .eq('period_id', periodId)
+        .order('round_no', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (latestErr) throw new Error(latestErr.message);
+
+      const nextRoundNo = (latestRow?.round_no ?? 0) + 1;
+
+      const { data: inserted, error: insertErr } = await client
+        .from('overall_meeting_rounds')
+        .insert({
+          period_id: periodId,
+          round_no: nextRoundNo,
+          round_title: roundTitle,
+          meeting_date: meetingDate,
+          summary_note: summaryNote,
+          sim_overrides: simOverrides,
+          ui_settings: sanitizedUi,
+          transfers: sanitizedUi.transfers ?? [],
+          special_areas: sanitizedUi.specialAreas ?? {},
+          totals_summary: totalsSummary,
+          is_locked: isLocked,
+        })
+        .select(
+          'id, period_id, round_no, round_title, meeting_date, summary_note, totals_summary, is_locked, created_at'
+        )
+        .single();
+
+      if (insertErr) throw new Error(insertErr.message);
+
+      await writeActivityLog(client, {
+        period_id: periodId,
+        action_type: 'meeting_round_save',
+        target_scope: 'overall_meeting',
+        summary: `บันทึกรอบพิจารณาที่ ${nextRoundNo}: ${roundTitle}${
+          isLocked ? ' (ล็อกรอบ)' : ''
+        }`,
+        details: {
+          roundId: inserted.id,
+          roundNo: nextRoundNo,
+          totalsSummary,
+        },
+      });
+
+      res.json({ ok: true, ready: true, round: inserted });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'บันทึกรอบการประชุมลง Supabase ไม่สำเร็จ',
+      });
+    }
+  });
+
+  app.patch('/api/overall-rounds/:roundId/lock', requireStaffAuth, async (req, res) => {
+    try {
+      const { roundId } = req.params;
+      if (!UUID_REGEX.test(roundId)) {
+        res.status(400).json({ error: 'รหัสรอบประชุมไม่ถูกต้อง' });
+        return;
+      }
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.meetingRoundsReady) {
+        res.status(503).json({ error: 'ยังไม่ได้สร้างตาราง overall_meeting_rounds ใน Supabase' });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const isLocked = Boolean(body.is_locked);
+      const client = getSupabaseClient()!;
+
+      const { data, error } = await client
+        .from('overall_meeting_rounds')
+        .update({ is_locked: isLocked })
+        .eq('id', roundId)
+        .select('id, period_id, round_no, round_title, is_locked')
+        .maybeSingle();
+
+      if (error) throw new Error(error.message);
+      if (!data) {
+        res.status(404).json({ error: 'ไม่พบรอบประชุมที่ต้องการปรับสถานะ' });
+        return;
+      }
+
+      await writeActivityLog(client, {
+        period_id: data.period_id,
+        action_type: 'meeting_round_lock',
+        target_scope: 'overall_meeting',
+        summary: `${isLocked ? 'ล็อกยืนยันมติ' : 'ปลดล็อก'} รอบที่ ${data.round_no}: ${data.round_title}`,
+        details: { roundId: data.id, isLocked },
+      });
+
+      res.json({ ok: true, round: data });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'ปรับสถานะล็อกรอบประชุมไม่สำเร็จ',
+      });
+    }
+  });
+
+  app.delete('/api/overall-rounds/:roundId', requireStaffAuth, async (req, res) => {
+    try {
+      const { roundId } = req.params;
+      if (!UUID_REGEX.test(roundId)) {
+        res.status(400).json({ error: 'รหัสรอบประชุมไม่ถูกต้อง' });
+        return;
+      }
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.meetingRoundsReady) {
+        res.status(503).json({ error: 'ยังไม่ได้สร้างตาราง overall_meeting_rounds ใน Supabase' });
+        return;
+      }
+
+      const client = getSupabaseClient()!;
+      const { data: existing, error: fetchErr } = await client
+        .from('overall_meeting_rounds')
+        .select('id, period_id, round_no, round_title, is_locked')
+        .eq('id', roundId)
+        .maybeSingle();
+
+      if (fetchErr) throw new Error(fetchErr.message);
+      if (!existing) {
+        res.status(404).json({ error: 'ไม่พบรอบประชุมที่ต้องการลบ' });
+        return;
+      }
+      if (existing.is_locked) {
+        res.status(400).json({
+          error: 'รอบนี้ถูกล็อกยืนยันมติแล้ว เพื่อความโปร่งใสไม่สามารถลบได้ (ปลดล็อกก่อนหากจำเป็น)',
+        });
+        return;
+      }
+
+      const { error: delErr } = await client
+        .from('overall_meeting_rounds')
+        .delete()
+        .eq('id', roundId);
+      if (delErr) throw new Error(delErr.message);
+
+      await writeActivityLog(client, {
+        period_id: existing.period_id,
+        action_type: 'meeting_round_delete',
+        target_scope: 'overall_meeting',
+        summary: `ลบรอบบันทึกที่ ${existing.round_no}: ${existing.round_title}`,
+        details: { roundId: existing.id },
+      });
+
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'ลบรอบประชุมไม่สำเร็จ',
       });
     }
   });

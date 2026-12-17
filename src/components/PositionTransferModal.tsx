@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDownLeft,
   ArrowRightLeft,
+  ArrowUpRight,
   Check,
   Edit3,
+  Globe,
   Minus,
   Plus,
   RotateCcw,
@@ -12,10 +15,12 @@ import {
 } from 'lucide-react';
 import { formatNumber, formatSigned } from '../utils/formatters';
 import {
+  EXTERNAL_DISTRICT_CODE,
   TRANSFER_POSITION_LABELS,
   type ComputedOverallSchool,
   type PositionTransfer,
   type TransferPositionType,
+  type TransferScope,
 } from '../utils/overallStaffingModel';
 import {
   buildOutgoingTransferLookup,
@@ -23,6 +28,15 @@ import {
   findOutgoingTransferForItem,
   type SchoolPositionItem,
 } from '../utils/positionNumbersModel';
+
+export interface InboundRegisterPositionsPayload {
+  schoolCode: string;
+  schoolName: string;
+  positionType: TransferPositionType;
+  positionNumbers: string[];
+  directPayNumbers: string[];
+  externalDistrictName: string;
+}
 
 interface PositionTransferModalProps {
   isOpen: boolean;
@@ -35,6 +49,7 @@ interface PositionTransferModalProps {
   initialPositionType?: TransferPositionType | null;
   initialPositionNumbers?: string[];
   onCreateTransfer: (payload: Omit<PositionTransfer, 'id' | 'createdAt'>) => void;
+  onRegisterInboundPositions?: (payload: InboundRegisterPositionsPayload) => void;
   onUpdateTransferNote: (id: string, note: string) => void;
   onDeleteTransfer: (id: string) => void;
   onClearAllTransfers: () => void;
@@ -43,8 +58,16 @@ interface PositionTransferModalProps {
   onRequireStaffAuth?: () => void;
 }
 
+const VACANT_POSITION_TYPES: readonly TransferPositionType[] = [
+  'vacant_teacher',
+  'vacant_deputy',
+  'vacant_director',
+];
+
 const POSITION_TYPES_ORDER: readonly TransferPositionType[] = [
   'vacant_teacher',
+  'vacant_deputy',
+  'vacant_director',
   'actual_teacher',
   'royal_decree_teacher',
   'contract_teacher',
@@ -52,9 +75,17 @@ const POSITION_TYPES_ORDER: readonly TransferPositionType[] = [
   'actual_director',
 ];
 
+const QUICK_EXTERNAL_DISTRICTS = [
+  'สพป.แม่ฮ่องสอน เขต 2',
+  'สพป.เชียงใหม่ เขต 1',
+  'สพป.เชียงใหม่ เขต 4',
+  'สพม. / เขตพื้นที่อื่น',
+] as const;
+
 const QUICK_NOTE_TEMPLATES = [
   'ตัดโอนอัตราเกินเกณฑ์ไปโรงเรียนขาดแคลน',
   'ตัดโอนอัตราว่าง จ.18 ตามมติ อ.ก.ค.ศ.',
+  'รับโอน/ตัดโอนอัตรากำลังข้ามเขตพื้นที่ตามมติ ก.ค.ศ.',
   'ปรับเกลี่ยอัตรากำลังชั่วคราวตามสภาพจริง',
 ] as const;
 
@@ -66,6 +97,10 @@ function getAvailableForPosition(
   switch (pos) {
     case 'vacant_teacher':
       return school.vacantTeacher;
+    case 'vacant_deputy':
+      return school.vacantDeputy;
+    case 'vacant_director':
+      return school.vacantDirector;
     case 'actual_teacher':
       return school.actualTeacher;
     case 'royal_decree_teacher':
@@ -79,6 +114,26 @@ function getAvailableForPosition(
   }
 }
 
+function hasAnyVacantPosition(school: ComputedOverallSchool): boolean {
+  return school.vacantTeacher > 0 || school.vacantDeputy > 0 || school.vacantDirector > 0;
+}
+
+function getTotalVacantCount(school: ComputedOverallSchool): number {
+  return school.vacantTeacher + school.vacantDeputy + school.vacantDirector;
+}
+
+function isVacantPositionType(pos: TransferPositionType): boolean {
+  return pos === 'vacant_teacher' || pos === 'vacant_deputy' || pos === 'vacant_director';
+}
+
+function pickDefaultVacantType(school: ComputedOverallSchool | undefined): TransferPositionType {
+  if (!school) return 'vacant_teacher';
+  for (const pos of VACANT_POSITION_TYPES) {
+    if (getAvailableForPosition(school, pos) > 0) return pos;
+  }
+  return 'vacant_teacher';
+}
+
 function pickDefaultPositionType(school: ComputedOverallSchool | undefined): TransferPositionType {
   if (!school) return 'vacant_teacher';
   if (school.diffTeacher > 0) {
@@ -86,6 +141,8 @@ function pickDefaultPositionType(school: ComputedOverallSchool | undefined): Tra
     if (school.actualTeacher > 0) return 'actual_teacher';
   }
   if (school.diffAdmin > 0) {
+    if (school.vacantDeputy > 0) return 'vacant_deputy';
+    if (school.vacantDirector > 0) return 'vacant_director';
     if (school.actualDeputy > 0) return 'actual_deputy';
     if (school.actualDirector > 0) return 'actual_director';
   }
@@ -108,6 +165,13 @@ function formatShortThaiDate(iso: string): string {
   }
 }
 
+function resolveTransferScope(t: PositionTransfer): TransferScope {
+  if (t.transferScope) return t.transferScope;
+  if (t.fromSchoolCode === EXTERNAL_DISTRICT_CODE) return 'inbound_external';
+  if (t.toSchoolCode === EXTERNAL_DISTRICT_CODE) return 'outbound_external';
+  return 'internal';
+}
+
 export function PositionTransferModal({
   isOpen,
   onClose,
@@ -119,6 +183,7 @@ export function PositionTransferModal({
   initialPositionType = null,
   initialPositionNumbers = [],
   onCreateTransfer,
+  onRegisterInboundPositions,
   onUpdateTransferNote,
   onDeleteTransfer,
   onClearAllTransfers,
@@ -126,6 +191,9 @@ export function PositionTransferModal({
   isStaffAuthenticated = false,
   onRequireStaffAuth,
 }: PositionTransferModalProps) {
+  const [transferScope, setTransferScope] = useState<TransferScope>('internal');
+  const [externalDistrictName, setExternalDistrictName] = useState('');
+  const [autoRegisterInbound, setAutoRegisterInbound] = useState(true);
   const [onlyVacantMode, setOnlyVacantMode] = useState(true);
   const [fromSearch, setFromSearch] = useState('');
   const [toSearch, setToSearch] = useState('');
@@ -136,6 +204,7 @@ export function PositionTransferModal({
   const [selectedPosNos, setSelectedPosNos] = useState<string[]>([]);
   const [posFilterQuery, setPosFilterQuery] = useState('');
   const [customPosNosInput, setCustomPosNosInput] = useState('');
+  const [customDirectPayInput, setCustomDirectPayInput] = useState('');
   const [note, setNote] = useState('');
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingNoteDraft, setEditingNoteDraft] = useState('');
@@ -153,30 +222,34 @@ export function PositionTransferModal({
       if (!q) return true;
       return `${s.schoolCode} ${s.schoolName} ${s.district}`.toLowerCase().includes(q);
     };
-    const totalVacantSchools = schools.filter((s) => s.vacantTeacher > 0).length;
+    const totalVacantSchools = schools.filter(hasAnyVacantPosition).length;
     const allTransferable = schools.filter(
       (s) =>
         matches(s) &&
         (onlyVacantMode
-          ? s.vacantTeacher > 0
+          ? hasAnyVacantPosition(s)
           : POSITION_TYPES_ORDER.some((pos) => getAvailableForPosition(s, pos) > 0))
     );
     const surplus = allTransferable
       .filter((s) =>
         onlyVacantMode
-          ? s.diffTeacher > 0 || s.diffTotal > 0
+          ? s.diffTeacher > 0 || s.diffAdmin > 0 || s.diffTotal > 0
           : s.diffTeacher > 0 || s.diffAdmin > 0 || s.diffTotal > 0
       )
       .sort((a, b) =>
         onlyVacantMode
-          ? b.diffTeacher - a.diffTeacher || b.vacantTeacher - a.vacantTeacher || a.seqNo - b.seqNo
+          ? b.diffTotal - a.diffTotal ||
+            getTotalVacantCount(b) - getTotalVacantCount(a) ||
+            a.seqNo - b.seqNo
           : b.diffTotal - a.diffTotal || b.diffTeacher - a.diffTeacher || a.seqNo - b.seqNo
       );
     const surplusSet = new Set(surplus.map((s) => s.schoolCode));
     const others = allTransferable
       .filter((s) => !surplusSet.has(s.schoolCode))
       .sort((a, b) =>
-        onlyVacantMode ? b.vacantTeacher - a.vacantTeacher || a.seqNo - b.seqNo : a.seqNo - b.seqNo
+        onlyVacantMode
+          ? getTotalVacantCount(b) - getTotalVacantCount(a) || a.seqNo - b.seqNo
+          : a.seqNo - b.seqNo
       );
     return {
       surplusSources: surplus,
@@ -188,9 +261,13 @@ export function PositionTransferModal({
   // Sorted destination candidates: deficit schools first
   const { deficitDestinations, otherDestinations } = useMemo(() => {
     const q = toSearch.trim().toLowerCase();
-    const isAdminPos = positionType === 'actual_director' || positionType === 'actual_deputy';
+    const isAdminPos =
+      positionType === 'actual_director' ||
+      positionType === 'actual_deputy' ||
+      positionType === 'vacant_director' ||
+      positionType === 'vacant_deputy';
     const matches = (s: ComputedOverallSchool) => {
-      if (s.schoolCode === fromCode) return false;
+      if (transferScope === 'internal' && s.schoolCode === fromCode) return false;
       if (!q) return true;
       return `${s.schoolCode} ${s.schoolName} ${s.district}`.toLowerCase().includes(q);
     };
@@ -207,7 +284,7 @@ export function PositionTransferModal({
       .filter((s) => !deficitSet.has(s.schoolCode))
       .sort((a, b) => a.seqNo - b.seqNo);
     return { deficitDestinations: deficit, otherDestinations: others };
-  }, [schools, fromCode, toSearch, positionType]);
+  }, [schools, fromCode, toSearch, positionType, transferScope]);
 
   // Track position numbers & directPayNos already transferred out per school in this period
   const outgoingLookup = useMemo(
@@ -218,28 +295,37 @@ export function PositionTransferModal({
   // Initialize selections when modal opens
   useEffect(() => {
     if (!isOpen) return;
+    setTransferScope('internal');
+    setExternalDistrictName('');
+    setAutoRegisterInbound(true);
     setFromSearch('');
     setToSearch('');
     setPosFilterQuery('');
     setNote('');
     setCustomPosNosInput('');
+    setCustomDirectPayInput('');
     setConfirmClearAll(false);
     setEditingNoteId(null);
 
     const hasNonVacantPreset = Boolean(
-      initialPositionType && initialPositionType !== 'vacant_teacher'
+      initialPositionType && !isVacantPositionType(initialPositionType)
     );
     const defaultVacantOnly = !hasNonVacantPreset;
     setOnlyVacantMode(defaultVacantOnly);
 
-    const vacantPool = schools.filter((s) => s.vacantTeacher > 0);
+    const vacantPool = schools.filter(hasAnyVacantPosition);
     const preferredSource =
       (initialFromCode && schoolByCode.get(initialFromCode)) ||
       (defaultVacantOnly
         ? vacantPool
-            .filter((s) => s.diffTeacher > 0 || s.diffTotal > 0)
-            .sort((a, b) => b.diffTeacher - a.diffTeacher || b.vacantTeacher - a.vacantTeacher)[0] ||
-          vacantPool.sort((a, b) => b.vacantTeacher - a.vacantTeacher || a.seqNo - b.seqNo)[0]
+            .filter((s) => s.diffTeacher > 0 || s.diffAdmin > 0 || s.diffTotal > 0)
+            .sort(
+              (a, b) =>
+                b.diffTotal - a.diffTotal || getTotalVacantCount(b) - getTotalVacantCount(a)
+            )[0] ||
+          vacantPool.sort(
+            (a, b) => getTotalVacantCount(b) - getTotalVacantCount(a) || a.seqNo - b.seqNo
+          )[0]
         : undefined) ||
       schools
         .filter((s) => s.diffTotal > 0 || s.diffTeacher > 0)
@@ -248,11 +334,14 @@ export function PositionTransferModal({
 
     if (preferredSource) {
       setFromCode(preferredSource.schoolCode);
-      const nextPos: TransferPositionType = defaultVacantOnly
-        ? 'vacant_teacher'
-        : initialPositionType && getAvailableForPosition(preferredSource, initialPositionType) > 0
+      const nextPos: TransferPositionType =
+        initialPositionType &&
+        getAvailableForPosition(preferredSource, initialPositionType) > 0 &&
+        (!defaultVacantOnly || isVacantPositionType(initialPositionType))
           ? initialPositionType
-          : pickDefaultPositionType(preferredSource);
+          : defaultVacantOnly
+            ? pickDefaultVacantType(preferredSource)
+            : pickDefaultPositionType(preferredSource);
       setPositionType(nextPos);
       const cleanInitNos = (initialPositionNumbers ?? []).filter((n) => {
         const clean = n.trim();
@@ -261,7 +350,11 @@ export function PositionTransferModal({
       setSelectedPosNos(cleanInitNos);
       setQuantity(Math.max(1, cleanInitNos.length));
 
-      const isAdminPos = nextPos === 'actual_director' || nextPos === 'actual_deputy';
+      const isAdminPos =
+        nextPos === 'actual_director' ||
+        nextPos === 'actual_deputy' ||
+        nextPos === 'vacant_director' ||
+        nextPos === 'vacant_deputy';
       const defaultDest =
         schools
           .filter(
@@ -280,20 +373,26 @@ export function PositionTransferModal({
 
   const fromSchool = schoolByCode.get(fromCode);
   const toSchool = schoolByCode.get(toCode);
-  const maxAvailable = getAvailableForPosition(fromSchool, positionType);
+  const maxAvailable =
+    transferScope === 'inbound_external'
+      ? 50
+      : getAvailableForPosition(fromSchool, positionType);
 
   const matchingRegisteredPositions = useMemo(() => {
+    if (transferScope === 'inbound_external') return [];
     if (!fromCode || positionNumbers.length === 0) return [];
     return positionNumbers.filter(
       (p) => p.schoolCode === fromCode && doesPositionMatchTransferType(p, positionType)
     );
-  }, [fromCode, positionNumbers, positionType]);
+  }, [transferScope, fromCode, positionNumbers, positionType]);
 
   const filteredRegisteredPositions = useMemo(() => {
     const q = posFilterQuery.trim().toLowerCase();
     if (!q) return matchingRegisteredPositions;
     return matchingRegisteredPositions.filter((p) =>
-      `${p.positionNo} ${p.directPayNo ?? ''} ${p.positionTitle} ${p.academicRank ?? ''} ${p.majorSubject}`.toLowerCase().includes(q)
+      `${p.positionNo} ${p.directPayNo ?? ''} ${p.positionTitle} ${p.academicRank ?? ''} ${p.majorSubject}`
+        .toLowerCase()
+        .includes(q)
     );
   }, [matchingRegisteredPositions, posFilterQuery]);
 
@@ -305,17 +404,64 @@ export function PositionTransferModal({
     [matchingRegisteredPositions, outgoingLookup]
   );
 
-  // Keep valid positionType & quantity when source changes
+  function handleChangeScope(nextScope: TransferScope) {
+    setTransferScope(nextScope);
+    setSelectedPosNos([]);
+    setPosFilterQuery('');
+    setCustomPosNosInput('');
+    setCustomDirectPayInput('');
+    setQuantity(1);
+    if (nextScope === 'inbound_external') {
+      if (!toCode || !schoolByCode.get(toCode)) {
+        const isAdminPos =
+          positionType === 'actual_director' ||
+          positionType === 'actual_deputy' ||
+          positionType === 'vacant_director' ||
+          positionType === 'vacant_deputy';
+        const defaultDest =
+          schools
+            .filter((s) => (isAdminPos ? s.diffAdmin < 0 : s.diffTeacher < 0))
+            .sort((a, b) => a.diffTeacher - b.diffTeacher)[0] || schools[0];
+        setToCode(defaultDest?.schoolCode ?? '');
+      }
+      if (onlyVacantMode && !isVacantPositionType(positionType)) {
+        setPositionType('vacant_teacher');
+      }
+    } else if (nextScope === 'outbound_external') {
+      if (!fromCode || !schoolByCode.get(fromCode)) {
+        const fallback =
+          schools.find((s) =>
+            onlyVacantMode
+              ? hasAnyVacantPosition(s)
+              : POSITION_TYPES_ORDER.some((pos) => getAvailableForPosition(s, pos) > 0)
+          ) || schools[0];
+        if (fallback) {
+          setFromCode(fallback.schoolCode);
+          setPositionType(
+            onlyVacantMode ? pickDefaultVacantType(fallback) : pickDefaultPositionType(fallback)
+          );
+        }
+      }
+    } else {
+      if (fromCode && toCode === fromCode) {
+        const fallback = schools.find((s) => s.schoolCode !== fromCode);
+        setToCode(fallback?.schoolCode ?? '');
+      }
+    }
+  }
+
   function handleChangeSource(nextCode: string) {
     setFromCode(nextCode);
     const nextSource = schoolByCode.get(nextCode);
-    const nextPos = onlyVacantMode ? 'vacant_teacher' : pickDefaultPositionType(nextSource);
+    const nextPos = onlyVacantMode
+      ? pickDefaultVacantType(nextSource)
+      : pickDefaultPositionType(nextSource);
     setPositionType(nextPos);
     setSelectedPosNos([]);
     setPosFilterQuery('');
     setCustomPosNosInput('');
     setQuantity(1);
-    if (toCode === nextCode) {
+    if (transferScope === 'internal' && toCode === nextCode) {
       const fallback = schools.find((s) => s.schoolCode !== nextCode);
       setToCode(fallback?.schoolCode ?? '');
     }
@@ -327,24 +473,38 @@ export function PositionTransferModal({
     setPosFilterQuery('');
     setCustomPosNosInput('');
     setQuantity(1);
+    if (transferScope === 'inbound_external') {
+      if (nextVacantOnly && !isVacantPositionType(positionType)) {
+        setPositionType('vacant_teacher');
+      }
+      return;
+    }
     if (nextVacantOnly) {
-      setPositionType('vacant_teacher');
-      if (!fromSchool || fromSchool.vacantTeacher <= 0) {
-        const vacantPool = schools.filter((s) => s.vacantTeacher > 0);
+      if (!fromSchool || !hasAnyVacantPosition(fromSchool)) {
+        const vacantPool = schools.filter(hasAnyVacantPosition);
         const nextSource =
           vacantPool
-            .filter((s) => s.diffTeacher > 0 || s.diffTotal > 0)
-            .sort((a, b) => b.diffTeacher - a.diffTeacher || b.vacantTeacher - a.vacantTeacher)[0] ||
-          vacantPool.sort((a, b) => b.vacantTeacher - a.vacantTeacher || a.seqNo - b.seqNo)[0];
+            .filter((s) => s.diffTeacher > 0 || s.diffAdmin > 0 || s.diffTotal > 0)
+            .sort(
+              (a, b) =>
+                b.diffTotal - a.diffTotal || getTotalVacantCount(b) - getTotalVacantCount(a)
+            )[0] ||
+          vacantPool.sort(
+            (a, b) => getTotalVacantCount(b) - getTotalVacantCount(a) || a.seqNo - b.seqNo
+          )[0];
         if (nextSource) {
           setFromCode(nextSource.schoolCode);
-          if (toCode === nextSource.schoolCode) {
+          setPositionType(pickDefaultVacantType(nextSource));
+          if (transferScope === 'internal' && toCode === nextSource.schoolCode) {
             const fallback = schools.find((s) => s.schoolCode !== nextSource.schoolCode);
             setToCode(fallback?.schoolCode ?? '');
           }
         } else {
           setFromCode('');
+          setPositionType('vacant_teacher');
         }
+      } else {
+        setPositionType(pickDefaultVacantType(fromSchool));
       }
     } else if (!fromSchool && schools.length > 0) {
       const fallbackSource =
@@ -361,6 +521,10 @@ export function PositionTransferModal({
     setPositionType(nextPos);
     setSelectedPosNos([]);
     setPosFilterQuery('');
+    if (transferScope === 'inbound_external') {
+      setQuantity((prev) => Math.max(1, prev));
+      return;
+    }
     const avail = getAvailableForPosition(fromSchool, nextPos);
     setQuantity((prev) => Math.max(1, Math.min(avail || 1, prev)));
   }
@@ -386,54 +550,74 @@ export function PositionTransferModal({
   }
 
   const effectiveQty = Math.max(1, Math.min(maxAvailable || 1, quantity));
-  const canSubmit =
-    Boolean(fromSchool) &&
-    Boolean(toSchool) &&
-    fromCode !== toCode &&
-    maxAvailable > 0 &&
-    effectiveQty >= 1 &&
-    effectiveQty <= maxAvailable;
+  const cleanExternalName = externalDistrictName.trim();
+
+  const canSubmit = useMemo(() => {
+    if (effectiveQty < 1) return false;
+    if (transferScope === 'inbound_external') {
+      return Boolean(cleanExternalName) && Boolean(toSchool);
+    }
+    if (transferScope === 'outbound_external') {
+      return (
+        Boolean(fromSchool) &&
+        Boolean(cleanExternalName) &&
+        maxAvailable > 0 &&
+        effectiveQty <= maxAvailable
+      );
+    }
+    return (
+      Boolean(fromSchool) &&
+      Boolean(toSchool) &&
+      fromCode !== toCode &&
+      maxAvailable > 0 &&
+      effectiveQty <= maxAvailable
+    );
+  }, [
+    transferScope,
+    effectiveQty,
+    cleanExternalName,
+    toSchool,
+    fromSchool,
+    fromCode,
+    toCode,
+    maxAvailable,
+  ]);
 
   // Compute Before -> After preview numbers
   const preview = useMemo(() => {
-    if (!fromSchool || !toSchool || !canSubmit) return null;
+    if (!canSubmit) return null;
     const isTeacherJ18 = positionType === 'vacant_teacher' || positionType === 'actual_teacher';
-    const isAdmin = positionType === 'actual_director' || positionType === 'actual_deputy';
+    const isAdmin =
+      positionType === 'actual_director' ||
+      positionType === 'actual_deputy' ||
+      positionType === 'vacant_director' ||
+      positionType === 'vacant_deputy';
     const isSupplement =
       positionType === 'royal_decree_teacher' || positionType === 'contract_teacher';
 
-    if (isTeacherJ18) {
-      return {
-        metricLabel: 'ขาด/เกิน ครู ว23',
-        fromBefore: fromSchool.diffTeacher,
-        fromAfter: fromSchool.diffTeacher - effectiveQty,
-        toBefore: toSchool.diffTeacher,
-        toAfter: toSchool.diffTeacher + effectiveQty,
-      };
-    }
-    if (isAdmin) {
-      return {
-        metricLabel: 'ขาด/เกิน บริหาร',
-        fromBefore: fromSchool.diffAdmin,
-        fromAfter: fromSchool.diffAdmin - effectiveQty,
-        toBefore: toSchool.diffAdmin,
-        toAfter: toSchool.diffAdmin + effectiveQty,
-      };
-    }
-    if (isSupplement) {
-      return {
-        metricLabel: 'รวมสภาพจริง',
-        fromBefore: fromSchool.realityTotal,
-        fromAfter: fromSchool.realityTotal - effectiveQty,
-        toBefore: toSchool.realityTotal,
-        toAfter: toSchool.realityTotal + effectiveQty,
-      };
-    }
-    return null;
+    const metricLabel = isTeacherJ18
+      ? 'ขาด/เกิน ครู ว23'
+      : isAdmin
+        ? 'ขาด/เกิน บริหาร'
+        : isSupplement
+          ? 'รวมสภาพจริง'
+          : '';
+    if (!metricLabel) return null;
+
+    const getVal = (s: ComputedOverallSchool) =>
+      isTeacherJ18 ? s.diffTeacher : isAdmin ? s.diffAdmin : s.realityTotal;
+
+    return {
+      metricLabel,
+      fromBefore: fromSchool ? getVal(fromSchool) : null,
+      fromAfter: fromSchool ? getVal(fromSchool) - effectiveQty : null,
+      toBefore: toSchool ? getVal(toSchool) : null,
+      toAfter: toSchool ? getVal(toSchool) + effectiveQty : null,
+    };
   }, [fromSchool, toSchool, canSubmit, positionType, effectiveQty]);
 
   const exceedsSurplusWarning = useMemo(() => {
-    if (!fromSchool) return '';
+    if (transferScope === 'inbound_external' || !fromSchool) return '';
     if (
       (positionType === 'vacant_teacher' || positionType === 'actual_teacher') &&
       fromSchool.diffTeacher >= 0 &&
@@ -442,14 +626,17 @@ export function PositionTransferModal({
       return `ต้นทางเกินเกณฑ์ครู ${formatSigned(fromSchool.diffTeacher)} การโอน ${effectiveQty} อัตราจะทำให้ต้นทางต่ำกว่าเกณฑ์ครู (${formatSigned(fromSchool.diffTeacher - effectiveQty)})`;
     }
     if (
-      (positionType === 'actual_director' || positionType === 'actual_deputy') &&
+      (positionType === 'actual_director' ||
+        positionType === 'actual_deputy' ||
+        positionType === 'vacant_director' ||
+        positionType === 'vacant_deputy') &&
       fromSchool.diffAdmin >= 0 &&
       effectiveQty > fromSchool.diffAdmin
     ) {
       return `ต้นทางเกินเกณฑ์บริหาร ${formatSigned(fromSchool.diffAdmin)} การโอน ${effectiveQty} อัตราจะทำให้ต้นทางต่ำกว่าเกณฑ์บริหาร (${formatSigned(fromSchool.diffAdmin - effectiveQty)})`;
     }
     return '';
-  }, [fromSchool, positionType, effectiveQty]);
+  }, [transferScope, fromSchool, positionType, effectiveQty]);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -457,8 +644,13 @@ export function PositionTransferModal({
       onRequireStaffAuth?.();
       return;
     }
-    if (!fromSchool || !toSchool || !canSubmit) return;
+    if (!canSubmit) return;
+
     const manualNos = customPosNosInput
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const manualDirectPays = customDirectPayInput
       .split(/[,;\n]+/)
       .map((s) => s.trim())
       .filter(Boolean);
@@ -469,37 +661,88 @@ export function PositionTransferModal({
         .map((p) => [p.positionNo.trim(), p.directPayNo!.trim()])
     );
     const combinedDirectPayNos = Array.from(
-      new Set(
-        combinedPosNos
+      new Set([
+        ...combinedPosNos
           .map((posNo) => payByPos.get(posNo.trim()))
-          .filter((v): v is string => Boolean(v))
-      )
+          .filter((v): v is string => Boolean(v)),
+        ...manualDirectPays,
+      ])
     );
-    onCreateTransfer({
-      fromSchoolCode: fromSchool.schoolCode,
-      fromSchoolName: fromSchool.schoolName,
-      toSchoolCode: toSchool.schoolCode,
-      toSchoolName: toSchool.schoolName,
-      positionType,
-      quantity: effectiveQty,
-      ...(combinedPosNos.length > 0 ? { positionNumbers: combinedPosNos } : {}),
-      ...(combinedDirectPayNos.length > 0 ? { directPayNumbers: combinedDirectPayNos } : {}),
-      note: note.trim(),
-    });
+
+    if (transferScope === 'inbound_external' && toSchool) {
+      onCreateTransfer({
+        transferScope: 'inbound_external',
+        externalDistrictName: cleanExternalName,
+        fromSchoolCode: EXTERNAL_DISTRICT_CODE,
+        fromSchoolName: cleanExternalName,
+        toSchoolCode: toSchool.schoolCode,
+        toSchoolName: toSchool.schoolName,
+        positionType,
+        quantity: effectiveQty,
+        ...(combinedPosNos.length > 0 ? { positionNumbers: combinedPosNos } : {}),
+        ...(combinedDirectPayNos.length > 0 ? { directPayNumbers: combinedDirectPayNos } : {}),
+        note: note.trim(),
+      });
+      if (autoRegisterInbound && combinedPosNos.length > 0 && onRegisterInboundPositions) {
+        onRegisterInboundPositions({
+          schoolCode: toSchool.schoolCode,
+          schoolName: toSchool.schoolName,
+          positionType,
+          positionNumbers: combinedPosNos,
+          directPayNumbers: combinedDirectPayNos,
+          externalDistrictName: cleanExternalName,
+        });
+      }
+    } else if (transferScope === 'outbound_external' && fromSchool) {
+      onCreateTransfer({
+        transferScope: 'outbound_external',
+        externalDistrictName: cleanExternalName,
+        fromSchoolCode: fromSchool.schoolCode,
+        fromSchoolName: fromSchool.schoolName,
+        toSchoolCode: EXTERNAL_DISTRICT_CODE,
+        toSchoolName: cleanExternalName,
+        positionType,
+        quantity: effectiveQty,
+        ...(combinedPosNos.length > 0 ? { positionNumbers: combinedPosNos } : {}),
+        ...(combinedDirectPayNos.length > 0 ? { directPayNumbers: combinedDirectPayNos } : {}),
+        note: note.trim(),
+      });
+    } else if (fromSchool && toSchool) {
+      onCreateTransfer({
+        transferScope: 'internal',
+        fromSchoolCode: fromSchool.schoolCode,
+        fromSchoolName: fromSchool.schoolName,
+        toSchoolCode: toSchool.schoolCode,
+        toSchoolName: toSchool.schoolName,
+        positionType,
+        quantity: effectiveQty,
+        ...(combinedPosNos.length > 0 ? { positionNumbers: combinedPosNos } : {}),
+        ...(combinedDirectPayNos.length > 0 ? { directPayNumbers: combinedDirectPayNos } : {}),
+        note: note.trim(),
+      });
+    }
+
     setNote('');
     setSelectedPosNos([]);
     setCustomPosNosInput('');
+    setCustomDirectPayInput('');
     setQuantity(1);
   }
 
   if (!isOpen) return null;
+
+  const positionOptionsList = onlyVacantMode ? VACANT_POSITION_TYPES : POSITION_TYPES_ORDER;
+  const parsedManualNosCount = customPosNosInput
+    .split(/[,;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean).length;
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#111827]/45 p-3 sm:p-5 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
-      aria-label="ตัดโอนย้ายตำแหน่งที่เกินเกณฑ์ไปยังโรงเรียนอื่น"
+      aria-label="ตัดโอนย้ายตำแหน่งภายในเขตและข้ามเขต"
       onClick={onClose}
     >
       <div
@@ -512,11 +755,11 @@ export function PositionTransferModal({
             <div className="flex items-center gap-2">
               <ArrowRightLeft className="h-5 w-5 text-[#1E3A8A]" aria-hidden="true" />
               <h2 className="text-base sm:text-lg font-semibold text-[#111827]">
-                ตัดโอนย้ายตำแหน่งที่เกินเกณฑ์ไปยังโรงเรียนอื่น
+                ตัดโอนย้ายตำแหน่ง (ภายในเขตและข้ามเขตพื้นที่)
               </h2>
             </div>
             <p className="mt-0.5 text-xs sm:text-sm text-[#6B7280]">
-              งวด {periodLabel} · เลือกโรงเรียนต้นทางที่เกินเกณฑ์ ตัดโอนอัตราไปยังโรงเรียนปลายทาง พร้อมบันทึกหมายเหตุลง Supabase อัตโนมัติ
+              งวด {periodLabel} · รองรับทั้งตัดโอนภายใน สพป.มส.1 และรับโอน/โอนไปเขตพื้นที่อื่น พร้อมเชื่อมโยงทะเบียนตำแหน่งเลขที่
             </p>
           </div>
           <button
@@ -534,10 +777,53 @@ export function PositionTransferModal({
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Left: Transfer Form */}
             <form onSubmit={handleSubmit} className="space-y-4 lg:col-span-7">
+              {/* Transfer Scope Switch */}
+              <div className="space-y-2 rounded-md border border-[#E5E7EB] bg-[#F8FAFC] p-3">
+                <div className="text-xs font-semibold text-[#111827]">รูปแบบการตัดโอนตำแหน่ง:</div>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                  <button
+                    type="button"
+                    onClick={() => handleChangeScope('internal')}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-md border px-2.5 py-2 text-xs font-medium transition-colors ${
+                      transferScope === 'internal'
+                        ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white'
+                        : 'border-[#D1D5DB] bg-white text-[#374151] hover:bg-[#F3F4F6]'
+                    }`}
+                  >
+                    <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>ภายในเขตเดียวกัน</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleChangeScope('inbound_external')}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-md border px-2.5 py-2 text-xs font-medium transition-colors ${
+                      transferScope === 'inbound_external'
+                        ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                        : 'border-[#D1D5DB] bg-white text-[#374151] hover:bg-[#F3F4F6]'
+                    }`}
+                  >
+                    <ArrowDownLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>รับโอนจากเขตอื่น</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleChangeScope('outbound_external')}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-md border px-2.5 py-2 text-xs font-medium transition-colors ${
+                      transferScope === 'outbound_external'
+                        ? 'border-[#B45309] bg-[#B45309] text-white'
+                        : 'border-[#D1D5DB] bg-white text-[#374151] hover:bg-[#F3F4F6]'
+                    }`}
+                  >
+                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>โอนไปเขตอื่น</span>
+                  </button>
+                </div>
+              </div>
+
               {/* Filter Mode Switch: Vacant Only (Default) vs All Positions */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#DBEAFE] bg-[#EFF6FF]/60 px-3.5 py-2.5">
                 <span className="text-xs font-semibold text-[#1E3A8A]">
-                  ตัวกรองตำแหน่งต้นทาง:
+                  ตัวกรองตำแหน่ง:
                 </span>
                 <div className="inline-flex rounded-md border border-[#BFDBFE] bg-white p-0.5 text-xs">
                   <button
@@ -549,7 +835,10 @@ export function PositionTransferModal({
                         : 'text-[#4B5563] hover:text-[#111827]'
                     }`}
                   >
-                    เฉพาะตำแหน่งว่าง ({formatNumber(vacantSchoolsCount)} ร.ร.)
+                    เฉพาะตำแหน่งว่าง
+                    {transferScope !== 'inbound_external'
+                      ? ` (${formatNumber(vacantSchoolsCount)} ร.ร.)`
+                      : ''}
                   </button>
                   <button
                     type="button"
@@ -565,105 +854,141 @@ export function PositionTransferModal({
                 </div>
               </div>
 
-              {/* 1. Source School */}
-              <div className="space-y-2 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="text-sm font-semibold text-[#111827]">
-                    1. โรงเรียนต้นทาง (ผู้ตัดโอนออก)
+              {/* 1. Source (School in district OR External District) */}
+              {transferScope === 'inbound_external' ? (
+                <div className="space-y-2.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5]/50 p-4">
+                  <label
+                    htmlFor="external-from-input"
+                    className="flex items-center gap-1.5 text-sm font-semibold text-[#065F46]"
+                  >
+                    <Globe className="h-4 w-4" aria-hidden="true" />
+                    <span>1. ต้นทางจากเขตพื้นที่ / หน่วยงานอื่น</span>
                   </label>
-                  <div className="relative w-full sm:w-52">
-                    <Search
-                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="search"
-                      value={fromSearch}
-                      onChange={(e) => setFromSearch(e.target.value)}
-                      placeholder="ค้นหาต้นทาง..."
-                      className="h-8 w-full rounded border border-[#D1D5DB] bg-white pl-8 pr-2 text-xs text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
-                    />
+                  <input
+                    id="external-from-input"
+                    type="text"
+                    maxLength={140}
+                    value={externalDistrictName}
+                    onChange={(e) => setExternalDistrictName(e.target.value)}
+                    placeholder="ระบุชื่อ สพท. หรือโรงเรียนต้นทางนอกเขต (เช่น สพป.แม่ฮ่องสอน เขต 2 / ร.ร....)"
+                    className="h-10 w-full rounded-md border border-[#6EE7B7] bg-white px-3 text-sm text-[#111827] focus:border-[#0F766E] focus:outline-none"
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-[#047857]">เลือกด่วน:</span>
+                    {QUICK_EXTERNAL_DISTRICTS.map((preset) => (
+                      <button
+                        key={`in-ext-${preset}`}
+                        type="button"
+                        onClick={() => setExternalDistrictName(preset)}
+                        className="rounded border border-[#A7F3D0] bg-white px-2 py-0.5 text-[11px] text-[#065F46] hover:bg-[#D1FAE5]/40"
+                      >
+                        + {preset}
+                      </button>
+                    ))}
                   </div>
                 </div>
+              ) : (
+                <div className="space-y-2 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-sm font-semibold text-[#111827]">
+                      1. โรงเรียนต้นทาง (ผู้ตัดโอนออก)
+                    </label>
+                    <div className="relative w-full sm:w-52">
+                      <Search
+                        className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={fromSearch}
+                        onChange={(e) => setFromSearch(e.target.value)}
+                        placeholder="ค้นหาต้นทาง..."
+                        className="h-8 w-full rounded border border-[#D1D5DB] bg-white pl-8 pr-2 text-xs text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                      />
+                    </div>
+                  </div>
 
-                <select
-                  aria-label="เลือกโรงเรียนต้นทาง"
-                  value={fromCode}
-                  onChange={(e) => handleChangeSource(e.target.value)}
-                  className="h-10 w-full rounded-md border border-[#D1D5DB] bg-white px-3 text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
-                >
-                  {surplusSources.length === 0 && otherSources.length === 0 ? (
-                    <option value="">
-                      {onlyVacantMode
-                        ? 'ไม่พบโรงเรียนที่มีตำแหน่งว่าง จ.18 — กด "ทุกตำแหน่ง" ด้านบนเพื่อดูตำแหน่งมีผู้ครอง'
-                        : 'ไม่พบโรงเรียนที่ตรงกับคำค้นหา'}
-                    </option>
-                  ) : null}
-                  {surplusSources.length > 0 && (
-                    <optgroup
-                      label={
-                        onlyVacantMode
-                          ? `โรงเรียนเกินเกณฑ์ที่มีตำแหน่งว่าง (${surplusSources.length} แห่ง)`
-                          : `โรงเรียนที่เกินเกณฑ์ (${surplusSources.length} แห่ง)`
-                      }
-                    >
-                      {surplusSources.map((s) => (
-                        <option key={s.schoolCode} value={s.schoolCode}>
-                          {s.seqNo}. {s.schoolName} · ครู {formatSigned(s.diffTeacher)} (ว่าง{' '}
-                          {s.vacantTeacher} / ครอง {s.actualTeacher}) · บริหาร{' '}
-                          {formatSigned(s.diffAdmin)} · อ.{s.district}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {otherSources.length > 0 && (
-                    <optgroup
-                      label={
-                        onlyVacantMode
-                          ? `โรงเรียนอื่นที่มีตำแหน่งว่าง (${otherSources.length} แห่ง)`
-                          : `โรงเรียนอื่น ๆ (${otherSources.length} แห่ง)`
-                      }
-                    >
-                      {otherSources.map((s) => (
-                        <option key={s.schoolCode} value={s.schoolCode}>
-                          {s.seqNo}. {s.schoolName} · ครู {formatSigned(s.diffTeacher)} (ว่าง{' '}
-                          {s.vacantTeacher} / ครอง {s.actualTeacher}) · อ.{s.district}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
+                  <select
+                    aria-label="เลือกโรงเรียนต้นทาง"
+                    value={fromCode}
+                    onChange={(e) => handleChangeSource(e.target.value)}
+                    className="h-10 w-full rounded-md border border-[#D1D5DB] bg-white px-3 text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                  >
+                    {surplusSources.length === 0 && otherSources.length === 0 ? (
+                      <option value="">
+                        {onlyVacantMode
+                          ? 'ไม่พบโรงเรียนที่มีตำแหน่งว่าง จ.18 — กด "ทุกตำแหน่ง" ด้านบนเพื่อดูตำแหน่งมีผู้ครอง'
+                          : 'ไม่พบโรงเรียนที่ตรงกับคำค้นหา'}
+                      </option>
+                    ) : null}
+                    {surplusSources.length > 0 && (
+                      <optgroup
+                        label={
+                          onlyVacantMode
+                            ? `โรงเรียนเกินเกณฑ์ที่มีตำแหน่งว่าง (${surplusSources.length} แห่ง)`
+                            : `โรงเรียนที่เกินเกณฑ์ (${surplusSources.length} แห่ง)`
+                        }
+                      >
+                        {surplusSources.map((s) => (
+                          <option key={s.schoolCode} value={s.schoolCode}>
+                            {s.seqNo}. {s.schoolName} · ครู {formatSigned(s.diffTeacher)} (ว่าง{' '}
+                            {s.vacantTeacher} / ครอง {s.actualTeacher}) · บริหาร{' '}
+                            {formatSigned(s.diffAdmin)} (ว่าง {s.vacantAdmin}) · อ.{s.district}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {otherSources.length > 0 && (
+                      <optgroup
+                        label={
+                          onlyVacantMode
+                            ? `โรงเรียนอื่นที่มีตำแหน่งว่าง (${otherSources.length} แห่ง)`
+                            : `โรงเรียนอื่น ๆ (${otherSources.length} แห่ง)`
+                        }
+                      >
+                        {otherSources.map((s) => (
+                          <option key={s.schoolCode} value={s.schoolCode}>
+                            {s.seqNo}. {s.schoolName} · ครู {formatSigned(s.diffTeacher)} (ว่าง{' '}
+                            {s.vacantTeacher} / ครอง {s.actualTeacher}) · บริหารว่าง {s.vacantAdmin}{' '}
+                            · อ.{s.district}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
 
-                {fromSchool && (
-                  <p className="text-xs text-[#4B5563] tabular-nums">
-                    สถานะปัจจุบัน: ขาด/เกินครู{' '}
-                    <span
-                      className={
-                        fromSchool.diffTeacher > 0
-                          ? 'font-semibold text-[#0F766E]'
-                          : fromSchool.diffTeacher < 0
-                            ? 'font-semibold text-[#B91C1C]'
-                            : 'font-semibold text-[#374151]'
-                      }
-                    >
-                      {formatSigned(fromSchool.diffTeacher)}
-                    </span>{' '}
-                    (ครอง {formatNumber(fromSchool.actualTeacher)} · ว่าง{' '}
-                    {formatNumber(fromSchool.vacantTeacher)}) · บริหาร{' '}
-                    <span className="font-semibold">
-                      {formatSigned(fromSchool.diffAdmin)}
-                    </span>{' '}
-                    · พรก. {formatNumber(fromSchool.royalDecreeTeacher)} · อัตราจ้าง{' '}
-                    {formatNumber(fromSchool.contractTeacher)}
-                  </p>
-                )}
-              </div>
+                  {fromSchool && (
+                    <p className="text-xs text-[#4B5563] tabular-nums">
+                      สถานะปัจจุบัน: ขาด/เกินครู{' '}
+                      <span
+                        className={
+                          fromSchool.diffTeacher > 0
+                            ? 'font-semibold text-[#0F766E]'
+                            : fromSchool.diffTeacher < 0
+                              ? 'font-semibold text-[#B91C1C]'
+                              : 'font-semibold text-[#374151]'
+                        }
+                      >
+                        {formatSigned(fromSchool.diffTeacher)}
+                      </span>{' '}
+                      (ครอง {formatNumber(fromSchool.actualTeacher)} · ว่าง{' '}
+                      {formatNumber(fromSchool.vacantTeacher)}) · บริหาร{' '}
+                      <span className="font-semibold">
+                        {formatSigned(fromSchool.diffAdmin)}
+                      </span>{' '}
+                      (ว่าง ผอ.{fromSchool.vacantDirector}/รอง.{fromSchool.vacantDeputy}) · พรก.{' '}
+                      {formatNumber(fromSchool.royalDecreeTeacher)} · อัตราจ้าง{' '}
+                      {formatNumber(fromSchool.contractTeacher)}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* 2. Position Type & Quantity */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
                 <div className="sm:col-span-8">
                   <label className="block text-sm font-semibold text-[#111827]">
-                    2. ประเภทตำแหน่งที่ต้องการตัดโอน
+                    2. ประเภทตำแหน่งที่ต้องการ{transferScope === 'inbound_external' ? 'รับโอน' : 'ตัดโอน'}
                   </label>
                   <select
                     aria-label="เลือกประเภทตำแหน่งที่ต้องการตัดโอน"
@@ -673,16 +998,21 @@ export function PositionTransferModal({
                     }
                     className="mt-1.5 h-10 w-full rounded-md border border-[#D1D5DB] bg-white px-3 text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
                   >
-                    {(onlyVacantMode ? (['vacant_teacher'] as const) : POSITION_TYPES_ORDER).map(
-                      (pos) => {
-                        const avail = getAvailableForPosition(fromSchool, pos);
+                    {positionOptionsList.map((pos) => {
+                      if (transferScope === 'inbound_external') {
                         return (
-                          <option key={pos} value={pos} disabled={avail <= 0}>
-                            {TRANSFER_POSITION_LABELS[pos]} (คงเหลือ {formatNumber(avail)} อัตรา)
+                          <option key={pos} value={pos}>
+                            {TRANSFER_POSITION_LABELS[pos]}
                           </option>
                         );
                       }
-                    )}
+                      const avail = getAvailableForPosition(fromSchool, pos);
+                      return (
+                        <option key={pos} value={pos} disabled={avail <= 0}>
+                          {TRANSFER_POSITION_LABELS[pos]} (คงเหลือ {formatNumber(avail)} อัตรา)
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
 
@@ -741,7 +1071,9 @@ export function PositionTransferModal({
               <div className="space-y-2 rounded-md border border-[#E5E7EB] bg-white p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#111827]">
-                    ระบุตำแหน่งเลขที่ที่จะตัดโอน (เชื่อมกับทะเบียนตำแหน่งเลขที่)
+                    {transferScope === 'inbound_external'
+                      ? 'ระบุตำแหน่งเลขที่ / เลขที่จ่ายตรงที่รับโอนเข้า (ไม่บังคับ)'
+                      : 'ระบุตำแหน่งเลขที่ที่จะตัดโอน (เชื่อมกับทะเบียนตำแหน่งเลขที่)'}
                     {selectedPosNos.length > 0 && (
                       <span className="ml-1.5 text-[#1E3A8A]">
                         · เลือกแล้ว {formatNumber(selectedPosNos.length)}/{formatNumber(effectiveQty)} อัตรา
@@ -762,182 +1094,271 @@ export function PositionTransferModal({
                   )}
                 </div>
 
-                {matchingRegisteredPositions.length > 0 ? (
-                  <div className="space-y-1.5">
-                    {matchingRegisteredPositions.length > 5 && (
-                      <input
-                        type="search"
-                        value={posFilterQuery}
-                        onChange={(e) => setPosFilterQuery(e.target.value)}
-                        placeholder="กรองด้วยตำแหน่งเลขที่ จ.18, เลขที่จ่ายตรง 7 หลัก, อันดับ คศ...."
-                        className="h-8 w-full rounded border border-[#D1D5DB] bg-[#F9FAFB] px-2.5 text-xs text-[#111827] focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
-                      />
-                    )}
-                    <div className="max-h-36 overflow-y-auto rounded border border-[#E5E7EB] divide-y divide-[#F3F4F6]">
-                      {filteredRegisteredPositions.map((pos) => {
-                        const existingTx = findOutgoingTransferForItem(outgoingLookup, pos);
-                        const alreadyUsed = Boolean(existingTx);
-                        const checked = selectedPosNos.includes(pos.positionNo);
-                        const disabled =
-                          alreadyUsed ||
-                          (!checked && maxAvailable > 0 && selectedPosNos.length >= maxAvailable);
-                        return (
-                          <label
-                            key={pos.id}
-                            className={`flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs ${
-                              alreadyUsed
-                                ? 'bg-[#F9FAFB] text-[#9CA3AF] cursor-not-allowed'
-                                : checked
-                                  ? 'bg-[#EFF6FF] text-[#1E3A8A] cursor-pointer'
-                                  : 'hover:bg-[#F9FAFB] cursor-pointer text-[#374151]'
-                            }`}
-                          >
-                            <span className="flex items-center gap-2 min-w-0">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                disabled={disabled}
-                                onChange={() => toggleRegisteredPositionNo(pos.positionNo)}
-                                className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
-                              />
-                              <span className="font-mono-num font-semibold shrink-0">
-                                {pos.positionNo}
+                {transferScope !== 'inbound_external' ? (
+                  matchingRegisteredPositions.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {matchingRegisteredPositions.length > 5 && (
+                        <input
+                          type="search"
+                          value={posFilterQuery}
+                          onChange={(e) => setPosFilterQuery(e.target.value)}
+                          placeholder="กรองด้วยตำแหน่งเลขที่ จ.18, เลขที่จ่ายตรง 7 หลัก, อันดับ คศ...."
+                          className="h-8 w-full rounded border border-[#D1D5DB] bg-[#F9FAFB] px-2.5 text-xs text-[#111827] focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+                        />
+                      )}
+                      <div className="max-h-36 overflow-y-auto rounded border border-[#E5E7EB] divide-y divide-[#F3F4F6]">
+                        {filteredRegisteredPositions.map((pos) => {
+                          const existingTx = findOutgoingTransferForItem(outgoingLookup, pos);
+                          const alreadyUsed = Boolean(existingTx);
+                          const checked = selectedPosNos.includes(pos.positionNo);
+                          const disabled =
+                            alreadyUsed ||
+                            (!checked && maxAvailable > 0 && selectedPosNos.length >= maxAvailable);
+                          return (
+                            <label
+                              key={pos.id}
+                              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs ${
+                                alreadyUsed
+                                  ? 'bg-[#F9FAFB] text-[#9CA3AF] cursor-not-allowed'
+                                  : checked
+                                    ? 'bg-[#EFF6FF] text-[#1E3A8A] cursor-pointer'
+                                    : 'hover:bg-[#F9FAFB] cursor-pointer text-[#374151]'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={disabled}
+                                  onChange={() => toggleRegisteredPositionNo(pos.positionNo)}
+                                  className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
+                                />
+                                <span className="font-mono-num font-semibold shrink-0">
+                                  {pos.positionNo}
+                                </span>
+                                {pos.directPayNo && (
+                                  <span className="font-mono-num text-[11px] text-[#4B5563] shrink-0">
+                                    (จ่ายตรง {pos.directPayNo})
+                                  </span>
+                                )}
+                                <span className="truncate text-[#6B7280]">
+                                  {pos.positionTitle}
+                                  {pos.academicRank ? ` · ${pos.academicRank}` : ''}
+                                  {pos.majorSubject ? ` · ${pos.majorSubject}` : ''}
+                                </span>
                               </span>
-                              {pos.directPayNo && (
-                                <span className="font-mono-num text-[11px] text-[#4B5563] shrink-0">
-                                  (จ่ายตรง {pos.directPayNo})
+                              {existingTx && (
+                                <span className="shrink-0 text-[11px] font-medium text-[#B45309]">
+                                  ตัดโอนแล้ว → {existingTx.toSchoolName}
                                 </span>
                               )}
-                              <span className="truncate text-[#6B7280]">
-                                {pos.positionTitle}
-                                {pos.academicRank ? ` · ${pos.academicRank}` : ''}
-                                {pos.majorSubject ? ` · ${pos.majorSubject}` : ''}
-                              </span>
-                            </span>
-                            {existingTx && (
-                              <span className="shrink-0 text-[11px] font-medium text-[#B45309]">
-                                ตัดโอนแล้ว → {existingTx.toSchoolName}
-                              </span>
-                            )}
-                          </label>
-                        );
-                      })}
+                            </label>
+                          );
+                        })}
+                      </div>
+                      {availableRegisteredCount > 0 &&
+                        selectedPosNos.length !== effectiveQty && (
+                          <p className="text-[11px] text-[#B45309]">
+                            แนะนำ: เลือกตำแหน่งเลขที่ด้านบนให้ตรงกับจำนวน {formatNumber(effectiveQty)} อัตรา (เลือกแล้ว {formatNumber(selectedPosNos.length)} เลขที่) เพื่อให้อ้างอิงตรงกันทั้งสองหน้า
+                          </p>
+                        )}
                     </div>
-                    {availableRegisteredCount > 0 &&
-                      selectedPosNos.length !== effectiveQty && (
-                        <p className="text-[11px] text-[#B45309]">
-                          แนะนำ: เลือกตำแหน่งเลขที่ด้านบนให้ตรงกับจำนวน {formatNumber(effectiveQty)} อัตรา (เลือกแล้ว {formatNumber(selectedPosNos.length)} เลขที่) เพื่อให้อ้างอิงตรงกันทั้งสองหน้า
-                        </p>
-                      )}
-                  </div>
+                  ) : (
+                    <p className="text-[11px] text-[#6B7280]">
+                      โรงเรียนต้นทางยังไม่ได้บันทึกตำแหน่งเลขที่หมวด &ldquo;{TRANSFER_POSITION_LABELS[positionType]}&rdquo; (สามารถพิมพ์ตำแหน่งเลขที่ด้านล่าง หรือไปเพิ่มในหน้าตำแหน่งเลขที่ได้)
+                    </p>
+                  )
                 ) : (
-                  <p className="text-[11px] text-[#6B7280]">
-                    โรงเรียนต้นทางยังไม่ได้บันทึกตำแหน่งเลขที่หมวด &ldquo;{TRANSFER_POSITION_LABELS[positionType]}&rdquo; (สามารถพิมพ์ตำแหน่งเลขที่ด้านล่าง หรือไปเพิ่มในหน้าตำแหน่งเลขที่ได้)
+                  <p className="text-[11px] text-[#047857]">
+                    หากทราบตำแหน่งเลขที่ที่ได้รับโอนมาจากเขตอื่น สามารถกรอกด้านล่างเพื่อให้ระบบแสดงผลและเพิ่มเข้าทะเบียนตำแหน่งเลขที่ของโรงเรียนปลายทางอัตโนมัติ
                   </p>
                 )}
 
-                <input
-                  type="text"
-                  value={customPosNosInput}
-                  onChange={(e) => setCustomPosNosInput(e.target.value)}
-                  placeholder="หรือพิมพ์ตำแหน่งเลขที่เพิ่มเติม (คั่นด้วย , เช่น 46499, 46501)"
-                  className="h-8 w-full rounded border border-[#D1D5DB] bg-[#F9FAFB] px-2.5 font-mono-num text-xs text-[#111827] placeholder:font-sans focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
-                />
-              </div>
-
-              {/* 3. Destination School */}
-              <div className="space-y-2 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="text-sm font-semibold text-[#111827]">
-                    3. โรงเรียนปลายทาง (ผู้รับโอนเข้า)
-                  </label>
-                  <div className="relative w-full sm:w-52">
-                    <Search
-                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]"
-                      aria-hidden="true"
-                    />
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    value={customPosNosInput}
+                    onChange={(e) => setCustomPosNosInput(e.target.value)}
+                    placeholder={
+                      transferScope === 'inbound_external'
+                        ? 'ตำแหน่งเลขที่ จ.18 (คั่นด้วย , เช่น 51204)'
+                        : 'หรือพิมพ์ตำแหน่งเลขที่เพิ่มเติม (คั่นด้วย ,)'
+                    }
+                    className="h-8 w-full rounded border border-[#D1D5DB] bg-[#F9FAFB] px-2.5 font-mono-num text-xs text-[#111827] placeholder:font-sans focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+                  />
+                  {transferScope === 'inbound_external' && (
                     <input
-                      type="search"
-                      value={toSearch}
-                      onChange={(e) => setToSearch(e.target.value)}
-                      placeholder="ค้นหาปลายทาง..."
-                      className="h-8 w-full rounded border border-[#D1D5DB] bg-white pl-8 pr-2 text-xs text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                      type="text"
+                      value={customDirectPayInput}
+                      onChange={(e) => setCustomDirectPayInput(e.target.value)}
+                      placeholder="เลขที่จ่ายตรง 7 หลัก (ถ้ามี, คั่นด้วย ,)"
+                      className="h-8 w-full rounded border border-[#D1D5DB] bg-[#F9FAFB] px-2.5 font-mono-num text-xs text-[#111827] placeholder:font-sans focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
                     />
-                  </div>
+                  )}
                 </div>
 
-                <select
-                  aria-label="เลือกโรงเรียนปลายทาง"
-                  value={toCode}
-                  onChange={(e) => setToCode(e.target.value)}
-                  className="h-10 w-full rounded-md border border-[#D1D5DB] bg-white px-3 text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
-                >
-                  {deficitDestinations.length > 0 && (
-                    <optgroup
-                      label={`โรงเรียนที่ต่ำกว่าเกณฑ์ / ขาดแคลน (${deficitDestinations.length} แห่ง)`}
-                    >
-                      {deficitDestinations.map((s) => (
-                        <option key={s.schoolCode} value={s.schoolCode}>
-                          {s.seqNo}. {s.schoolName} · ครู {formatSigned(s.diffTeacher)} · บริหาร{' '}
-                          {formatSigned(s.diffAdmin)} · สภาพจริง {formatSigned(s.realityTotal)} · อ.
-                          {s.district}
-                        </option>
-                      ))}
-                    </optgroup>
+                {transferScope === 'inbound_external' &&
+                  onRegisterInboundPositions &&
+                  parsedManualNosCount > 0 && (
+                    <label className="flex items-center gap-2 pt-1 text-xs text-[#065F46] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoRegisterInbound}
+                        onChange={(e) => setAutoRegisterInbound(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-[#6EE7B7] text-[#0F766E]"
+                      />
+                      <span>
+                        เพิ่มตำแหน่งเลขที่นี้ ({parsedManualNosCount} เลขที่) เข้าหน้าทะเบียน &ldquo;ตำแหน่งเลขที่&rdquo; ของโรงเรียนปลายทางอัตโนมัติ
+                      </span>
+                    </label>
                   )}
-                  {otherDestinations.length > 0 && (
-                    <optgroup label={`โรงเรียนอื่น ๆ (${otherDestinations.length} แห่ง)`}>
-                      {otherDestinations.map((s) => (
-                        <option key={s.schoolCode} value={s.schoolCode}>
-                          {s.seqNo}. {s.schoolName} · ครู {formatSigned(s.diffTeacher)} · สภาพจริง{' '}
-                          {formatSigned(s.realityTotal)} · อ.{s.district}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
-
-                {toSchool && (
-                  <p className="text-xs text-[#4B5563] tabular-nums">
-                    สถานะปัจจุบัน: ขาด/เกินครู{' '}
-                    <span
-                      className={
-                        toSchool.diffTeacher < 0
-                          ? 'font-semibold text-[#B91C1C]'
-                          : toSchool.diffTeacher > 0
-                            ? 'font-semibold text-[#0F766E]'
-                            : 'font-semibold text-[#374151]'
-                      }
-                    >
-                      {formatSigned(toSchool.diffTeacher)}
-                    </span>{' '}
-                    (ครอง {formatNumber(toSchool.actualTeacher)} · ว่าง{' '}
-                    {formatNumber(toSchool.vacantTeacher)}) · นักเรียน{' '}
-                    {formatNumber(toSchool.studentsCount)} คน · {formatNumber(toSchool.classroomsCount)}{' '}
-                    ห้อง
-                  </p>
-                )}
               </div>
 
+              {/* 3. Destination (School in district OR External District) */}
+              {transferScope === 'outbound_external' ? (
+                <div className="space-y-2.5 rounded-md border border-[#FDE68A] bg-[#FFFBEB]/60 p-4">
+                  <label
+                    htmlFor="external-to-input"
+                    className="flex items-center gap-1.5 text-sm font-semibold text-[#92400E]"
+                  >
+                    <Globe className="h-4 w-4" aria-hidden="true" />
+                    <span>3. ปลายทางนอกเขตพื้นที่ (เขตพื้นที่ / หน่วยงานผู้รับโอน)</span>
+                  </label>
+                  <input
+                    id="external-to-input"
+                    type="text"
+                    maxLength={140}
+                    value={externalDistrictName}
+                    onChange={(e) => setExternalDistrictName(e.target.value)}
+                    placeholder="ระบุชื่อ สพท. หรือโรงเรียนปลายทางนอกเขต (เช่น สพป.เชียงใหม่ เขต 1)"
+                    className="h-10 w-full rounded-md border border-[#FCD34D] bg-white px-3 text-sm text-[#111827] focus:border-[#B45309] focus:outline-none"
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-[#B45309]">เลือกด่วน:</span>
+                    {QUICK_EXTERNAL_DISTRICTS.map((preset) => (
+                      <button
+                        key={`out-ext-${preset}`}
+                        type="button"
+                        onClick={() => setExternalDistrictName(preset)}
+                        className="rounded border border-[#FDE68A] bg-white px-2 py-0.5 text-[11px] text-[#92400E] hover:bg-[#FEF3C7]/60"
+                      >
+                        + {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-sm font-semibold text-[#111827]">
+                      3. โรงเรียนปลายทางในเขต (ผู้รับโอนเข้า)
+                    </label>
+                    <div className="relative w-full sm:w-52">
+                      <Search
+                        className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={toSearch}
+                        onChange={(e) => setToSearch(e.target.value)}
+                        placeholder="ค้นหาปลายทาง..."
+                        className="h-8 w-full rounded border border-[#D1D5DB] bg-white pl-8 pr-2 text-xs text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <select
+                    aria-label="เลือกโรงเรียนปลายทาง"
+                    value={toCode}
+                    onChange={(e) => setToCode(e.target.value)}
+                    className="h-10 w-full rounded-md border border-[#D1D5DB] bg-white px-3 text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                  >
+                    {deficitDestinations.length > 0 && (
+                      <optgroup
+                        label={`โรงเรียนที่ต่ำกว่าเกณฑ์ / ขาดแคลน (${deficitDestinations.length} แห่ง)`}
+                      >
+                        {deficitDestinations.map((s) => (
+                          <option key={s.schoolCode} value={s.schoolCode}>
+                            {s.seqNo}. {s.schoolName} · ครู {formatSigned(s.diffTeacher)} · บริหาร{' '}
+                            {formatSigned(s.diffAdmin)} · สภาพจริง {formatSigned(s.realityTotal)} · อ.
+                            {s.district}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {otherDestinations.length > 0 && (
+                      <optgroup label={`โรงเรียนอื่น ๆ (${otherDestinations.length} แห่ง)`}>
+                        {otherDestinations.map((s) => (
+                          <option key={s.schoolCode} value={s.schoolCode}>
+                            {s.seqNo}. {s.schoolName} · ครู {formatSigned(s.diffTeacher)} · สภาพจริง{' '}
+                            {formatSigned(s.realityTotal)} · อ.{s.district}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+
+                  {toSchool && (
+                    <p className="text-xs text-[#4B5563] tabular-nums">
+                      สถานะปัจจุบัน: ขาด/เกินครู{' '}
+                      <span
+                        className={
+                          toSchool.diffTeacher < 0
+                            ? 'font-semibold text-[#B91C1C]'
+                            : toSchool.diffTeacher > 0
+                              ? 'font-semibold text-[#0F766E]'
+                              : 'font-semibold text-[#374151]'
+                        }
+                      >
+                        {formatSigned(toSchool.diffTeacher)}
+                      </span>{' '}
+                      (ครอง {formatNumber(toSchool.actualTeacher)} · ว่าง{' '}
+                      {formatNumber(toSchool.vacantTeacher)}) · บริหาร{' '}
+                      <span className="font-semibold">{formatSigned(toSchool.diffAdmin)}</span> · นักเรียน{' '}
+                      {formatNumber(toSchool.studentsCount)} คน · {formatNumber(toSchool.classroomsCount)}{' '}
+                      ห้อง
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* Impact Preview */}
-              {preview && fromSchool && toSchool && (
+              {preview && (
                 <div className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF]/60 px-4 py-3 text-xs">
                   <p className="font-semibold text-[#1E3A8A]">
-                    ผลลัพธ์หลังตัดโอน {TRANSFER_POSITION_LABELS[positionType]} จำนวน{' '}
-                    {formatNumber(effectiveQty)} อัตรา ({preview.metricLabel})
+                    ผลลัพธ์หลัง{transferScope === 'inbound_external' ? 'รับโอน' : 'ตัดโอน'}{' '}
+                    {TRANSFER_POSITION_LABELS[positionType]} จำนวน {formatNumber(effectiveQty)} อัตรา (
+                    {preview.metricLabel})
                   </p>
                   <div className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-2 tabular-nums">
                     <div className="text-[#374151]">
-                      ต้นทาง <span className="font-medium">{fromSchool.schoolName}</span>:{' '}
-                      <span className="font-mono-num font-semibold">
-                        {formatSigned(preview.fromBefore)} → {formatSigned(preview.fromAfter)}
+                      ต้นทาง{' '}
+                      <span className="font-medium">
+                        {fromSchool ? fromSchool.schoolName : cleanExternalName}
                       </span>
+                      :{' '}
+                      {preview.fromBefore !== null && preview.fromAfter !== null ? (
+                        <span className="font-mono-num font-semibold">
+                          {formatSigned(preview.fromBefore)} → {formatSigned(preview.fromAfter)}
+                        </span>
+                      ) : (
+                        <span className="text-[#047857] font-medium">(จากนอกเขตพื้นที่)</span>
+                      )}
                     </div>
                     <div className="text-[#374151]">
-                      ปลายทาง <span className="font-medium">{toSchool.schoolName}</span>:{' '}
-                      <span className="font-mono-num font-semibold text-[#0F766E]">
-                        {formatSigned(preview.toBefore)} → {formatSigned(preview.toAfter)}
+                      ปลายทาง{' '}
+                      <span className="font-medium">
+                        {toSchool ? toSchool.schoolName : cleanExternalName}
                       </span>
+                      :{' '}
+                      {preview.toBefore !== null && preview.toAfter !== null ? (
+                        <span className="font-mono-num font-semibold text-[#0F766E]">
+                          {formatSigned(preview.toBefore)} → {formatSigned(preview.toAfter)}
+                        </span>
+                      ) : (
+                        <span className="text-[#B45309] font-medium">(ไปนอกเขตพื้นที่)</span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -971,7 +1392,7 @@ export function PositionTransferModal({
                   maxLength={500}
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="ระบุเหตุผล มติที่ประชุม หรือหมายเหตุประกอบการตัดโอน (จะแสดงในคอลัมน์หมายเหตุของทั้ง 2 โรงเรียนและ Excel)..."
+                  placeholder="ระบุเหตุผล มติที่ประชุม หรือหมายเหตุประกอบการตัดโอน (จะแสดงในคอลัมน์หมายเหตุของตารางและ Excel)..."
                   className="mt-1.5 w-full rounded-md border border-[#D1D5DB] bg-white px-3 py-2 text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#1E3A8A] focus:outline-none"
                 />
               </div>
@@ -991,7 +1412,13 @@ export function PositionTransferModal({
                     className="inline-flex h-10 items-center gap-1.5 rounded-md bg-[#1E3A8A] px-5 text-sm font-medium text-white transition-colors hover:bg-[#1E40AF] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
-                    <span>ยืนยันตัดโอนย้ายตำแหน่ง</span>
+                    <span>
+                      {transferScope === 'inbound_external'
+                        ? 'ยืนยันรับโอนจากเขตอื่น'
+                        : transferScope === 'outbound_external'
+                          ? 'ยืนยันโอนไปเขตอื่น'
+                          : 'ยืนยันตัดโอนย้ายตำแหน่ง'}
+                    </span>
                   </button>
                 ) : (
                   <button
@@ -1057,20 +1484,35 @@ export function PositionTransferModal({
                     ยังไม่มีรายการตัดโอนตำแหน่งในงวดนี้
                   </p>
                   <p className="mt-1 max-w-xs text-xs text-[#6B7280]">
-                    เลือกโรงเรียนต้นทางที่เกินเกณฑ์ ประเภทตำแหน่ง และโรงเรียนปลายทางด้านซ้าย เพื่อจำลองการตัดโอนและบันทึกหมายเหตุ
+                    เลือกตัดโอนภายในเขต รับโอนจากเขตอื่น หรือโอนไปเขตอื่นด้านซ้าย เพื่อจำลองและบันทึกมติ
                   </p>
                 </div>
               ) : (
                 <ul className="divide-y divide-[#E5E7EB] overflow-y-auto max-h-[56vh]">
                   {[...transfers].reverse().map((t) => {
                     const isEditingNote = editingNoteId === t.id;
+                    const scope = resolveTransferScope(t);
                     return (
                       <li key={t.id} className="py-3.5 text-xs space-y-1.5">
                         <div className="flex items-start justify-between gap-2">
-                          <div className="font-semibold text-[#111827] leading-snug">
-                            <span>{t.fromSchoolName}</span>
-                            <span className="mx-1.5 text-[#1E3A8A]">→</span>
-                            <span className="text-[#0F766E]">{t.toSchoolName}</span>
+                          <div className="space-y-1">
+                            {scope === 'inbound_external' && (
+                              <span className="inline-flex items-center gap-1 rounded border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-semibold text-[#065F46]">
+                                <ArrowDownLeft className="h-3 w-3" aria-hidden="true" />
+                                รับโอนจากเขตอื่น
+                              </span>
+                            )}
+                            {scope === 'outbound_external' && (
+                              <span className="inline-flex items-center gap-1 rounded border border-[#FDE68A] bg-[#FFFBEB] px-1.5 py-0.5 text-[10px] font-semibold text-[#92400E]">
+                                <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                                โอนไปเขตอื่น
+                              </span>
+                            )}
+                            <div className="font-semibold text-[#111827] leading-snug">
+                              <span>{t.fromSchoolName}</span>
+                              <span className="mx-1.5 text-[#1E3A8A]">→</span>
+                              <span className="text-[#0F766E]">{t.toSchoolName}</span>
+                            </div>
                           </div>
                           {isStaffAuthenticated && (
                             <button

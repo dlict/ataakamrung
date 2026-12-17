@@ -4,8 +4,14 @@ import {
   isBranchSchool,
 } from './branchGrouping';
 
+export type TransferScope = 'internal' | 'inbound_external' | 'outbound_external';
+
+export const EXTERNAL_DISTRICT_CODE = 'EXTERNAL_DISTRICT';
+
 export type TransferPositionType =
   | 'vacant_teacher'
+  | 'vacant_deputy'
+  | 'vacant_director'
   | 'actual_teacher'
   | 'royal_decree_teacher'
   | 'contract_teacher'
@@ -14,6 +20,8 @@ export type TransferPositionType =
 
 export const TRANSFER_POSITION_LABELS: Record<TransferPositionType, string> = {
   vacant_teacher: 'ครู (ว่าง จ.18)',
+  vacant_deputy: 'รอง ผอ. (ว่าง จ.18)',
+  vacant_director: 'ผอ. (ว่าง จ.18)',
   actual_teacher: 'ครู (ครอง)',
   royal_decree_teacher: 'พรก.',
   contract_teacher: 'อัตราจ้าง',
@@ -23,6 +31,8 @@ export const TRANSFER_POSITION_LABELS: Record<TransferPositionType, string> = {
 
 export interface PositionTransfer {
   id: string;
+  transferScope?: TransferScope;
+  externalDistrictName?: string;
   fromSchoolCode: string;
   fromSchoolName: string;
   toSchoolCode: string;
@@ -37,7 +47,9 @@ export interface PositionTransfer {
 
 export interface SchoolTransferAdjustment {
   actual_director: number;
+  vacant_director: number;
   actual_deputy: number;
+  vacant_deputy: number;
   actual_teacher: number;
   vacant_teacher: number;
   royal_decree_teacher: number;
@@ -154,7 +166,9 @@ export function buildTransferAdjustmentsMap(
     if (!entry) {
       entry = {
         actual_director: 0,
+        vacant_director: 0,
         actual_deputy: 0,
+        vacant_deputy: 0,
         actual_teacher: 0,
         vacant_teacher: 0,
         royal_decree_teacher: 0,
@@ -170,9 +184,36 @@ export function buildTransferAdjustmentsMap(
   };
 
   for (const t of transfers) {
-    if (!t.fromSchoolCode || !t.toSchoolCode || t.fromSchoolCode === t.toSchoolCode) continue;
     const qty = Math.max(0, Math.round(t.quantity));
     if (qty <= 0) continue;
+
+    const scope: TransferScope =
+      t.transferScope ??
+      (t.fromSchoolCode === EXTERNAL_DISTRICT_CODE
+        ? 'inbound_external'
+        : t.toSchoolCode === EXTERNAL_DISTRICT_CODE
+          ? 'outbound_external'
+          : 'internal');
+
+    if (scope === 'inbound_external') {
+      if (!t.toSchoolCode || t.toSchoolCode === EXTERNAL_DISTRICT_CODE) continue;
+      const to = ensure(t.toSchoolCode);
+      to[t.positionType] += qty;
+      to.inCount += qty;
+      to.incoming.push(t);
+      continue;
+    }
+
+    if (scope === 'outbound_external') {
+      if (!t.fromSchoolCode || t.fromSchoolCode === EXTERNAL_DISTRICT_CODE) continue;
+      const from = ensure(t.fromSchoolCode);
+      from[t.positionType] -= qty;
+      from.outCount += qty;
+      from.outgoing.push(t);
+      continue;
+    }
+
+    if (!t.fromSchoolCode || !t.toSchoolCode || t.fromSchoolCode === t.toSchoolCode) continue;
 
     const from = ensure(t.fromSchoolCode);
     from[t.positionType] -= qty;
@@ -199,12 +240,16 @@ export function computeOverallSchool(
 ): ComputedOverallSchool {
   const defaultVacantDirector = Math.max(0, r.j18_paid_director - r.actual_director);
   const baseActualDirector = override?.actual_director ?? r.actual_director;
-  const vacantDirector =
+  const baseVacantDirector =
     override?.actual_director !== undefined
       ? baseActualDirector >= r.actual_director
         ? Math.max(0, defaultVacantDirector - (baseActualDirector - r.actual_director))
         : defaultVacantDirector
       : defaultVacantDirector;
+  const vacantDirector = Math.max(
+    0,
+    baseVacantDirector + (transferAdj?.vacant_director ?? 0)
+  );
   const actualDirector = Math.max(
     0,
     baseActualDirector + (transferAdj?.actual_director ?? 0)
@@ -212,12 +257,16 @@ export function computeOverallSchool(
 
   const defaultVacantDeputy = Math.max(0, r.j18_paid_deputy - r.actual_deputy);
   const baseActualDeputy = override?.actual_deputy ?? r.actual_deputy;
-  const vacantDeputy =
+  const baseVacantDeputy =
     override?.actual_deputy !== undefined
       ? baseActualDeputy >= r.actual_deputy
         ? Math.max(0, defaultVacantDeputy - (baseActualDeputy - r.actual_deputy))
         : defaultVacantDeputy
       : defaultVacantDeputy;
+  const vacantDeputy = Math.max(
+    0,
+    baseVacantDeputy + (transferAdj?.vacant_deputy ?? 0)
+  );
   const actualDeputy = Math.max(
     0,
     baseActualDeputy + (transferAdj?.actual_deputy ?? 0)

@@ -33,6 +33,7 @@ import {
 import {
   buildTransferAdjustmentsMap,
   computeOverallSchool,
+  EXTERNAL_DISTRICT_CODE,
   TRANSFER_POSITION_LABELS,
   type PositionTransfer,
 } from '../utils/overallStaffingModel';
@@ -810,25 +811,38 @@ export function OverviewView({
                 {transferInsights.routes.map(({ transfer: t, fromRec, toRec, fromPost, toPost }) => (
                   <tr key={t.id} className="align-top transition-colors hover:bg-[#F9FAFB]">
                     <td className="py-3 pl-6 pr-3">
-                      <button
-                        type="button"
-                        onClick={() => fromRec && onSelectSchool(fromRec)}
-                        disabled={!fromRec}
-                        className="text-left font-semibold text-[#B91C1C] hover:underline disabled:no-underline"
-                      >
-                        {t.fromSchoolName}
-                      </button>
-                      {fromRec && fromPost && (
-                        <div className="mt-0.5 font-mono-num text-xs text-[#6B7280]">
-                          อ.{fromRec.district} · ดุลครู{' '}
-                          <span className={getDiffToneClass(fromRec.diff_teacher)}>
-                            {formatSigned(fromRec.diff_teacher)}
-                          </span>{' '}
-                          ➔{' '}
-                          <span className={`font-semibold ${getDiffToneClass(fromPost.diffTeacher)}`}>
-                            {formatSigned(fromPost.diffTeacher)}
+                      {t.fromSchoolCode === EXTERNAL_DISTRICT_CODE ? (
+                        <div>
+                          <span className="inline-block rounded border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-semibold text-[#065F46]">
+                            รับโอนจากเขตอื่น
                           </span>
+                          <div className="mt-0.5 font-semibold text-[#065F46]">
+                            {t.fromSchoolName}
+                          </div>
                         </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => fromRec && onSelectSchool(fromRec)}
+                            disabled={!fromRec}
+                            className="text-left font-semibold text-[#B91C1C] hover:underline disabled:no-underline"
+                          >
+                            {t.fromSchoolName}
+                          </button>
+                          {fromRec && fromPost && (
+                            <div className="mt-0.5 font-mono-num text-xs text-[#6B7280]">
+                              อ.{fromRec.district} · ดุลครู{' '}
+                              <span className={getDiffToneClass(fromRec.diff_teacher)}>
+                                {formatSigned(fromRec.diff_teacher)}
+                              </span>{' '}
+                              ➔{' '}
+                              <span className={`font-semibold ${getDiffToneClass(fromPost.diffTeacher)}`}>
+                                {formatSigned(fromPost.diffTeacher)}
+                              </span>
+                            </div>
+                          )}
+                        </>
                       )}
                     </td>
                     <td className="px-3 py-3">
@@ -850,25 +864,38 @@ export function OverviewView({
                       )}
                     </td>
                     <td className="px-3 py-3">
-                      <button
-                        type="button"
-                        onClick={() => toRec && onSelectSchool(toRec)}
-                        disabled={!toRec}
-                        className="text-left font-semibold text-[#15803D] hover:underline disabled:no-underline"
-                      >
-                        {t.toSchoolName}
-                      </button>
-                      {toRec && toPost && (
-                        <div className="mt-0.5 font-mono-num text-xs text-[#6B7280]">
-                          อ.{toRec.district} · ดุลครู{' '}
-                          <span className={getDiffToneClass(toRec.diff_teacher)}>
-                            {formatSigned(toRec.diff_teacher)}
-                          </span>{' '}
-                          ➔{' '}
-                          <span className={`font-semibold ${getDiffToneClass(toPost.diffTeacher)}`}>
-                            {formatSigned(toPost.diffTeacher)}
+                      {t.toSchoolCode === EXTERNAL_DISTRICT_CODE ? (
+                        <div>
+                          <span className="inline-block rounded border border-[#FDE68A] bg-[#FFFBEB] px-1.5 py-0.5 text-[10px] font-semibold text-[#92400E]">
+                            โอนไปเขตอื่น
                           </span>
+                          <div className="mt-0.5 font-semibold text-[#92400E]">
+                            {t.toSchoolName}
+                          </div>
                         </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => toRec && onSelectSchool(toRec)}
+                            disabled={!toRec}
+                            className="text-left font-semibold text-[#15803D] hover:underline disabled:no-underline"
+                          >
+                            {t.toSchoolName}
+                          </button>
+                          {toRec && toPost && (
+                            <div className="mt-0.5 font-mono-num text-xs text-[#6B7280]">
+                              อ.{toRec.district} · ดุลครู{' '}
+                              <span className={getDiffToneClass(toRec.diff_teacher)}>
+                                {formatSigned(toRec.diff_teacher)}
+                              </span>{' '}
+                              ➔{' '}
+                              <span className={`font-semibold ${getDiffToneClass(toPost.diffTeacher)}`}>
+                                {formatSigned(toPost.diffTeacher)}
+                              </span>
+                            </div>
+                          )}
+                        </>
                       )}
                     </td>
                     <td className="py-3 pl-3 pr-6 text-xs text-[#4B5563]">

@@ -1,3 +1,5 @@
+import type { PositionTransfer } from '../utils/overallStaffingModel';
+
 export const THAI_MONTHS = [
   { value: 1, label: 'มกราคม', short: 'ม.ค.' },
   { value: 2, label: 'กุมภาพันธ์', short: 'ก.พ.' },
@@ -240,6 +242,7 @@ export interface SupabaseStatus {
   tablesReady: boolean;
   studentBreakdownReady?: boolean;
   overallStateReady?: boolean;
+  meetingRoundsReady?: boolean;
   activityLogReady?: boolean;
   workloadStateReady?: boolean;
   positionNumbersReady?: boolean;
@@ -256,6 +259,36 @@ export interface SupabaseStatus {
     errorCode?: string;
     errorDetail?: string;
   };
+}
+
+export interface OverallMeetingRoundTotals {
+  schoolsCount: number;
+  studentsCount: number;
+  diffAdmin: number;
+  diffTeacher: number;
+  realityTotal: number;
+  transfersCount: number;
+  transfersSeats: number;
+  specialAreaSchoolsCount: number;
+}
+
+export interface OverallMeetingRoundSummary {
+  id: string;
+  period_id: string;
+  round_no: number;
+  round_title: string;
+  meeting_date: string;
+  summary_note: string;
+  totals_summary: Partial<OverallMeetingRoundTotals>;
+  is_locked: boolean;
+  created_at: string;
+}
+
+export interface OverallMeetingRoundDetail extends OverallMeetingRoundSummary {
+  sim_overrides: Record<string, Record<string, number>>;
+  ui_settings: Record<string, unknown>;
+  transfers: PositionTransfer[];
+  special_areas: Record<string, string[]>;
 }
 
 export interface ActivityLogEntry {

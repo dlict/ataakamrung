@@ -247,3 +247,28 @@ create index if not exists idx_position_numbers_unit_type on public.school_posit
 alter table public.school_position_numbers enable row level security;
 grant select, insert, update, delete on table public.school_position_numbers to service_role;
 revoke all on table public.school_position_numbers from anon;
+
+-- Transparent Round-by-Round Meeting Snapshots (บันทึกรอบพิจารณาอัตรากำลังเพื่อตรวจสอบย้อนหลัง)
+create table if not exists public.overall_meeting_rounds (
+  id uuid primary key default gen_random_uuid(),
+  period_id uuid not null references public.report_periods(id) on delete cascade,
+  round_no integer not null default 1,
+  round_title text not null,
+  meeting_date text not null default '',
+  summary_note text not null default '',
+  sim_overrides jsonb not null default '{}'::jsonb,
+  ui_settings jsonb not null default '{}'::jsonb,
+  transfers jsonb not null default '[]'::jsonb,
+  special_areas jsonb not null default '{}'::jsonb,
+  totals_summary jsonb not null default '{}'::jsonb,
+  is_locked boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_overall_meeting_rounds_period_id on public.overall_meeting_rounds(period_id, round_no desc);
+create index if not exists idx_overall_meeting_rounds_created_at on public.overall_meeting_rounds(created_at desc);
+
+alter table public.overall_meeting_rounds enable row level security;
+grant select, insert, update, delete on table public.overall_meeting_rounds to service_role;
+revoke all on table public.overall_meeting_rounds from anon;
+

@@ -1,5 +1,8 @@
 import type { SchoolStaffingRecord } from '../types/staffing';
-import type { TransferPositionType } from './overallStaffingModel';
+import {
+  EXTERNAL_DISTRICT_CODE,
+  type TransferPositionType,
+} from './overallStaffingModel';
 
 export type PositionUnitType = 'school' | 'district_office';
 
@@ -136,9 +139,9 @@ export function mapPositionItemToTransferType(
   if (item.unitType === 'district_office') return null;
   switch (item.category) {
     case 'director':
-      return 'actual_director';
+      return item.status === 'vacant' ? 'vacant_director' : 'actual_director';
     case 'deputy':
-      return 'actual_deputy';
+      return item.status === 'vacant' ? 'vacant_deputy' : 'actual_deputy';
     case 'teacher':
       return item.status === 'vacant' ? 'vacant_teacher' : 'actual_teacher';
     case 'royal_decree':
@@ -156,10 +159,14 @@ export function doesPositionMatchTransferType(
 ): boolean {
   if (item.unitType === 'district_office') return false;
   switch (transferType) {
+    case 'vacant_director':
+      return item.category === 'director' && item.status === 'vacant';
     case 'actual_director':
-      return item.category === 'director';
+      return item.category === 'director' && item.status === 'occupied';
+    case 'vacant_deputy':
+      return item.category === 'deputy' && item.status === 'vacant';
     case 'actual_deputy':
-      return item.category === 'deputy';
+      return item.category === 'deputy' && item.status === 'occupied';
     case 'vacant_teacher':
       return item.category === 'teacher' && item.status === 'vacant';
     case 'actual_teacher':
@@ -674,6 +681,7 @@ export function buildOutgoingTransferLookup<
 >(transfers: readonly T[]): Map<string, T> {
   const map = new Map<string, T>();
   for (const t of transfers) {
+    if (!t.fromSchoolCode || t.fromSchoolCode === EXTERNAL_DISTRICT_CODE) continue;
     for (const posNo of t.positionNumbers ?? []) {
       const clean = posNo.trim();
       if (clean) {

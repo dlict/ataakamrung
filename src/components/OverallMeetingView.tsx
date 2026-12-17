@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  Archive,
   ArrowDown,
   ArrowDownUp,
   ArrowRight,
@@ -8,12 +9,14 @@ import {
   ChevronDown,
   ChevronUp,
   Columns3,
-  Database,
   Edit3,
+  Eye,
   FileSpreadsheet,
   Hash,
   History,
   ListOrdered,
+  Lock,
+  MapPin,
   Maximize2,
   Minimize2,
   Minus,
@@ -26,6 +29,7 @@ import {
 } from 'lucide-react';
 import type {
   CriteriaStatusFilter,
+  OverallMeetingRoundDetail,
   ReportPeriod,
   SchoolStaffingRecord,
   SupabaseStatus,
@@ -42,6 +46,7 @@ import { exportOverallStaffingExcel } from '../utils/overallExcelExport';
 import {
   buildTransferAdjustmentsMap,
   computeOverallSchool,
+  EXTERNAL_DISTRICT_CODE,
   flattenOverallUnitsToDisplayRows,
   getUnitDisplayItem,
   groupOverallSchools,
@@ -52,7 +57,12 @@ import {
 } from '../utils/overallStaffingModel';
 import type { SchoolPositionItem } from '../utils/positionNumbersModel';
 import { ActivityLogDrawer } from './ActivityLogDrawer';
-import { PositionTransferModal } from './PositionTransferModal';
+import { MeetingRoundsModal } from './MeetingRoundsModal';
+import {
+  PositionTransferModal,
+  type InboundRegisterPositionsPayload,
+} from './PositionTransferModal';
+import { SpecialAreaModal } from './SpecialAreaModal';
 
 interface OverallMeetingViewProps {
   records: SchoolStaffingRecord[];
@@ -71,6 +81,7 @@ interface OverallMeetingViewProps {
   positionNumbers?: SchoolPositionItem[];
   transfers: PositionTransfer[];
   onTransfersChange: (next: PositionTransfer[]) => void;
+  onRegisterInboundPositions?: (payload: InboundRegisterPositionsPayload) => void;
   onOpenPositionRegistry?: () => void;
   supabaseStatus?: SupabaseStatus | null;
   onOpenSetup?: () => void;
@@ -215,6 +226,7 @@ const DEFAULT_COL_WIDTHS: Record<string, number> = {
   crit73: 80,
   diffSup: 90,
   reality: 124,
+  specialArea: 220,
   note: 230,
 };
 
@@ -332,6 +344,7 @@ export function OverallMeetingView({
   positionNumbers = [],
   transfers,
   onTransfersChange,
+  onRegisterInboundPositions,
   onOpenPositionRegistry,
   supabaseStatus = null,
   onOpenSetup,
@@ -363,6 +376,15 @@ export function OverallMeetingView({
   const [expandedMainCodes, setExpandedMainCodes] = useState<Set<string>>(() => new Set());
   const [simOverrides, setSimOverrides] = useState<Record<string, OverallSimulationOverride>>({});
   const [schoolNotes, setSchoolNotes] = useState<Record<string, string>>({});
+  const [specialAreas, setSpecialAreas] = useState<Record<string, string[]>>({});
+  const [showSpecialAreaCol, setShowSpecialAreaCol] = useState(false);
+  const [specialAreaModalTarget, setSpecialAreaModalTarget] = useState<{
+    schoolCode: string;
+    schoolName: string;
+  } | null>(null);
+  const [isRoundsOpen, setIsRoundsOpen] = useState(false);
+  const [roundsCount, setRoundsCount] = useState<number>(0);
+  const [activeRoundPreview, setActiveRoundPreview] = useState<OverallMeetingRoundDetail | null>(null);
   const [editingCell, setEditingCell] = useState<{
     schoolCode: string;
     field: EditableField;
@@ -466,10 +488,13 @@ export function OverallMeetingView({
     let cancelled = false;
     hydratedPeriodRef.current = null;
     hasStateEditsRef.current = false;
+    setActiveRoundPreview(null);
     setEditingCell(null);
     setEditingNoteCell(null);
     setSimOverrides({});
     setSchoolNotes({});
+    setSpecialAreas({});
+    setShowSpecialAreaCol(false);
 
     async function loadOverallState() {
       try {
@@ -496,6 +521,8 @@ export function OverallMeetingView({
             colWidths?: Record<string, number>;
             transfers?: PositionTransfer[];
             schoolNotes?: Record<string, string>;
+            specialAreas?: Record<string, string[]>;
+            showSpecialAreaCol?: boolean;
           };
         }>(res);
         if (cancelled) return;
@@ -569,6 +596,16 @@ export function OverallMeetingView({
             if (ui.schoolNotes && typeof ui.schoolNotes === 'object' && !Array.isArray(ui.schoolNotes)) {
               setSchoolNotes(ui.schoolNotes);
             }
+            if (
+              ui.specialAreas &&
+              typeof ui.specialAreas === 'object' &&
+              !Array.isArray(ui.specialAreas)
+            ) {
+              setSpecialAreas(ui.specialAreas);
+            }
+            if (typeof ui.showSpecialAreaCol === 'boolean') {
+              setShowSpecialAreaCol(ui.showSpecialAreaCol);
+            }
           }
         }
         hydratedPeriodRef.current = selectedPeriodId;
@@ -579,11 +616,27 @@ export function OverallMeetingView({
       }
     }
 
+    async function loadRoundsCount() {
+      try {
+        const res = await fetch(`/api/overall-rounds/${encodeURIComponent(selectedPeriodId)}`);
+        if (!res.ok || cancelled) return;
+        const data = await parseJsonResponse<{ rounds?: unknown[] }>(res);
+        if (!cancelled) {
+          setRoundsCount(Array.isArray(data.rounds) ? data.rounds.length : 0);
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
     loadOverallState();
+    loadRoundsCount();
     return () => {
       cancelled = true;
     };
   }, [selectedPeriodId, supabaseStatus?.overallStateReady]);
+
+  const isRoundPreview = Boolean(activeRoundPreview);
 
   // Auto-save simulation overrides and UI settings to Supabase (debounced)
   useEffect(() => {
@@ -592,7 +645,8 @@ export function OverallMeetingView({
       !selectedPeriodId ||
       !supabaseStateReady ||
       hydratedPeriodRef.current !== selectedPeriodId ||
-      !hasStateEditsRef.current
+      !hasStateEditsRef.current ||
+      isRoundPreview
     ) {
       return;
     }
@@ -616,6 +670,8 @@ export function OverallMeetingView({
             colWidths,
             transfers,
             schoolNotes,
+            specialAreas,
+            showSpecialAreaCol,
           },
         }),
       }).catch(() => {
@@ -628,6 +684,7 @@ export function OverallMeetingView({
     isStaffAuthenticated,
     selectedPeriodId,
     supabaseStateReady,
+    isRoundPreview,
     simOverrides,
     fontSizePx,
     tableZoom,
@@ -641,6 +698,8 @@ export function OverallMeetingView({
     colWidths,
     transfers,
     schoolNotes,
+    specialAreas,
+    showSpecialAreaCol,
   ]);
 
   const recordLog = useCallback(
@@ -667,14 +726,41 @@ export function OverallMeetingView({
     [selectedPeriodId, isStaffAuthenticated]
   );
 
+  const effectiveSimOverrides = activeRoundPreview ? activeRoundPreview.sim_overrides : simOverrides;
+  const effectiveTransfers = activeRoundPreview ? activeRoundPreview.transfers : transfers;
+  const effectiveSpecialAreas = activeRoundPreview
+    ? activeRoundPreview.special_areas
+    : specialAreas;
+  const effectiveSchoolNotes = useMemo(() => {
+    const roundNotes = activeRoundPreview?.ui_settings?.schoolNotes;
+    if (
+      activeRoundPreview &&
+      roundNotes &&
+      typeof roundNotes === 'object' &&
+      !Array.isArray(roundNotes)
+    ) {
+      return roundNotes as Record<string, string>;
+    }
+    return schoolNotes;
+  }, [activeRoundPreview, schoolNotes]);
+  const effectiveIncludeSection73 =
+    activeRoundPreview && typeof activeRoundPreview.ui_settings?.includeSection73 === 'boolean'
+      ? activeRoundPreview.ui_settings.includeSection73
+      : includeSection73;
+  const effectiveApplySection73Criteria =
+    activeRoundPreview &&
+    typeof activeRoundPreview.ui_settings?.applySection73Criteria === 'boolean'
+      ? activeRoundPreview.ui_settings.applySection73Criteria
+      : applySection73Criteria;
+
   const relatedBranchCodes = useMemo(
     () => getRelatedBranchGroupCodes(allPeriodRecords),
     [allPeriodRecords]
   );
 
   const transferAdjMap = useMemo(
-    () => buildTransferAdjustmentsMap(transfers),
-    [transfers]
+    () => buildTransferAdjustmentsMap(effectiveTransfers),
+    [effectiveTransfers]
   );
 
   const isRawView = viewDataMode === 'raw';
@@ -684,15 +770,21 @@ export function OverallMeetingView({
       allPeriodRecords.map((r) =>
         computeOverallSchool(
           r,
-          simOverrides[r.school_code],
+          effectiveSimOverrides[r.school_code],
           {
-            includeSection73,
-            applySection73Criteria,
+            includeSection73: effectiveIncludeSection73,
+            applySection73Criteria: effectiveApplySection73Criteria,
           },
           transferAdjMap.get(r.school_code)
         )
       ),
-    [allPeriodRecords, simOverrides, includeSection73, applySection73Criteria, transferAdjMap]
+    [
+      allPeriodRecords,
+      effectiveSimOverrides,
+      effectiveIncludeSection73,
+      effectiveApplySection73Criteria,
+      transferAdjMap,
+    ]
   );
 
   // 1) คำนวณข้อมูลรายโรงเรียน + รวมโรงเรียนหลักกับโรงเรียนสาขาเข้าด้วยกันก่อนทุกครั้ง
@@ -700,16 +792,23 @@ export function OverallMeetingView({
     const computedAll = records.map((r) =>
       computeOverallSchool(
         r,
-        isRawView ? undefined : simOverrides[r.school_code],
+        isRawView ? undefined : effectiveSimOverrides[r.school_code],
         {
-          includeSection73,
-          applySection73Criteria,
+          includeSection73: effectiveIncludeSection73,
+          applySection73Criteria: effectiveApplySection73Criteria,
         },
         isRawView ? undefined : transferAdjMap.get(r.school_code)
       )
     );
     return groupOverallSchools(computedAll);
-  }, [records, isRawView, simOverrides, includeSection73, applySection73Criteria, transferAdjMap]);
+  }, [
+    records,
+    isRawView,
+    effectiveSimOverrides,
+    effectiveIncludeSection73,
+    effectiveApplySection73Criteria,
+    transferAdjMap,
+  ]);
 
   const unitCriteriaCounts = useMemo(() => {
     let surplus = 0;
@@ -884,7 +983,14 @@ export function OverallMeetingView({
     );
   }, [computedSchools]);
 
-  const modifiedCount = Object.keys(simOverrides).length;
+  const specialAreaSchoolsCount = useMemo(
+    () =>
+      allPeriodRecords.filter((r) => (effectiveSpecialAreas[r.school_code]?.length ?? 0) > 0)
+        .length,
+    [allPeriodRecords, effectiveSpecialAreas]
+  );
+
+  const modifiedCount = Object.keys(effectiveSimOverrides).length;
   const hasCustomColWidths = Object.keys(colWidths).length > 0;
 
   const visibleColKeys = useMemo(() => {
@@ -908,10 +1014,9 @@ export function OverallMeetingView({
       'contract',
       'supp',
     ];
-    return includeSection73
-      ? [...base, 'crit73', 'diffSup', 'reality', 'note']
-      : [...base, 'reality', 'note'];
-  }, [includeSection73]);
+    const tail = showSpecialAreaCol ? ['reality', 'specialArea', 'note'] : ['reality', 'note'];
+    return effectiveIncludeSection73 ? [...base, 'crit73', 'diffSup', ...tail] : [...base, ...tail];
+  }, [effectiveIncludeSection73, showSpecialAreaCol]);
 
   function getColWidth(key: string): number {
     return colWidths[key] ?? DEFAULT_COL_WIDTHS[key] ?? 84;
@@ -1292,6 +1397,43 @@ export function OverallMeetingView({
     setIsTransferOpen(true);
   }
 
+  function handleSaveSpecialAreas(schoolCode: string, items: string[]) {
+    if (!isStaffAuthenticated || isRoundPreview) return;
+    hasStateEditsRef.current = true;
+    setSpecialAreas((prev) => {
+      const next = { ...prev };
+      if (items.length === 0) {
+        delete next[schoolCode];
+      } else {
+        next[schoolCode] = items;
+      }
+      return next;
+    });
+    const matched = allPeriodRecords.find((r) => r.school_code === schoolCode);
+    recordLog({
+      action_type: 'school_note_edit',
+      school_code: schoolCode,
+      school_name: matched?.school_name ?? schoolCode,
+      summary: `บันทึกพื้นที่พิเศษ (${matched?.school_name ?? schoolCode}): ${items.length} ข้อ`,
+      details: { items },
+    });
+  }
+
+  function getSpecialAreaDisplayForCodes(schoolCodes: readonly string[]) {
+    const entries: Array<{ code: string; schoolName: string; items: string[] }> = [];
+    for (const code of schoolCodes) {
+      const items = effectiveSpecialAreas[code] ?? [];
+      if (items.length === 0) continue;
+      const matched = allPeriodRecords.find((r) => r.school_code === code);
+      entries.push({
+        code,
+        schoolName: matched?.school_name ?? code,
+        items,
+      });
+    }
+    return entries;
+  }
+
   function getNoteDisplayForCodes(schoolCodes: readonly string[]) {
     const transferLines: Array<{ id: string; dir: 'out' | 'in'; text: string; note: string }> = [];
     const customNotes: Array<{ code: string; schoolName: string; text: string }> = [];
@@ -1308,10 +1450,14 @@ export function OverallMeetingView({
             parts.push(`จ่ายตรง ${t.directPayNumbers.join(', ')}`);
           }
           const posTxt = parts.length > 0 ? ` · ${parts.join(' / ')}` : '';
+          const destText =
+            t.toSchoolCode === EXTERNAL_DISTRICT_CODE
+              ? `เขตอื่น (${t.toSchoolName})`
+              : t.toSchoolName;
           transferLines.push({
             id: `out-${t.id}`,
             dir: 'out',
-            text: `โอนออก -${t.quantity} (${TRANSFER_POSITION_LABELS[t.positionType]}${posTxt}) → ${t.toSchoolName}`,
+            text: `โอนออก -${t.quantity} (${TRANSFER_POSITION_LABELS[t.positionType]}${posTxt}) → ${destText}`,
             note: t.note,
           });
         }
@@ -1324,15 +1470,19 @@ export function OverallMeetingView({
             parts.push(`จ่ายตรง ${t.directPayNumbers.join(', ')}`);
           }
           const posTxt = parts.length > 0 ? ` · ${parts.join(' / ')}` : '';
+          const srcText =
+            t.fromSchoolCode === EXTERNAL_DISTRICT_CODE
+              ? `เขตอื่น (${t.fromSchoolName})`
+              : t.fromSchoolName;
           transferLines.push({
             id: `in-${t.id}`,
             dir: 'in',
-            text: `รับโอน +${t.quantity} (${TRANSFER_POSITION_LABELS[t.positionType]}${posTxt}) ← ${t.fromSchoolName}`,
+            text: `รับโอน +${t.quantity} (${TRANSFER_POSITION_LABELS[t.positionType]}${posTxt}) ← ${srcText}`,
             note: t.note,
           });
         }
       }
-      const custom = schoolNotes[code];
+      const custom = effectiveSchoolNotes[code];
       if (custom) {
         const matched = allPeriodRecords.find((r) => r.school_code === code);
         customNotes.push({
@@ -1354,19 +1504,23 @@ export function OverallMeetingView({
         extraStatusOptions.find((s) => s.value === statusFilter)?.label ??
         'ทุกสถานะ';
       await exportOverallStaffingExcel(displayRows, computedSchools, {
-        periodLabel,
+        periodLabel: activeRoundPreview
+          ? `${periodLabel} · รอบที่ ${activeRoundPreview.round_no} (${activeRoundPreview.round_title})`
+          : periodLabel,
         buddhistYear,
         districtFilter: selectedDistrict,
         statusLabel: statusFilter === 'all' ? undefined : statusLabel,
         zebraStripes,
         zebraColor,
-        includeSection73,
-        applySection73Criteria,
+        includeSection73: effectiveIncludeSection73,
+        applySection73Criteria: effectiveApplySection73Criteria,
         borderThickness,
         colWidths,
         totalSchoolsCount: computedSchools.length,
-        transfers,
-        schoolNotes,
+        transfers: effectiveTransfers,
+        schoolNotes: effectiveSchoolNotes,
+        showSpecialAreaCol,
+        specialAreas: effectiveSpecialAreas,
       });
       recordLog({
         action_type: 'excel_export',
@@ -1375,10 +1529,11 @@ export function OverallMeetingView({
         )} โรงเรียน · ${periodLabel})`,
         details: {
           schoolsCount: computedSchools.length,
-          includeSection73,
+          includeSection73: effectiveIncludeSection73,
+          showSpecialAreaCol,
           borderThickness,
           districtFilter: selectedDistrict,
-          transfersCount: transfers.length,
+          transfersCount: effectiveTransfers.length,
         },
       });
     } finally {
@@ -1487,7 +1642,7 @@ export function OverallMeetingView({
       );
     }
 
-    if (!editable || isRawView) {
+    if (!editable || isRawView || isRoundPreview) {
       return (
         <span className={`font-mono-num ${options?.bold ? 'font-semibold' : ''} ${options?.textClass ?? 'text-[#111827]'}`}>
           {formatNumber(value)}
@@ -1670,7 +1825,7 @@ export function OverallMeetingView({
               </button>
             )}
 
-            {isStaffAuthenticated && !isRawView && modifiedCount > 0 && (
+            {isStaffAuthenticated && !isRawView && !isRoundPreview && modifiedCount > 0 && (
               <button
                 type="button"
                 onClick={() => {
@@ -1693,17 +1848,67 @@ export function OverallMeetingView({
             <button
               type="button"
               onClick={() => openTransferModalForSchool(null)}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
-                transfers.length > 0
+              disabled={isRoundPreview}
+              title={isRoundPreview ? 'โหมดตรวจสอบรอบย้อนหลัง — กลับสู่สถานะปัจจุบันก่อนแก้ไขตัดโอน' : undefined}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap disabled:opacity-50 ${
+                effectiveTransfers.length > 0
                   ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A] hover:bg-[#DBEAFE]'
                   : 'border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F9FAFB]'
               }`}
             >
               <ArrowRightLeft className="h-4 w-4 text-[#1E3A8A]" aria-hidden="true" />
               <span>
-                {transfers.length > 0
-                  ? `ตัดโอนตำแหน่ง (${formatNumber(transfers.length)})`
+                {effectiveTransfers.length > 0
+                  ? `ตัดโอนตำแหน่ง (${formatNumber(effectiveTransfers.length)})`
                   : 'ตัดโอนตำแหน่ง'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (isStaffAuthenticated && !isRoundPreview) {
+                  hasStateEditsRef.current = true;
+                }
+                setShowSpecialAreaCol((prev) => !prev);
+              }}
+              title="แสดงหรือซ่อนคอลัมน์พื้นที่พิเศษ (เป็นข้อๆ) ในตาราง"
+              className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                showSpecialAreaCol
+                  ? 'border-[#D97706] bg-[#FFFBEB] text-[#92400E] hover:bg-[#FEF3C7]'
+                  : 'border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F9FAFB]'
+              }`}
+            >
+              <MapPin
+                className={`h-4 w-4 ${showSpecialAreaCol ? 'text-[#B45309]' : 'text-[#6B7280]'}`}
+                aria-hidden="true"
+              />
+              <span>
+                {specialAreaSchoolsCount > 0
+                  ? `พื้นที่พิเศษ (${formatNumber(specialAreaSchoolsCount)})`
+                  : 'พื้นที่พิเศษ'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsRoundsOpen(true)}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                isRoundPreview
+                  ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white'
+                  : roundsCount > 0
+                    ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A] hover:bg-[#DBEAFE]'
+                    : 'border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F9FAFB]'
+              }`}
+            >
+              <Archive
+                className={`h-4 w-4 ${isRoundPreview ? 'text-white' : 'text-[#1E3A8A]'}`}
+                aria-hidden="true"
+              />
+              <span>
+                {roundsCount > 0
+                  ? `บันทึกรอบประชุม (${formatNumber(roundsCount)})`
+                  : 'บันทึกรอบประชุม'}
               </span>
             </button>
 
@@ -1774,28 +1979,47 @@ export function OverallMeetingView({
           </div>
         </div>
 
-        {/* Supabase Schema Notice if new tables are not yet created */}
-        {supabaseStatus?.tablesReady &&
-          (!supabaseStateReady ||
-            supabaseStatus.overallStateReady === false ||
-            supabaseStatus.activityLogReady === false) &&
-          onOpenSetup && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#FCD34D] bg-[#FFFBEB] px-3 py-2 text-xs text-[#92400E]">
-              <div className="flex items-center gap-2">
-                <Database className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>
-                  ยังไม่ได้สร้างตารางเก็บการตั้งค่าตารางและ Log (overall_meeting_states / activity_logs) ใน Supabase
-                </span>
+        {/* Active Saved Round Preview Banner (Read-only Audit Mode) */}
+        {activeRoundPreview && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#93C5FD] bg-[#EFF6FF] px-4 py-3 text-xs text-[#1E3A8A]">
+            <div className="flex items-start gap-2">
+              <Eye className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <div className="flex flex-wrap items-center gap-2 font-semibold">
+                  <span>
+                    โหมดตรวจสอบมติย้อนหลัง: รอบที่ {activeRoundPreview.round_no} &ldquo;{activeRoundPreview.round_title}&rdquo;
+                  </span>
+                  {activeRoundPreview.is_locked && (
+                    <span className="inline-flex items-center gap-1 rounded border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 text-[11px] text-[#065F46]">
+                      <Lock className="h-3 w-3" aria-hidden="true" />
+                      ล็อกมติแล้ว
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-[#1E40AF]">
+                  กำลังแสดงตัวเลขจำลอง รายการตัดโอน และพื้นที่พิเศษ ณ วันที่ {activeRoundPreview.meeting_date || '—'} (อ่านอย่างเดียว)
+                  {activeRoundPreview.summary_note ? ` · ${activeRoundPreview.summary_note}` : ''}
+                </p>
               </div>
+            </div>
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={onOpenSetup}
-                className="rounded bg-[#92400E] px-2.5 py-1 font-medium text-white hover:bg-[#78350F]"
+                onClick={() => setIsRoundsOpen(true)}
+                className="rounded border border-[#BFDBFE] bg-white px-3 py-1.5 font-semibold text-[#1E3A8A] hover:bg-[#DBEAFE]"
               >
-                ดูคำสั่ง SQL ตั้งค่า
+                เปลี่ยนรอบ
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveRoundPreview(null)}
+                className="rounded bg-[#1E3A8A] px-3 py-1.5 font-semibold text-white hover:bg-[#1E40AF]"
+              >
+                กลับสู่สถานะปัจจุบัน
               </button>
             </div>
-          )}
+          </div>
+        )}
 
         {/* Filters & Table Appearance Bar */}
         {showFilters && (
@@ -2385,7 +2609,7 @@ export function OverallMeetingView({
         )}
 
         {/* Origin -> Destination Transfer Summary Banner */}
-        {transfers.length > 0 && (
+        {effectiveTransfers.length > 0 && (
           <div className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF]/65 px-3.5 py-2.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <button
@@ -2395,8 +2619,8 @@ export function OverallMeetingView({
               >
                 <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
-                  เส้นทางตัดโอนตำแหน่งงวดนี้ (ต้นทาง → ปลายทาง): {formatNumber(transfers.length)} รายการ (รวม{' '}
-                  {formatNumber(transfers.reduce((sum, t) => sum + t.quantity, 0))} อัตรา)
+                  เส้นทางตัดโอนตำแหน่งงวดนี้ (ต้นทาง → ปลายทาง): {formatNumber(effectiveTransfers.length)} รายการ (รวม{' '}
+                  {formatNumber(effectiveTransfers.reduce((sum, t) => sum + t.quantity, 0))} อัตรา)
                 </span>
                 {showTransferSummaryBanner ? (
                   <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2404,25 +2628,35 @@ export function OverallMeetingView({
                   <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
               </button>
-              <button
-                type="button"
-                onClick={() => openTransferModalForSchool(null)}
-                className="font-semibold text-[#1E3A8A] hover:underline whitespace-nowrap"
-              >
-                {isStaffAuthenticated ? 'จัดการ / เพิ่มรายการตัดโอน →' : 'ดูรายละเอียดตัดโอนทั้งหมด →'}
-              </button>
+              {!isRoundPreview && (
+                <button
+                  type="button"
+                  onClick={() => openTransferModalForSchool(null)}
+                  className="font-semibold text-[#1E3A8A] hover:underline whitespace-nowrap"
+                >
+                  {isStaffAuthenticated ? 'จัดการ / เพิ่มรายการตัดโอน →' : 'ดูรายละเอียดตัดโอนทั้งหมด →'}
+                </button>
+              )}
             </div>
             {showTransferSummaryBanner && (
               <div className="mt-2 grid grid-cols-1 gap-1.5 md:grid-cols-2">
-                {transfers.map((t) => (
+                {effectiveTransfers.map((t) => (
                   <div
                     key={`banner-tx-${t.id}`}
                     className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#DBEAFE] bg-white px-2.5 py-1.5 text-[11px]"
                   >
                     <div className="min-w-0 flex-1">
-                      <span className="font-semibold text-[#B45309]">{t.fromSchoolName}</span>
+                      <span className="font-semibold text-[#B45309]">
+                        {t.fromSchoolCode === EXTERNAL_DISTRICT_CODE
+                          ? `[จากเขตอื่น] ${t.fromSchoolName}`
+                          : t.fromSchoolName}
+                      </span>
                       <span className="mx-1.5 font-bold text-[#1E3A8A]">→</span>
-                      <span className="font-semibold text-[#0F766E]">{t.toSchoolName}</span>
+                      <span className="font-semibold text-[#0F766E]">
+                        {t.toSchoolCode === EXTERNAL_DISTRICT_CODE
+                          ? `[ไปเขตอื่น] ${t.toSchoolName}`
+                          : t.toSchoolName}
+                      </span>
                       {t.note && <span className="ml-1.5 text-[#6B7280]">({t.note})</span>}
                     </div>
                     <div className="shrink-0 font-mono-num font-semibold text-[#1E3A8A]">
@@ -2506,6 +2740,11 @@ export function OverallMeetingView({
                   <th className="border-r border-[#D1D5DB] bg-[#E2E8F0] px-3 py-2 text-center text-[#111827]">
                     สภาพจริง
                   </th>
+                  {showSpecialAreaCol && (
+                    <th className="border-r border-[#D1D5DB] bg-[#FEF3C7]/75 px-3 py-2 text-center text-[#92400E]">
+                      ข้อมูลเสริม
+                    </th>
+                  )}
                   <th className="bg-[#F8FAFC] px-3 py-2 text-center text-[#374151]">
                     หมายเหตุ
                   </th>
@@ -2736,12 +2975,20 @@ export function OverallMeetingView({
                       <span className="block text-center">
                         รวมสภาพจริง
                         <br />
-                        {includeSection73 ? '(ครู+เสริม-เกณฑ์7.3)' : '(ครู+พรก.+จ้าง)'}
+                        {effectiveIncludeSection73 ? '(ครู+เสริม-เกณฑ์7.3)' : '(ครู+พรก.+จ้าง)'}
                       </span>,
                       'center'
                     )}
                     {renderResizeHandle('reality')}
                   </th>
+
+                  {/* พื้นที่พิเศษ (แสดงเฉพาะเมื่อเปิดคอลัมน์) */}
+                  {showSpecialAreaCol && (
+                    <th className={`${headerPad} relative border-r border-[#E5E7EB] bg-[#FFFBEB] text-left font-medium text-[#92400E] whitespace-nowrap`}>
+                      พื้นที่พิเศษ (เป็นข้อๆ)
+                      {renderResizeHandle('specialArea')}
+                    </th>
+                  )}
 
                   {/* หมายเหตุ / บันทึก */}
                   <th className={`${headerPad} relative bg-[#F8FAFC] text-left font-medium text-[#374151] whitespace-nowrap`}>
@@ -3064,6 +3311,71 @@ export function OverallMeetingView({
                         {formatSigned(data.realityTotal)}
                       </td>
 
+                      {/* พื้นที่พิเศษ (แสดงเฉพาะเมื่อเปิดคอลัมน์) */}
+                      {showSpecialAreaCol && (
+                        <td className={`${cellPad} border-r border-[#E5E7EB] align-top text-left`}>
+                          {(() => {
+                            const targetCode = isGroupSummary
+                              ? rowItem.main.schoolCode
+                              : data.schoolCode;
+                            const targetName = isGroupSummary
+                              ? rowItem.main.schoolName
+                              : data.schoolName;
+                            const rowScopeCodes = isGroupSummary
+                              ? [rowItem.main.schoolCode, ...rowItem.branches.map((b) => b.schoolCode)]
+                              : [data.schoolCode];
+                            const entries = getSpecialAreaDisplayForCodes(rowScopeCodes);
+                            const canEditSpecial = isStaffAuthenticated && !isRawView && !isRoundPreview;
+
+                            return (
+                              <div className="space-y-1 text-xs leading-snug">
+                                {entries.map((entry) => (
+                                  <div key={`sa-${entry.code}`} className="space-y-0.5">
+                                    {isGroupSummary && entry.code !== rowItem.main.schoolCode && (
+                                      <div className="font-medium text-[#92400E]">
+                                        ({entry.schoolName}):
+                                      </div>
+                                    )}
+                                    <ol className="space-y-0.5 text-[#111827]">
+                                      {entry.items.map((txt, idx) => (
+                                        <li key={`${entry.code}-${idx}`} className="flex items-start gap-1">
+                                          <span className="font-mono-num font-semibold text-[#B45309] shrink-0">
+                                            {idx + 1}.
+                                          </span>
+                                          <span>{txt}</span>
+                                        </li>
+                                      ))}
+                                    </ol>
+                                  </div>
+                                ))}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSpecialAreaModalTarget({
+                                      schoolCode: targetCode,
+                                      schoolName: targetName,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#B45309] hover:text-[#92400E] hover:underline"
+                                >
+                                  <MapPin className="h-3 w-3" aria-hidden="true" />
+                                  <span>
+                                    {entries.length > 0
+                                      ? canEditSpecial
+                                        ? 'แก้ไขพื้นที่พิเศษ'
+                                        : 'ดูรายละเอียด'
+                                      : canEditSpecial
+                                        ? '+ กรอกพื้นที่พิเศษ'
+                                        : '—'}
+                                  </span>
+                                </button>
+                              </div>
+                            );
+                          })()}
+                        </td>
+                      )}
+
                       {/* หมายเหตุ / บันทึก */}
                       <td className={`${cellPad} align-top text-left`}>
                         {(() => {
@@ -3077,7 +3389,8 @@ export function OverallMeetingView({
                             ? [rowItem.main.schoolCode, ...rowItem.branches.map((b) => b.schoolCode)]
                             : [data.schoolCode];
                           const { transferLines, customNotes } = getNoteDisplayForCodes(rowScopeCodes);
-                          const isEditingNote = editingNoteCell?.schoolCode === targetNoteCode;
+                          const isEditingNote =
+                            !isRoundPreview && editingNoteCell?.schoolCode === targetNoteCode;
 
                           if (isEditingNote) {
                             return (
@@ -3138,7 +3451,7 @@ export function OverallMeetingView({
                                   <span>{cn.text}</span>
                                 </div>
                               ))}
-                              {isStaffAuthenticated && !isRawView && (
+                              {isStaffAuthenticated && !isRawView && !isRoundPreview && (
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -3280,10 +3593,17 @@ export function OverallMeetingView({
                   >
                     {formatSigned(grandTotals.reality)}
                   </td>
+                  {showSpecialAreaCol && (
+                    <td className="border-r border-[#93C5FD] bg-[#FEF3C7]/60 px-2.5 py-3 text-center text-xs font-medium text-[#92400E]">
+                      {specialAreaSchoolsCount > 0
+                        ? `พื้นที่พิเศษ ${formatNumber(specialAreaSchoolsCount)} ร.ร.`
+                        : '—'}
+                    </td>
+                  )}
                   <td className="bg-[#DBEAFE] px-2.5 py-3 text-left text-xs font-medium text-[#1E3A8A]">
-                    {transfers.length > 0
-                      ? `ตัดโอนรวม ${formatNumber(transfers.length)} รายการ (${formatNumber(
-                          transfers.reduce((sum, t) => sum + t.quantity, 0)
+                    {effectiveTransfers.length > 0
+                      ? `ตัดโอนรวม ${formatNumber(effectiveTransfers.length)} รายการ (${formatNumber(
+                          effectiveTransfers.reduce((sum, t) => sum + t.quantity, 0)
                         )} อัตรา)`
                       : '—'}
                   </td>
@@ -3383,9 +3703,50 @@ export function OverallMeetingView({
                       ? [rowItem.main.schoolCode, ...rowItem.branches.map((b) => b.schoolCode)]
                       : [data.schoolCode];
                     const { transferLines, customNotes } = getNoteDisplayForCodes(mobileCodes);
-                    if (transferLines.length === 0 && customNotes.length === 0) return null;
+                    const specialEntries = showSpecialAreaCol
+                      ? getSpecialAreaDisplayForCodes(mobileCodes)
+                      : [];
+                    if (
+                      transferLines.length === 0 &&
+                      customNotes.length === 0 &&
+                      !showSpecialAreaCol
+                    ) {
+                      return null;
+                    }
                     return (
-                      <div className="mt-2 space-y-0.5 border-t border-[#F3F4F6] pt-1.5 text-xs">
+                      <div className="mt-2 space-y-1 border-t border-[#F3F4F6] pt-1.5 text-xs">
+                        {showSpecialAreaCol && (
+                          <div className="rounded bg-[#FFFBEB] px-2 py-1.5 text-[#92400E]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold">พื้นที่พิเศษ:</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSpecialAreaModalTarget({
+                                    schoolCode: isGroupSummary
+                                      ? rowItem.main.schoolCode
+                                      : data.schoolCode,
+                                    schoolName: isGroupSummary
+                                      ? rowItem.main.schoolName
+                                      : data.schoolName,
+                                  })
+                                }
+                                className="font-medium underline"
+                              >
+                                {specialEntries.length > 0 ? 'แก้ไข/ดูข้อ' : '+ เพิ่มข้อ'}
+                              </button>
+                            </div>
+                            {specialEntries.map((entry) => (
+                              <ol key={`msa-${entry.code}`} className="mt-1 space-y-0.5 text-[#111827]">
+                                {entry.items.map((txt, idx) => (
+                                  <li key={`${entry.code}-${idx}`}>
+                                    {idx + 1}. {txt}
+                                  </li>
+                                ))}
+                              </ol>
+                            ))}
+                          </div>
+                        )}
                         {transferLines.map((line) => (
                           <p
                             key={line.id}
@@ -3445,12 +3806,72 @@ export function OverallMeetingView({
         positionNumbers={positionNumbers}
         initialFromCode={transferPreselectCode}
         onCreateTransfer={handleCreateTransfer}
+        onRegisterInboundPositions={onRegisterInboundPositions}
         onUpdateTransferNote={handleUpdateTransferNote}
         onDeleteTransfer={handleDeleteTransfer}
         onClearAllTransfers={handleClearAllTransfers}
         onOpenPositionRegistry={onOpenPositionRegistry}
         isStaffAuthenticated={isStaffAuthenticated}
         onRequireStaffAuth={onRequireStaffAuth}
+      />
+
+      <SpecialAreaModal
+        isOpen={Boolean(specialAreaModalTarget)}
+        onClose={() => setSpecialAreaModalTarget(null)}
+        schoolCode={specialAreaModalTarget?.schoolCode ?? ''}
+        schoolName={specialAreaModalTarget?.schoolName ?? ''}
+        initialItems={
+          specialAreaModalTarget
+            ? effectiveSpecialAreas[specialAreaModalTarget.schoolCode] ?? []
+            : []
+        }
+        onSaveItems={handleSaveSpecialAreas}
+        isStaffAuthenticated={isStaffAuthenticated}
+        onRequireStaffAuth={onRequireStaffAuth}
+        readOnly={isRoundPreview || isRawView}
+      />
+
+      <MeetingRoundsModal
+        isOpen={isRoundsOpen}
+        onClose={() => setIsRoundsOpen(false)}
+        periodId={selectedPeriodId}
+        periodLabel={periodLabel}
+        currentSnapshot={{
+          simOverrides,
+          uiSettings: {
+            fontSizePx,
+            tableZoom,
+            borderThickness,
+            density,
+            zebraStripes,
+            zebraColor,
+            sortRules,
+            includeSection73,
+            applySection73Criteria,
+            colWidths,
+            schoolNotes,
+            showSpecialAreaCol,
+          },
+          transfers,
+          specialAreas,
+          totalsSummary: {
+            schoolsCount: computedSchools.length,
+            studentsCount: grandTotals.students,
+            diffTeacher: grandTotals.diffTea,
+            diffAdmin: grandTotals.diffAdmin,
+            realityTotal: grandTotals.reality,
+            transfersCount: transfers.length,
+            transfersSeats: transfers.reduce((sum, t) => sum + t.quantity, 0),
+            specialAreaSchoolsCount,
+          },
+        }}
+        activeRoundId={activeRoundPreview?.id ?? null}
+        onPreviewRound={(round) => setActiveRoundPreview(round)}
+        onRoundsCountChange={(count) => setRoundsCount(count)}
+        isStaffAuthenticated={isStaffAuthenticated}
+        onRequireStaffAuth={onRequireStaffAuth}
+        supabaseStatus={supabaseStatus}
+        onOpenSetup={onOpenSetup}
       />
 
       <ActivityLogDrawer

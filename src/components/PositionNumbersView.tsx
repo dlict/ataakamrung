@@ -1134,13 +1134,13 @@ export function PositionNumbersView({
                     label: 'ผอ.สถานศึกษา',
                     reg: selectedReconciliation.directorRegistered,
                     exp: selectedReconciliation.directorActual + selectedReconciliation.directorVacant,
-                    delta: adj?.actual_director ?? 0,
+                    delta: (adj?.actual_director ?? 0) + (adj?.vacant_director ?? 0),
                   },
                   {
                     label: 'รอง ผอ.',
                     reg: selectedReconciliation.deputyRegistered,
                     exp: selectedReconciliation.deputyActual + selectedReconciliation.deputyVacant,
-                    delta: adj?.actual_deputy ?? 0,
+                    delta: (adj?.actual_deputy ?? 0) + (adj?.vacant_deputy ?? 0),
                   },
                   {
                     label: 'ครู (ครอง จ.18)',

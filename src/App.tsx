@@ -4,9 +4,10 @@ import { CompareSchoolsView } from './components/CompareSchoolsView';
 import { OverallMeetingView } from './components/OverallMeetingView';
 import { OverviewView } from './components/OverviewView';
 import { PositionNumbersView } from './components/PositionNumbersView';
-import { PositionTransferModal } from './components/PositionTransferModal';
+import { PositionTransferModal, type InboundRegisterPositionsPayload } from './components/PositionTransferModal';
 import { SchoolDetailDrawer } from './components/SchoolDetailDrawer';
 import { StaffAuthModal } from './components/StaffAuthModal';
+import { StaffingCalculatorView } from './components/StaffingCalculatorView';
 import { StudentBreakdownsView } from './components/StudentBreakdownsView';
 import { SupabaseSetupDrawer } from './components/SupabaseSetupDrawer';
 import { Toolbar } from './components/Toolbar';
@@ -39,11 +40,15 @@ import {
   type PositionTransfer,
   type TransferPositionType,
 } from './utils/overallStaffingModel';
-import type { SchoolPositionItem } from './utils/positionNumbersModel';
+import type {
+  PositionCategory,
+  PositionStatus,
+  SchoolPositionItem,
+} from './utils/positionNumbersModel';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
-  const [workloadSubTab, setWorkloadSubTab] = useState<'report' | 'students'>('report');
+  const [workloadSubTab, setWorkloadSubTab] = useState<'report' | 'students' | 'calculator'>('report');
   const [compareSubTab, setCompareSubTab] = useState<'schools' | 'periods'>('schools');
   const [staffAuthStatus, setStaffAuthStatus] = useState<StaffAuthStatus | null>(null);
   const [isStaffAuthOpen, setIsStaffAuthOpen] = useState<boolean>(false);
@@ -403,6 +408,96 @@ export default function App() {
     } catch {
       // Non-fatal
     }
+  }
+
+  async function handleRegisterInboundPositions(payload: InboundRegisterPositionsPayload) {
+    if (!isStaffAuthenticated) {
+      setIsStaffAuthOpen(true);
+      return;
+    }
+    if (!payload.positionNumbers || payload.positionNumbers.length === 0) return;
+
+    const mapTypeToRegistry = (
+      posType: TransferPositionType
+    ): { category: PositionCategory; status: PositionStatus; positionTitle: string } => {
+      switch (posType) {
+        case 'vacant_teacher':
+          return { category: 'teacher', status: 'vacant', positionTitle: 'ครู (ว่าง จ.18 รับโอน)' };
+        case 'actual_teacher':
+          return { category: 'teacher', status: 'occupied', positionTitle: 'ครู' };
+        case 'vacant_deputy':
+          return {
+            category: 'deputy',
+            status: 'vacant',
+            positionTitle: 'รองผู้อำนวยการสถานศึกษา (ว่าง จ.18 รับโอน)',
+          };
+        case 'actual_deputy':
+          return { category: 'deputy', status: 'occupied', positionTitle: 'รองผู้อำนวยการสถานศึกษา' };
+        case 'vacant_director':
+          return {
+            category: 'director',
+            status: 'vacant',
+            positionTitle: 'ผู้อำนวยการสถานศึกษา (ว่าง จ.18 รับโอน)',
+          };
+        case 'actual_director':
+          return { category: 'director', status: 'occupied', positionTitle: 'ผู้อำนวยการสถานศึกษา' };
+        case 'royal_decree_teacher':
+          return { category: 'royal_decree', status: 'occupied', positionTitle: 'พนักงานราชการ (พรก.)' };
+        case 'contract_teacher':
+          return { category: 'contract', status: 'occupied', positionTitle: 'ครูอัตราจ้าง' };
+      }
+    };
+
+    const meta = mapTypeToRegistry(payload.positionType);
+    const existingSet = new Set(
+      positionNumbers
+        .filter((p) => p.schoolCode === payload.schoolCode)
+        .map((p) => p.positionNo.trim())
+    );
+    const nowIso = new Date().toISOString();
+    const newItems: SchoolPositionItem[] = [];
+
+    payload.positionNumbers.forEach((rawNo, idx) => {
+      const cleanNo = rawNo.trim();
+      if (!cleanNo || existingSet.has(cleanNo)) return;
+      existingSet.add(cleanNo);
+      const directPayNo = (payload.directPayNumbers[idx] ?? '').trim();
+      const id =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `pos-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${idx}`;
+      newItems.push({
+        id,
+        schoolCode: payload.schoolCode,
+        schoolName: payload.schoolName,
+        unitType: 'school',
+        directPayNo,
+        positionNo: cleanNo,
+        category: meta.category,
+        positionTitle: meta.positionTitle,
+        academicRank: '',
+        status: meta.status,
+        holderName: '',
+        majorSubject: '',
+        sourcePeriod: currentPeriodLabel || 'รับโอนจากเขตอื่น',
+        note: `รับโอนจาก ${payload.externalDistrictName}`,
+        updatedAt: nowIso,
+      });
+    });
+
+    if (newItems.length === 0) return;
+
+    await handleReplacePositionNumbers([...positionNumbers, ...newItems], {
+      action_type: 'position_numbers_edit',
+      school_code: payload.schoolCode,
+      school_name: payload.schoolName,
+      summary: `ขึ้นทะเบียนตำแหน่งเลขที่รับโอนจาก ${payload.externalDistrictName} เข้า ${payload.schoolName} (${newItems.map((i) => i.positionNo).join(', ')})`,
+      details: {
+        externalDistrictName: payload.externalDistrictName,
+        addedCount: newItems.length,
+        positionNumbers: newItems.map((i) => i.positionNo),
+      },
+    });
   }
 
   const districts = useMemo(
@@ -833,7 +928,7 @@ export default function App() {
             </div>
             <div className="h-72 animate-pulse rounded-lg border border-[#E5E7EB] bg-white" />
           </div>
-        ) : activeTab === 'workload' && workloadSubTab === 'students' ? (
+        ) : activeTab === 'workload' && (workloadSubTab === 'students' || workloadSubTab === 'calculator') ? (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white p-1.5 w-fit print:hidden">
               <button
@@ -846,31 +941,56 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setWorkloadSubTab('students')}
-                className="rounded-md bg-[#1E3A8A] px-3.5 py-2 text-sm font-medium text-white shadow-xs"
+                className={`rounded-md px-3.5 py-2 text-sm font-medium transition-colors ${
+                  workloadSubTab === 'students'
+                    ? 'bg-[#1E3A8A] text-white shadow-xs'
+                    : 'text-[#6B7280] hover:text-[#111827]'
+                }`}
               >
                 ข้อมูลนักเรียนแยกชั้น (SchoolMIS)
               </button>
+              <button
+                type="button"
+                onClick={() => setWorkloadSubTab('calculator')}
+                className={`rounded-md px-3.5 py-2 text-sm font-medium transition-colors ${
+                  workloadSubTab === 'calculator'
+                    ? 'bg-[#1E3A8A] text-white shadow-xs'
+                    : 'text-[#6B7280] hover:text-[#111827]'
+                }`}
+              >
+                คำนวณอัตรากำลัง (ทีละขั้นตอน)
+              </button>
             </div>
-            <StudentBreakdownsView
-              records={studentBreakdowns ?? []}
-              staffingRecords={records}
-              semesters={breakdownSemesters}
-              selectedSemester={selectedBreakdownSemester}
-              mode={studentBreakdownMode}
-              supabaseStatus={supabaseStatus}
-              loading={loadingBreakdowns}
-              selectedCriteriaFilter={selectedCriteriaFilter}
-              onSelectCriteriaFilter={setSelectedCriteriaFilter}
-              onSelectSemester={handleSelectBreakdownSemester}
-              onOpenUploadStudents={() => handleOpenUpload('students')}
-              onDeleteRecord={handleDeleteStudentBreakdown}
-              onDeleteSemester={handleDeleteStudentSemester}
-              onSeedDefault={handleSeedDefaultBreakdowns}
-              onOpenWorkload={handleOpenWorkloadFromBreakdown}
-              onOpenSetup={() => setIsSetupOpen(true)}
-              isStaffAuthenticated={isStaffAuthenticated}
-              onRequireStaffAuth={() => setIsStaffAuthOpen(true)}
-            />
+            {workloadSubTab === 'students' ? (
+              <StudentBreakdownsView
+                records={studentBreakdowns ?? []}
+                staffingRecords={records}
+                semesters={breakdownSemesters}
+                selectedSemester={selectedBreakdownSemester}
+                mode={studentBreakdownMode}
+                supabaseStatus={supabaseStatus}
+                loading={loadingBreakdowns}
+                selectedCriteriaFilter={selectedCriteriaFilter}
+                onSelectCriteriaFilter={setSelectedCriteriaFilter}
+                onSelectSemester={handleSelectBreakdownSemester}
+                onOpenUploadStudents={() => handleOpenUpload('students')}
+                onDeleteRecord={handleDeleteStudentBreakdown}
+                onDeleteSemester={handleDeleteStudentSemester}
+                onSeedDefault={handleSeedDefaultBreakdowns}
+                onOpenWorkload={handleOpenWorkloadFromBreakdown}
+                onOpenSetup={() => setIsSetupOpen(true)}
+                isStaffAuthenticated={isStaffAuthenticated}
+                onRequireStaffAuth={() => setIsStaffAuthOpen(true)}
+              />
+            ) : (
+              <StaffingCalculatorView
+                records={records}
+                studentBreakdowns={studentBreakdowns}
+                transfers={periodTransfers}
+                preferredSchoolCode={preferredWorkloadCode}
+                periodLabel={currentPeriodLabel}
+              />
+            )}
           </div>
         ) : periods.length === 0 ? (
           <section className="rounded-lg border border-dashed border-[#D1D5DB] bg-white px-6 py-14 text-center">
@@ -944,6 +1064,7 @@ export default function App() {
                 positionNumbers={positionNumbers}
                 transfers={periodTransfers}
                 onTransfersChange={setPeriodTransfers}
+                onRegisterInboundPositions={handleRegisterInboundPositions}
                 onOpenPositionRegistry={() => setActiveTab('position-numbers')}
                 supabaseStatus={supabaseStatus}
                 onOpenSetup={() => setIsSetupOpen(true)}
@@ -994,6 +1115,13 @@ export default function App() {
                     className="rounded-md px-3.5 py-2 text-sm font-medium text-[#6B7280] transition-colors hover:text-[#111827]"
                   >
                     ข้อมูลนักเรียนแยกชั้น (SchoolMIS)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWorkloadSubTab('calculator')}
+                    className="rounded-md px-3.5 py-2 text-sm font-medium text-[#6B7280] transition-colors hover:text-[#111827]"
+                  >
+                    คำนวณอัตรากำลัง (ทีละขั้นตอน)
                   </button>
                 </div>
                 <WorkloadReportView
@@ -1136,6 +1264,7 @@ export default function App() {
         }
         isStaffAuthenticated={isStaffAuthenticated}
         onRequireStaffAuth={() => setIsStaffAuthOpen(true)}
+        onRegisterInboundPositions={handleRegisterInboundPositions}
         onCreateTransfer={(payload) => {
           const id =
             typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
