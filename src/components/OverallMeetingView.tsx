@@ -329,6 +329,12 @@ function getDiffCellStyle(val: number): string {
   return 'text-[#4B5563]';
 }
 
+function getVacantCellStyle(val: number): string {
+  if (val >= 2) return 'bg-[#FDE68A] text-[#78350F] font-bold';
+  if (val > 0) return 'bg-[#FEF3C7] text-[#92400E] font-bold';
+  return 'text-[#9CA3AF]';
+}
+
 function getPctCellStyle(val: number): string {
   if (val <= -20) return 'bg-[#FEE2E2] text-[#991B1B] font-bold';
   if (val < 0) return 'bg-[#FEF2F2] text-[#B91C1C] font-semibold';
@@ -3179,10 +3185,10 @@ export function OverallMeetingView({
                     )}
                     {renderResizeHandle('tea')}
                   </th>
-                  <th className={`${headerPad} relative whitespace-nowrap`}>
+                  <th className={`${headerPad} relative bg-[#FFFBEB] whitespace-nowrap`}>
                     {renderSortHeader(
                       'vacantTeacher',
-                      <span className="block text-center">
+                      <span className="block text-center text-[#92400E]">
                         ครู
                         <br />
                         (ว่าง)
@@ -3591,12 +3597,16 @@ export function OverallMeetingView({
                       </td>
 
                       {/* Col 12: ครู (ว่าง) */}
-                      <td className={`${cellPad} text-center`}>
+                      <td className={`${cellPad} text-center ${getVacantCellStyle(data.vacantTeacher)}`}>
                         {renderEditableNumericCell(data, 'vacant_teacher', data.vacantTeacher, {
                           editable: canEditRow,
                           bold: data.vacantTeacher > 0,
                           textClass:
-                            data.vacantTeacher > 0 ? 'text-[#D97706]' : 'text-[#9CA3AF]',
+                            data.vacantTeacher >= 2
+                              ? 'text-[#78350F] font-bold'
+                              : data.vacantTeacher > 0
+                                ? 'text-[#92400E] font-bold'
+                                : 'text-[#9CA3AF]',
                         })}
                       </td>
 
@@ -3937,7 +3947,13 @@ export function OverallMeetingView({
                   <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
                     {formatNumber(grandTotals.tea)}
                   </td>
-                  <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num text-[#B45309]">
+                  <td
+                    className={`px-2.5 py-3 text-center font-mono-num ${
+                      grandTotals.vacTea > 0
+                        ? 'bg-[#FDE68A] text-[#78350F] font-bold'
+                        : 'bg-[#DBEAFE] text-[#4B5563]'
+                    }`}
+                  >
                     {formatNumber(grandTotals.vacTea)}
                   </td>
                   <td className="bg-[#DBEAFE] px-2.5 py-3 text-center font-mono-num">
@@ -4102,6 +4118,15 @@ export function OverallMeetingView({
                       ครูถือจ่าย {data.j18PaidTeacher}/{data.criteriaTeacher} ({formatSigned(data.diffTeacher)}
                       {showPctJ18Col ? ` · ${formatPctSigned(data.diffTeacherPct)}` : ''})
                     </span>
+                    {data.vacantTeacher > 0 && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono-num ${getVacantCellStyle(
+                          data.vacantTeacher
+                        )}`}
+                      >
+                        ครูว่าง {formatNumber(data.vacantTeacher)}
+                      </span>
+                    )}
                     {showPctRealityCol && (
                       <span className={`rounded px-1.5 py-0.5 font-mono-num ${getPctCellStyle(data.realityTeacherPct)}`}>
                         สภาพจริง {formatPctSigned(data.realityTeacherPct)}

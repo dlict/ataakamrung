@@ -527,14 +527,40 @@ export async function exportOverallStaffingExcel(
       const startR = opts.formulaSourceRows[0];
       const endR = opts.formulaSourceRows[opts.formulaSourceRows.length - 1];
       setCell(11, { formula: `SUM(K${startR}:K${endR})`, result: d.actualTeacher }, 'center', '#,##0');
-      setCell(12, { formula: `SUM(L${startR}:L${endR})`, result: d.vacantTeacher }, 'center', '#,##0');
+      const vacCell = setCell(
+        12,
+        { formula: `SUM(L${startR}:L${endR})`, result: d.vacantTeacher },
+        'center',
+        '#,##0'
+      );
+      if (d.vacantTeacher > 0) {
+        vacCell.font = {
+          ...vacCell.font,
+          bold: true,
+          color: { argb: d.vacantTeacher >= 2 ? 'FF78350F' : 'FF92400E' },
+        };
+        vacCell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: d.vacantTeacher >= 2 ? 'FFFDE68A' : 'FFFEF3C7' },
+        };
+      }
       setCell(13, { formula: `K${rowNum}+L${rowNum}`, result: d.j18PaidTeacher }, 'center', '#,##0');
       setCell(14, { formula: `SUM(N${startR}:N${endR})`, result: d.criteriaTeacher }, 'center', '#,##0');
     } else {
       setCell(11, d.actualTeacher, 'center', '#,##0');
       const vacCell = setCell(12, d.vacantTeacher, 'center', '#,##0');
       if (d.vacantTeacher > 0) {
-        vacCell.font = { ...vacCell.font, bold: true, color: { argb: 'FFB45309' } };
+        vacCell.font = {
+          ...vacCell.font,
+          bold: true,
+          color: { argb: d.vacantTeacher >= 2 ? 'FF78350F' : 'FF92400E' },
+        };
+        vacCell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: d.vacantTeacher >= 2 ? 'FFFDE68A' : 'FFFEF3C7' },
+        };
       }
       setCell(13, { formula: `K${rowNum}+L${rowNum}`, result: d.j18PaidTeacher }, 'center', '#,##0');
       setCell(14, d.criteriaTeacher, 'center', '#,##0');
@@ -899,7 +925,11 @@ export async function exportOverallStaffingExcel(
         cell.value = { formula: buildLeafSumFormula(colLetter), result: resVal };
       }
       cell.alignment = { vertical: 'middle', horizontal: 'center' };
-      if (signedCols.has(c)) {
+      if (c === 12 && resVal > 0) {
+        cell.numFmt = '#,##0';
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDE68A' } };
+        cell.font = { ...cell.font, color: { argb: 'FF78350F' } };
+      } else if (signedCols.has(c)) {
         cell.numFmt = '+#,##0;-#,##0;0';
         if (resVal < 0) {
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFECACA' } };
