@@ -54,15 +54,15 @@ export function TopBar({
                 onClick={() => onTabChange(item.id)}
                 className={`relative py-5 text-[14px] lg:text-[15px] transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E3A8A] ${
                   isActive
-                    ? 'font-semibold text-[#111827]'
-                    : 'text-[#6B7280] hover:text-[#111827]'
+                    ? 'font-semibold text-[#1E3A8A]'
+                    : 'font-medium text-[#374151] hover:text-[#1E3A8A]'
                 }`}
               >
                 {item.label}
                 {isActive && (
                   <span
                     aria-hidden="true"
-                    className="absolute inset-x-0 bottom-0 h-[2px] bg-[#1E3A8A]"
+                    className="absolute inset-x-0 bottom-0 h-[2.5px] bg-[#1E3A8A]"
                   />
                 )}
               </button>
@@ -138,15 +138,15 @@ export function TopBar({
               onClick={() => onTabChange(item.id)}
               className={`relative flex-1 px-2.5 py-2.5 text-center text-[13px] transition-colors whitespace-nowrap shrink-0 ${
                 isActive
-                  ? 'font-semibold text-[#1E3A8A]'
-                  : 'text-[#6B7280] hover:text-[#111827]'
+                  ? 'font-semibold text-[#1E3A8A] bg-[#EFF6FF]/60'
+                  : 'font-medium text-[#374151] hover:text-[#1E3A8A]'
               }`}
             >
               {item.label}
               {isActive && (
                 <span
                   aria-hidden="true"
-                  className="absolute inset-x-2 bottom-0 h-[2px] bg-[#1E3A8A]"
+                  className="absolute inset-x-2 bottom-0 h-[2.5px] bg-[#1E3A8A]"
                 />
               )}
             </button>

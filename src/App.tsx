@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Archive,
+  Calculator,
+  FileText,
+  GitCompareArrows,
+  GraduationCap,
+} from 'lucide-react';
 import { ComparePeriodsView } from './components/ComparePeriodsView';
 import { CompareSchoolsView } from './components/CompareSchoolsView';
 import { OverallMeetingView } from './components/OverallMeetingView';
@@ -847,6 +854,59 @@ export default function App() {
     setActiveTab('workload');
   }
 
+  function renderWorkloadSubTabs() {
+    const items = [
+      {
+        id: 'report' as const,
+        label: 'แบบรายงานปริมาณงานรายโรงเรียน (A4)',
+        icon: FileText,
+      },
+      {
+        id: 'students' as const,
+        label: 'ข้อมูลนักเรียนแยกชั้น (SchoolMIS)',
+        icon: GraduationCap,
+      },
+      {
+        id: 'calculator' as const,
+        label: 'คำนวณอัตรากำลัง (ทีละขั้นตอน)',
+        icon: Calculator,
+      },
+    ];
+
+    return (
+      <div
+        role="tablist"
+        aria-label="เมนูย่อยปริมาณงานและนักเรียน"
+        className="inline-flex w-fit max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-[#EEF2F6] p-1.5 shadow-xs print:hidden"
+      >
+        {items.map((item) => {
+          const Icon = item.icon;
+          const isActive = workloadSubTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onClick={() => setWorkloadSubTab(item.id)}
+              className={`inline-flex items-center gap-2 rounded-md border px-3.5 py-2 text-sm font-semibold transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E3A8A] ${
+                isActive
+                  ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white shadow-sm'
+                  : 'border-[#D1D5DB] bg-white text-[#1F2937] hover:border-[#93C5FD] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
+              }`}
+            >
+              <Icon
+                className={`h-4 w-4 shrink-0 ${isActive ? 'text-white' : 'text-[#4B5563]'}`}
+                aria-hidden="true"
+              />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F8F9FA] text-[#111827] print:bg-white">
       <TopBar
@@ -930,37 +990,7 @@ export default function App() {
           </div>
         ) : activeTab === 'workload' && (workloadSubTab === 'students' || workloadSubTab === 'calculator') ? (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white p-1.5 w-fit print:hidden">
-              <button
-                type="button"
-                onClick={() => setWorkloadSubTab('report')}
-                className="rounded-md px-3.5 py-2 text-sm font-medium text-[#6B7280] transition-colors hover:text-[#111827]"
-              >
-                แบบรายงานปริมาณงานรายโรงเรียน (A4)
-              </button>
-              <button
-                type="button"
-                onClick={() => setWorkloadSubTab('students')}
-                className={`rounded-md px-3.5 py-2 text-sm font-medium transition-colors ${
-                  workloadSubTab === 'students'
-                    ? 'bg-[#1E3A8A] text-white shadow-xs'
-                    : 'text-[#6B7280] hover:text-[#111827]'
-                }`}
-              >
-                ข้อมูลนักเรียนแยกชั้น (SchoolMIS)
-              </button>
-              <button
-                type="button"
-                onClick={() => setWorkloadSubTab('calculator')}
-                className={`rounded-md px-3.5 py-2 text-sm font-medium transition-colors ${
-                  workloadSubTab === 'calculator'
-                    ? 'bg-[#1E3A8A] text-white shadow-xs'
-                    : 'text-[#6B7280] hover:text-[#111827]'
-                }`}
-              >
-                คำนวณอัตรากำลัง (ทีละขั้นตอน)
-              </button>
-            </div>
+            {renderWorkloadSubTabs()}
             {workloadSubTab === 'students' ? (
               <StudentBreakdownsView
                 records={studentBreakdowns ?? []}
@@ -1101,29 +1131,7 @@ export default function App() {
 
             {activeTab === 'workload' && (
               <div className="space-y-4">
-                <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white p-1.5 w-fit print:hidden">
-                  <button
-                    type="button"
-                    onClick={() => setWorkloadSubTab('report')}
-                    className="rounded-md bg-[#1E3A8A] px-3.5 py-2 text-sm font-medium text-white shadow-xs"
-                  >
-                    แบบรายงานปริมาณงานรายโรงเรียน (A4)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setWorkloadSubTab('students')}
-                    className="rounded-md px-3.5 py-2 text-sm font-medium text-[#6B7280] transition-colors hover:text-[#111827]"
-                  >
-                    ข้อมูลนักเรียนแยกชั้น (SchoolMIS)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setWorkloadSubTab('calculator')}
-                    className="rounded-md px-3.5 py-2 text-sm font-medium text-[#6B7280] transition-colors hover:text-[#111827]"
-                  >
-                    คำนวณอัตรากำลัง (ทีละขั้นตอน)
-                  </button>
-                </div>
+                {renderWorkloadSubTabs()}
                 <WorkloadReportView
                   records={filteredRecords}
                   buddhistYear={currentPeriod?.buddhist_year}
@@ -1149,28 +1157,44 @@ export default function App() {
 
             {activeTab === 'compare' && (
               <div className="space-y-4">
-                <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white p-1.5 w-fit print:hidden">
+                <div
+                  role="tablist"
+                  aria-label="เมนูย่อยเปรียบเทียบข้อมูล"
+                  className="inline-flex w-fit max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-[#EEF2F6] p-1.5 shadow-xs print:hidden"
+                >
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={compareSubTab === 'schools'}
                     onClick={() => setCompareSubTab('schools')}
-                    className={`rounded-md px-3.5 py-2 text-sm font-medium transition-colors ${
+                    className={`inline-flex items-center gap-2 rounded-md border px-3.5 py-2 text-sm font-semibold transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E3A8A] ${
                       compareSubTab === 'schools'
-                        ? 'bg-[#1E3A8A] text-white shadow-xs'
-                        : 'text-[#6B7280] hover:text-[#111827]'
+                        ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white shadow-sm'
+                        : 'border-[#D1D5DB] bg-white text-[#1F2937] hover:border-[#93C5FD] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
                     }`}
                   >
-                    เปรียบเทียบระหว่างโรงเรียน
+                    <GitCompareArrows
+                      className={`h-4 w-4 shrink-0 ${compareSubTab === 'schools' ? 'text-white' : 'text-[#4B5563]'}`}
+                      aria-hidden="true"
+                    />
+                    <span>เปรียบเทียบระหว่างโรงเรียน</span>
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={compareSubTab === 'periods'}
                     onClick={() => setCompareSubTab('periods')}
-                    className={`rounded-md px-3.5 py-2 text-sm font-medium transition-colors ${
+                    className={`inline-flex items-center gap-2 rounded-md border px-3.5 py-2 text-sm font-semibold transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E3A8A] ${
                       compareSubTab === 'periods'
-                        ? 'bg-[#1E3A8A] text-white shadow-xs'
-                        : 'text-[#6B7280] hover:text-[#111827]'
+                        ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white shadow-sm'
+                        : 'border-[#D1D5DB] bg-white text-[#1F2937] hover:border-[#93C5FD] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
                     }`}
                   >
-                    คลังงวดข้อมูล & เทียบรายเดือน
+                    <Archive
+                      className={`h-4 w-4 shrink-0 ${compareSubTab === 'periods' ? 'text-white' : 'text-[#4B5563]'}`}
+                      aria-hidden="true"
+                    />
+                    <span>คลังงวดข้อมูล & เทียบรายเดือน</span>
                   </button>
                 </div>
 

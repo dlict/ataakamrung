@@ -1279,7 +1279,11 @@ export function OverviewView({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 rounded-md bg-[#F3F4F6] p-1">
+          <div
+            role="tablist"
+            aria-label="มุมมองโรงเรียนที่ควรติดตาม"
+            className="flex flex-wrap items-center gap-1 rounded-lg border border-[#CBD5E1] bg-[#EEF2F6] p-1"
+          >
             {(
               [
                 { id: 'deficit', label: 'ขาดแคลนมากที่สุด' },
@@ -1288,20 +1292,25 @@ export function OverviewView({
                 { id: 'vacant_director', label: 'ว่างตำแหน่ง ผอ.' },
                 { id: 'retiring', label: 'มีผู้เกษียณ 1 ต.ค.' },
               ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setPriorityMode(tab.id)}
-                className={`rounded px-3 py-1.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  priorityMode === tab.id
-                    ? 'bg-white text-[#111827] shadow-xs'
-                    : 'text-[#6B7280] hover:text-[#111827]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+            ).map((tab) => {
+              const active = priorityMode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setPriorityMode(tab.id)}
+                  className={`rounded-md border px-3 py-1.5 text-sm font-semibold transition-all duration-150 whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white shadow-xs'
+                      : 'border-[#E2E8F0] bg-white text-[#1F2937] hover:border-[#93C5FD] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 

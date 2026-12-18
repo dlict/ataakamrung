@@ -877,7 +877,7 @@ export function PositionNumbersView({
               />
             </div>
 
-            <div className="flex flex-wrap gap-1 rounded-md bg-[#F3F4F6] p-1">
+            <div className="flex flex-wrap gap-1 rounded-md border border-[#CBD5E1] bg-[#EEF2F6] p-1">
               {(
                 [
                   { id: 'all', label: 'ทั้งหมด' },
@@ -890,10 +890,10 @@ export function PositionNumbersView({
                   key={f.id}
                   type="button"
                   onClick={() => setSchoolFilterMode(f.id)}
-                  className={`flex-1 rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  className={`flex-1 rounded border px-2 py-1 text-[11px] font-semibold transition-all duration-150 whitespace-nowrap ${
                     schoolFilterMode === f.id
-                      ? 'bg-white text-[#111827] shadow-xs'
-                      : 'text-[#6B7280] hover:text-[#111827]'
+                      ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white shadow-xs'
+                      : 'border-[#E2E8F0] bg-white text-[#1F2937] hover:border-[#93C5FD] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
                   }`}
                 >
                   {f.label}
@@ -1263,18 +1263,24 @@ export function PositionNumbersView({
           <div className="rounded-lg border border-[#E5E7EB] bg-white">
             {/* Category Tabs + Search Filters */}
             <div className="border-b border-[#E5E7EB] p-3.5 space-y-3">
-              <div className="flex flex-wrap items-center gap-1 rounded-md bg-[#F3F4F6] p-1">
+              <div
+                role="tablist"
+                aria-label="กลุ่มตำแหน่ง"
+                className="flex flex-wrap items-center gap-1 rounded-lg border border-[#CBD5E1] bg-[#EEF2F6] p-1"
+              >
                 {POSITION_GROUP_TABS.map((tab) => {
                   const active = groupTab === tab.id;
                   return (
                     <button
                       key={tab.id}
                       type="button"
+                      role="tab"
+                      aria-selected={active}
                       onClick={() => setGroupTab(tab.id)}
-                      className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      className={`rounded-md border px-3 py-1.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap shrink-0 ${
                         active
-                          ? 'bg-white text-[#111827] shadow-xs font-semibold'
-                          : 'text-[#6B7280] hover:text-[#111827]'
+                          ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white shadow-xs'
+                          : 'border-[#E2E8F0] bg-white text-[#1F2937] hover:border-[#93C5FD] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
                       }`}
                     >
                       {tab.label} ({formatNumber(groupTabCounts[tab.id])})

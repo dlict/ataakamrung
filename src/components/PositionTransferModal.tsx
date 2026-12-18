@@ -825,14 +825,14 @@ export function PositionTransferModal({
                 <span className="text-xs font-semibold text-[#1E3A8A]">
                   ตัวกรองตำแหน่ง:
                 </span>
-                <div className="inline-flex rounded-md border border-[#BFDBFE] bg-white p-0.5 text-xs">
+                <div className="inline-flex gap-1 rounded-md border border-[#93C5FD] bg-[#EEF2F6] p-0.5 text-xs">
                   <button
                     type="button"
                     onClick={() => handleToggleOnlyVacantMode(true)}
-                    className={`rounded px-2.5 py-1 font-medium transition-colors ${
+                    className={`rounded px-2.5 py-1 font-semibold transition-colors ${
                       onlyVacantMode
-                        ? 'bg-[#1E3A8A] text-white'
-                        : 'text-[#4B5563] hover:text-[#111827]'
+                        ? 'bg-[#1E3A8A] text-white shadow-xs'
+                        : 'bg-white text-[#1F2937] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
                     }`}
                   >
                     เฉพาะตำแหน่งว่าง
@@ -843,10 +843,10 @@ export function PositionTransferModal({
                   <button
                     type="button"
                     onClick={() => handleToggleOnlyVacantMode(false)}
-                    className={`rounded px-2.5 py-1 font-medium transition-colors ${
+                    className={`rounded px-2.5 py-1 font-semibold transition-colors ${
                       !onlyVacantMode
-                        ? 'bg-[#1E3A8A] text-white'
-                        : 'text-[#4B5563] hover:text-[#111827]'
+                        ? 'bg-[#1E3A8A] text-white shadow-xs'
+                        : 'bg-white text-[#1F2937] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
                     }`}
                   >
                     ทุกตำแหน่ง (ว่าง + ครอง)

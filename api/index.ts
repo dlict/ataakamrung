@@ -914,6 +914,8 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
     'diffSupport',
     'realityTotal',
     'realityTeacherPct',
+    'specialArea',
+    'note',
   ]);
   const sortRules: Array<{ field: string; dir: 'asc' | 'desc' }> = [];
   if (Array.isArray(s.sortRules)) {

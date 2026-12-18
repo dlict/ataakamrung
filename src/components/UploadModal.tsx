@@ -278,17 +278,17 @@ export function UploadModal({
           <div
             role="tablist"
             aria-label="ประเภทไฟล์ CSV ที่ต้องการนำเข้า"
-            className="grid grid-cols-2 gap-1.5 rounded-lg bg-[#F3F4F6] p-1"
+            className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#CBD5E1] bg-[#EEF2F6] p-1"
           >
             <button
               type="button"
               role="tab"
               aria-selected={uploadMode === 'staffing'}
               onClick={() => handleSwitchMode('staffing')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium transition-colors sm:text-sm ${
+              className={`inline-flex items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-xs font-semibold transition-all duration-150 sm:text-sm ${
                 uploadMode === 'staffing'
-                  ? 'bg-white text-[#111827] shadow-xs'
-                  : 'text-[#6B7280] hover:text-[#111827]'
+                  ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white shadow-xs'
+                  : 'border-[#E2E8F0] bg-white text-[#1F2937] hover:border-[#93C5FD] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
               }`}
             >
               <Users className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -299,10 +299,10 @@ export function UploadModal({
               role="tab"
               aria-selected={uploadMode === 'students'}
               onClick={() => handleSwitchMode('students')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium transition-colors sm:text-sm ${
+              className={`inline-flex items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-xs font-semibold transition-all duration-150 sm:text-sm ${
                 uploadMode === 'students'
-                  ? 'bg-white text-[#111827] shadow-xs'
-                  : 'text-[#6B7280] hover:text-[#111827]'
+                  ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white shadow-xs'
+                  : 'border-[#E2E8F0] bg-white text-[#1F2937] hover:border-[#93C5FD] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
               }`}
             >
               <GraduationCap className="h-4 w-4 shrink-0" aria-hidden="true" />

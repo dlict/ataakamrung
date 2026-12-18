@@ -128,7 +128,9 @@ type SortField =
   | 'supportCriteria'
   | 'diffSupport'
   | 'realityTotal'
-  | 'realityTeacherPct';
+  | 'realityTeacherPct'
+  | 'specialArea'
+  | 'note';
 
 type SortDirection = 'asc' | 'desc';
 
@@ -168,10 +170,17 @@ const SORT_FIELD_OPTIONS: ReadonlyArray<{
   { field: 'diffSupport', label: 'ขาด/เกิน อัตราเสริม', section73Only: true },
   { field: 'realityTotal', label: 'รวมสภาพจริง' },
   { field: 'realityTeacherPct', label: '% สภาพจริงสุทธิ (เทียบ ว23)' },
+  { field: 'specialArea', label: 'พื้นที่พิเศษ', isText: true },
+  { field: 'note', label: 'หมายเหตุ / บันทึก', isText: true },
 ];
 
 function isTextSortField(field: SortField): boolean {
-  return field === 'schoolName' || field === 'district';
+  return (
+    field === 'schoolName' ||
+    field === 'district' ||
+    field === 'specialArea' ||
+    field === 'note'
+  );
 }
 
 function getSortFieldLabel(field: SortField): string {
@@ -179,6 +188,9 @@ function getSortFieldLabel(field: SortField): string {
 }
 
 function getSortDirectionLabel(field: SortField, dir: SortDirection): string {
+  if (field === 'specialArea' || field === 'note') {
+    return dir === 'desc' ? 'มีข้อมูลอยู่บนสุด (ก → ฮ)' : 'ไม่มีข้อมูลอยู่บนสุด';
+  }
   if (isTextSortField(field)) {
     return dir === 'asc' ? 'ก → ฮ (ตัวอักษร)' : 'ฮ → ก (ย้อนกลับ)';
   }
@@ -937,12 +949,64 @@ export function OverallMeetingView({
       .sort((ua, ub) => {
         const a = getUnitDisplayItem(ua);
         const b = getUnitDisplayItem(ub);
+        const getCodes = (u: typeof ua) =>
+          u.kind === 'group'
+            ? [u.main.schoolCode, ...u.branches.map((br) => br.schoolCode)]
+            : [u.item.schoolCode];
+        const getSpecialList = (codes: readonly string[]) => {
+          const out: string[] = [];
+          for (const code of codes) {
+            const items = effectiveSpecialAreas[code];
+            if (items && items.length > 0) out.push(...items);
+          }
+          return out;
+        };
+        const getNoteSortText = (codes: readonly string[]) => {
+          const parts: string[] = [];
+          for (const code of codes) {
+            const adj = transferAdjMap.get(code);
+            if (adj) {
+              for (const t of adj.outgoing) {
+                parts.push(
+                  `โอนออก ${TRANSFER_POSITION_LABELS[t.positionType]} ${t.toSchoolName} ${t.note}`.trim()
+                );
+              }
+              for (const t of adj.incoming) {
+                parts.push(
+                  `รับโอน ${TRANSFER_POSITION_LABELS[t.positionType]} ${t.fromSchoolName} ${t.note}`.trim()
+                );
+              }
+            }
+            const custom = effectiveSchoolNotes[code];
+            if (custom) parts.push(custom);
+          }
+          return parts.join(' ').trim();
+        };
+
         for (const rule of sortRules) {
           let cmp = 0;
           if (rule.field === 'schoolName') {
             cmp = a.schoolName.localeCompare(b.schoolName, 'th');
           } else if (rule.field === 'district') {
             cmp = a.district.localeCompare(b.district, 'th');
+          } else if (rule.field === 'specialArea') {
+            const aItems = getSpecialList(getCodes(ua));
+            const bItems = getSpecialList(getCodes(ub));
+            if (aItems.length !== bItems.length) {
+              cmp = aItems.length - bItems.length;
+            } else if (aItems.length > 0) {
+              cmp = bItems.join(' | ').localeCompare(aItems.join(' | '), 'th');
+            }
+          } else if (rule.field === 'note') {
+            const aNote = getNoteSortText(getCodes(ua));
+            const bNote = getNoteSortText(getCodes(ub));
+            const aHas = aNote.length > 0 ? 1 : 0;
+            const bHas = bNote.length > 0 ? 1 : 0;
+            if (aHas !== bHas) {
+              cmp = aHas - bHas;
+            } else if (aHas && bHas) {
+              cmp = bNote.localeCompare(aNote, 'th');
+            }
           } else {
             cmp = a[rule.field] - b[rule.field];
           }
@@ -960,6 +1024,9 @@ export function OverallMeetingView({
     includeSection73,
     relatedBranchCodes,
     sortRules,
+    effectiveSpecialAreas,
+    effectiveSchoolNotes,
+    transferAdjMap,
   ]);
 
   // 3) แปลงเป็นแถวสำหรับแสดงผล (คงปุ่ม + ขยายดูสาขาไว้เสมอในทุกการเรียง/กรอง)
@@ -1874,25 +1941,33 @@ export function OverallMeetingView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex h-9 items-center rounded-md border border-[#E5E7EB] bg-[#F3F4F6] p-0.5 text-xs">
+            <div
+              role="tablist"
+              aria-label="โหมดข้อมูลตาราง"
+              className="inline-flex h-9 items-center gap-1 rounded-md border border-[#CBD5E1] bg-[#EEF2F6] p-0.5 text-xs"
+            >
               <button
                 type="button"
+                role="tab"
+                aria-selected={viewDataMode === 'meeting'}
                 onClick={() => setViewDataMode('meeting')}
-                className={`h-7 rounded px-2.5 font-medium transition-colors whitespace-nowrap ${
+                className={`h-7 rounded px-2.5 font-semibold transition-all duration-150 whitespace-nowrap ${
                   viewDataMode === 'meeting'
-                    ? 'bg-white text-[#1E3A8A] shadow-xs'
-                    : 'text-[#6B7280] hover:text-[#111827]'
+                    ? 'bg-[#1E3A8A] text-white shadow-xs'
+                    : 'bg-white text-[#1F2937] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
                 }`}
               >
                 หลังจำลอง & ตัดโอน
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={viewDataMode === 'raw'}
                 onClick={() => setViewDataMode('raw')}
-                className={`h-7 rounded px-2.5 font-medium transition-colors whitespace-nowrap ${
+                className={`h-7 rounded px-2.5 font-semibold transition-all duration-150 whitespace-nowrap ${
                   viewDataMode === 'raw'
-                    ? 'bg-white text-[#111827] shadow-xs'
-                    : 'text-[#6B7280] hover:text-[#111827]'
+                    ? 'bg-[#111827] text-white shadow-xs'
+                    : 'bg-white text-[#1F2937] hover:bg-[#F3F4F6] hover:text-[#111827]'
                 }`}
               >
                 ข้อมูลจริง (จ.18 เดิม)
@@ -2485,8 +2560,8 @@ export function OverallMeetingView({
                 </div>
 
                 {/* Border Thickness Control */}
-                <div className="inline-flex h-9 items-center gap-0.5 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-0.5">
-                  <span className="px-1.5 text-xs text-[#6B7280]">เส้นตาราง:</span>
+                <div className="inline-flex h-9 items-center gap-1 rounded-md border border-[#CBD5E1] bg-[#EEF2F6] p-0.5">
+                  <span className="px-1.5 text-xs font-medium text-[#374151]">เส้นตาราง:</span>
                   {BORDER_OPTIONS.map((b) => (
                     <button
                       key={b.value}
@@ -2501,10 +2576,10 @@ export function OverallMeetingView({
                           details: { borderThickness: b.value },
                         });
                       }}
-                      className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
+                      className={`rounded px-2 py-1 text-xs font-semibold transition-colors ${
                         borderThickness === b.value
-                          ? 'bg-white text-[#1E3A8A] shadow-xs font-semibold'
-                          : 'text-[#6B7280] hover:text-[#111827]'
+                          ? 'bg-[#1E3A8A] text-white shadow-xs'
+                          : 'bg-white text-[#374151] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
                       }`}
                     >
                       {b.label}
@@ -2600,8 +2675,8 @@ export function OverallMeetingView({
                 </div>
 
                 {/* Density / Cell Padding */}
-                <div className="hidden sm:inline-flex h-9 items-center gap-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-0.5">
-                  <span className="px-1.5 text-xs text-[#6B7280]">ระยะช่อง:</span>
+                <div className="hidden sm:inline-flex h-9 items-center gap-1 rounded-md border border-[#CBD5E1] bg-[#EEF2F6] p-0.5">
+                  <span className="px-1.5 text-xs font-medium text-[#374151]">ระยะช่อง:</span>
                   {(
                     [
                       { id: 'compact', label: 'แคบ' },
@@ -2616,10 +2691,10 @@ export function OverallMeetingView({
                         hasStateEditsRef.current = true;
                         setDensity(d.id);
                       }}
-                      className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
+                      className={`rounded px-2 py-1 text-xs font-semibold transition-colors ${
                         density === d.id
-                          ? 'bg-white text-[#111827] shadow-xs'
-                          : 'text-[#6B7280] hover:text-[#111827]'
+                          ? 'bg-[#1E3A8A] text-white shadow-xs'
+                          : 'bg-white text-[#374151] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
                       }`}
                     >
                       {d.label}
@@ -2693,7 +2768,6 @@ export function OverallMeetingView({
 
                 <div className="mt-2.5 space-y-2">
                   {sortRules.map((rule, idx) => {
-                    const isText = isTextSortField(rule.field);
                     return (
                       <div
                         key={`${rule.field}-${idx}`}
@@ -2724,13 +2798,13 @@ export function OverallMeetingView({
                           onChange={(e) =>
                             handleUpdateSortRuleDir(idx, e.target.value as SortDirection)
                           }
-                          className="h-8 min-w-[155px] rounded border border-[#D1D5DB] bg-white px-2 text-xs font-medium text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                          className="h-8 min-w-[180px] rounded border border-[#D1D5DB] bg-white px-2 text-xs font-medium text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
                         >
-                          <option value="asc">
-                            {isText ? 'ก → ฮ (ตัวอักษร A→Z)' : 'น้อย → มาก'}
-                          </option>
                           <option value="desc">
-                            {isText ? 'ฮ → ก (ย้อนกลับ Z→A)' : 'มาก → น้อย'}
+                            {getSortDirectionLabel(rule.field, 'desc')}
+                          </option>
+                          <option value="asc">
+                            {getSortDirectionLabel(rule.field, 'asc')}
                           </option>
                         </select>
 
@@ -3268,7 +3342,11 @@ export function OverallMeetingView({
                           key={colKey}
                           className={`${headerPad} relative border-r border-[#E5E7EB] bg-[#FFFBEB] text-left font-medium text-[#92400E] whitespace-nowrap`}
                         >
-                          พื้นที่พิเศษ {idx + 1}
+                          {renderSortHeader(
+                            'specialArea',
+                            <span className="text-[#92400E]">พื้นที่พิเศษ {idx + 1}</span>,
+                            'left'
+                          )}
                           {renderResizeHandle(colKey)}
                         </th>
                       );
@@ -3276,7 +3354,7 @@ export function OverallMeetingView({
 
                   {/* หมายเหตุ / บันทึก */}
                   <th className={`${headerPad} relative bg-[#F8FAFC] text-left font-medium text-[#374151] whitespace-nowrap`}>
-                    หมายเหตุ / บันทึก
+                    {renderSortHeader('note', 'หมายเหตุ / บันทึก', 'left')}
                     {renderResizeHandle('note')}
                   </th>
                 </tr>

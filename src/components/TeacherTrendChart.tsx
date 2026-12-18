@@ -365,16 +365,16 @@ export function TeacherTrendChart({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 self-start rounded-md bg-[#F3F4F6] p-1 lg:self-auto">
+        <div className="flex flex-wrap items-center gap-1 self-start rounded-lg border border-[#CBD5E1] bg-[#EEF2F6] p-1 lg:self-auto">
           {SCOPE_OPTIONS.map((opt) => (
             <button
               key={opt.id}
               type="button"
               onClick={() => setScope(opt.id)}
-              className={`rounded px-3 py-1.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`rounded-md border px-3 py-1.5 text-sm font-semibold transition-all duration-150 whitespace-nowrap shrink-0 ${
                 scope === opt.id
-                  ? 'bg-white text-[#111827] shadow-xs'
-                  : 'text-[#6B7280] hover:text-[#111827]'
+                  ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white shadow-xs'
+                  : 'border-[#E2E8F0] bg-white text-[#1F2937] hover:border-[#93C5FD] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
               }`}
             >
               {opt.label}
