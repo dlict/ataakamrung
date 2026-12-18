@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -44,9 +44,15 @@ export function SpecialAreaModal({
 }: SpecialAreaModalProps) {
   const [items, setItems] = useState<string[]>([]);
   const [newItemText, setNewItemText] = useState('');
+  const lastOpenedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      lastOpenedKeyRef.current = null;
+      return;
+    }
+    if (lastOpenedKeyRef.current === schoolCode) return;
+    lastOpenedKeyRef.current = schoolCode;
     setItems(initialItems.map((s) => s.trim()).filter(Boolean));
     setNewItemText('');
   }, [isOpen, schoolCode, initialItems]);

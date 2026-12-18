@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowRightLeft,
@@ -57,6 +57,9 @@ interface PositionTransferModalProps {
   isStaffAuthenticated?: boolean;
   onRequireStaffAuth?: () => void;
 }
+
+const EMPTY_POSITIONS: SchoolPositionItem[] = [];
+const EMPTY_POS_NOS: string[] = [];
 
 const VACANT_POSITION_TYPES: readonly TransferPositionType[] = [
   'vacant_teacher',
@@ -178,10 +181,10 @@ export function PositionTransferModal({
   periodLabel,
   schools,
   transfers,
-  positionNumbers = [],
+  positionNumbers = EMPTY_POSITIONS,
   initialFromCode = null,
   initialPositionType = null,
-  initialPositionNumbers = [],
+  initialPositionNumbers = EMPTY_POS_NOS,
   onCreateTransfer,
   onRegisterInboundPositions,
   onUpdateTransferNote,
@@ -292,9 +295,17 @@ export function PositionTransferModal({
     [transfers]
   );
 
-  // Initialize selections when modal opens
+  const wasOpenRef = useRef(false);
+
+  // Initialize selections only when modal transitions from closed -> open
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     setTransferScope('internal');
     setExternalDistrictName('');
     setAutoRegisterInbound(true);
@@ -464,6 +475,56 @@ export function PositionTransferModal({
     if (transferScope === 'internal' && toCode === nextCode) {
       const fallback = schools.find((s) => s.schoolCode !== nextCode);
       setToCode(fallback?.schoolCode ?? '');
+    }
+  }
+
+  function handleFromSearchChange(nextQuery: string) {
+    setFromSearch(nextQuery);
+    const q = nextQuery.trim().toLowerCase();
+    const candidates = schools
+      .filter((s) => {
+        if (q && !`${s.schoolCode} ${s.schoolName} ${s.district}`.toLowerCase().includes(q)) {
+          return false;
+        }
+        return onlyVacantMode
+          ? hasAnyVacantPosition(s)
+          : POSITION_TYPES_ORDER.some((pos) => getAvailableForPosition(s, pos) > 0);
+      })
+      .sort((a, b) => b.diffTotal - a.diffTotal || a.seqNo - b.seqNo);
+    if (candidates.length === 0) {
+      setFromCode('');
+      return;
+    }
+    if (!candidates.some((s) => s.schoolCode === fromCode)) {
+      handleChangeSource(candidates[0].schoolCode);
+    }
+  }
+
+  function handleToSearchChange(nextQuery: string) {
+    setToSearch(nextQuery);
+    const q = nextQuery.trim().toLowerCase();
+    const isAdminPos =
+      positionType === 'actual_director' ||
+      positionType === 'actual_deputy' ||
+      positionType === 'vacant_director' ||
+      positionType === 'vacant_deputy';
+    const candidates = schools
+      .filter((s) => {
+        if (transferScope === 'internal' && s.schoolCode === fromCode) return false;
+        if (!q) return true;
+        return `${s.schoolCode} ${s.schoolName} ${s.district}`.toLowerCase().includes(q);
+      })
+      .sort((a, b) =>
+        isAdminPos
+          ? a.diffAdmin - b.diffAdmin || a.diffTotal - b.diffTotal
+          : a.diffTeacher - b.diffTeacher || a.realityTotal - b.realityTotal
+      );
+    if (candidates.length === 0) {
+      setToCode('');
+      return;
+    }
+    if (!candidates.some((s) => s.schoolCode === toCode)) {
+      setToCode(candidates[0].schoolCode);
     }
   }
 
@@ -901,8 +962,8 @@ export function PositionTransferModal({
                       <input
                         type="search"
                         value={fromSearch}
-                        onChange={(e) => setFromSearch(e.target.value)}
-                        placeholder="ค้นหาต้นทาง..."
+                        onChange={(e) => handleFromSearchChange(e.target.value)}
+                        placeholder="ค้นหาต้นทาง (พิมพ์ชื่อ/รหัส/อำเภอ)..."
                         className="h-8 w-full rounded border border-[#D1D5DB] bg-white pl-8 pr-2 text-xs text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
                       />
                     </div>
@@ -1261,8 +1322,8 @@ export function PositionTransferModal({
                       <input
                         type="search"
                         value={toSearch}
-                        onChange={(e) => setToSearch(e.target.value)}
-                        placeholder="ค้นหาปลายทาง..."
+                        onChange={(e) => handleToSearchChange(e.target.value)}
+                        placeholder="ค้นหาปลายทาง (พิมพ์ชื่อ/รหัส/อำเภอ)..."
                         className="h-8 w-full rounded border border-[#D1D5DB] bg-white pl-8 pr-2 text-xs text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
                       />
                     </div>
@@ -1274,6 +1335,9 @@ export function PositionTransferModal({
                     onChange={(e) => setToCode(e.target.value)}
                     className="h-10 w-full rounded-md border border-[#D1D5DB] bg-white px-3 text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
                   >
+                    {deficitDestinations.length === 0 && otherDestinations.length === 0 && (
+                      <option value="">ไม่พบโรงเรียนปลายทางที่ตรงกับคำค้นหา</option>
+                    )}
                     {deficitDestinations.length > 0 && (
                       <optgroup
                         label={`โรงเรียนที่ต่ำกว่าเกณฑ์ / ขาดแคลน (${deficitDestinations.length} แห่ง)`}
