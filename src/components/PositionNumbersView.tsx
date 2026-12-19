@@ -17,10 +17,12 @@ import {
   buildTransferAdjustmentsMap,
   computeOverallSchool,
   TRANSFER_POSITION_LABELS,
+  type OverallSimulationOverride,
   type PositionTransfer,
   type TransferPositionType,
 } from '../utils/overallStaffingModel';
 import {
+  applyOverallOverrideToRecord,
   buildMissingJ18ScaffoldItems,
   buildOutgoingTransferLookup,
   computeSchoolPositionReconciliation,
@@ -50,6 +52,8 @@ interface PositionNumbersViewProps {
   saving: boolean;
   saveError: string;
   transfers: PositionTransfer[];
+  simOverrides?: Record<string, OverallSimulationOverride>;
+  schoolNotes?: Record<string, string>;
   supabaseStatus: SupabaseStatus | null;
   onReplacePositionNumbers: (
     nextItems: SchoolPositionItem[],
@@ -97,6 +101,39 @@ function isPlaceholderPositionNo(posNo: string): boolean {
   return /^(ผอ|ผอว่าง|รองผอ|รองผอว่าง|ครู|ครูว่าง|พรก|จ้าง)-/.test(posNo.trim());
 }
 
+const EMPTY_OVERRIDES: Record<string, OverallSimulationOverride> = {};
+const EMPTY_SCHOOL_NOTES: Record<string, string> = {};
+
+interface QuickVacantDraftRow {
+  rowKey: string;
+  schoolCode: string;
+  schoolName: string;
+  district: string;
+  slotIndex: number;
+  totalSlots: number;
+  positionNo: string;
+  directPayNo: string;
+  note: string;
+}
+
+function getCategoryStyle(category: PositionCategory): string {
+  switch (category) {
+    case 'director':
+    case 'deputy':
+      return 'bg-[#EEF2FF] text-[#3730A3] border border-[#C7D2FE]';
+    case 'teacher':
+      return 'bg-[#EFF6FF] text-[#1E3A8A] border border-[#BFDBFE]';
+    case 'royal_decree':
+    case 'contract':
+      return 'bg-[#F0FDFA] text-[#0F766E] border border-[#99F6E4]';
+    case 'district_admin':
+    case 'supervisor':
+      return 'bg-[#F5F3FF] text-[#5B21B6] border border-[#DDD6FE]';
+    default:
+      return 'bg-[#F3F4F6] text-[#374151] border border-[#E5E7EB]';
+  }
+}
+
 export function PositionNumbersView({
   records,
   periodLabel,
@@ -105,6 +142,8 @@ export function PositionNumbersView({
   saving,
   saveError,
   transfers,
+  simOverrides = EMPTY_OVERRIDES,
+  schoolNotes = EMPTY_SCHOOL_NOTES,
   supabaseStatus,
   onReplacePositionNumbers,
   onImportPayrollPositions,
@@ -167,10 +206,24 @@ export function PositionNumbersView({
   const [exporting, setExporting] = useState(false);
   const [scaffoldNotice, setScaffoldNotice] = useState('');
 
+  // Quick batch vacant position entry modal (from amber sync banner)
+  const [isQuickVacantOpen, setIsQuickVacantOpen] = useState(false);
+  const [quickVacantRows, setQuickVacantRows] = useState<QuickVacantDraftRow[]>([]);
+  const [quickVacantSearch, setQuickVacantSearch] = useState('');
+  const [quickVacantError, setQuickVacantError] = useState('');
+
   const recordByCode = useMemo(
     () => new Map(records.map((r) => [r.school_code, r])),
     [records]
   );
+
+  const effectiveRecordByCode = useMemo(() => {
+    const map = new Map<string, SchoolStaffingRecord>();
+    for (const r of records) {
+      map.set(r.school_code, applyOverallOverrideToRecord(r, simOverrides[r.school_code]));
+    }
+    return map;
+  }, [records, simOverrides]);
 
   const transferAdjMap = useMemo(
     () => buildTransferAdjustmentsMap(transfers),
@@ -182,11 +235,16 @@ export function PositionNumbersView({
     for (const r of records) {
       map.set(
         r.school_code,
-        computeOverallSchool(r, undefined, undefined, transferAdjMap.get(r.school_code))
+        computeOverallSchool(
+          r,
+          simOverrides[r.school_code],
+          undefined,
+          transferAdjMap.get(r.school_code)
+        )
       );
     }
     return map;
-  }, [records, transferAdjMap]);
+  }, [records, simOverrides, transferAdjMap]);
 
   // Map transferred-out positionNos & directPayNos in active period
   const outgoingTransferLookup = useMemo(
@@ -213,17 +271,32 @@ export function PositionNumbersView({
     [positionNumbers]
   );
 
-  // School directory with reconciliation status
+  // School directory with reconciliation status (synced with live simOverrides)
   const filteredSchoolsList = useMemo(() => {
     const q = schoolSearch.trim().toLowerCase();
     return records
-      .map((rec) => {
-        const sItems = itemsBySchoolCode.get(rec.school_code) ?? [];
-        const recon = computeSchoolPositionReconciliation(rec, sItems);
-        const comp = computedByCode.get(rec.school_code);
-        return { rec, sItems, recon, comp };
+      .map((rawRec) => {
+        const effectiveRec = effectiveRecordByCode.get(rawRec.school_code) ?? rawRec;
+        const sItems = itemsBySchoolCode.get(rawRec.school_code) ?? [];
+        const recon = computeSchoolPositionReconciliation(effectiveRec, sItems);
+        const rawRecon = computeSchoolPositionReconciliation(rawRec, sItems);
+        const comp = computedByCode.get(rawRec.school_code);
+        const hasOverride = Boolean(simOverrides[rawRec.school_code]);
+        const vacantTotal = recon.teacherVacantJ18 + recon.directorVacant + recon.deputyVacant;
+        const overrideDeltaVacant = recon.teacherVacantJ18 - rawRecon.teacherVacantJ18;
+        return {
+          rec: rawRec,
+          effectiveRec,
+          sItems,
+          recon,
+          rawRecon,
+          comp,
+          hasOverride,
+          vacantTotal,
+          overrideDeltaVacant,
+        };
       })
-      .filter(({ rec, recon, comp }) => {
+      .filter(({ rec, recon, comp, vacantTotal }) => {
         if (q) {
           const hay = `${rec.school_code} ${rec.school_name} ${rec.district}`.toLowerCase();
           if (!hay.includes(q)) return false;
@@ -232,25 +305,90 @@ export function PositionNumbersView({
           return Boolean(comp && (comp.diffTeacher > 0 || comp.diffAdmin > 0));
         }
         if (schoolFilterMode === 'has_vacant') {
-          return recon.teacherVacantJ18 > 0 || recon.directorVacant > 0 || recon.deputyVacant > 0;
+          return vacantTotal > 0 || recon.teacherVacantRegistered > 0;
         }
         if (schoolFilterMode === 'incomplete_j18') {
           return recon.totalRegisteredCore < recon.totalExpectedCore;
         }
         return true;
       });
-  }, [records, itemsBySchoolCode, computedByCode, schoolSearch, schoolFilterMode]);
+  }, [
+    records,
+    effectiveRecordByCode,
+    itemsBySchoolCode,
+    computedByCode,
+    simOverrides,
+    schoolSearch,
+    schoolFilterMode,
+  ]);
+
+  const syncedMismatchSummary = useMemo(() => {
+    let schoolsCount = 0;
+    let extraVacantUnregistered = 0;
+    const missingSlots: Array<{
+      rowKey: string;
+      schoolCode: string;
+      schoolName: string;
+      district: string;
+      slotIndex: number;
+      totalSlots: number;
+      defaultNote: string;
+    }> = [];
+    for (const r of records) {
+      if (!simOverrides[r.school_code]) continue;
+      const eff = effectiveRecordByCode.get(r.school_code) ?? r;
+      const sItems = itemsBySchoolCode.get(r.school_code) ?? [];
+      const effRecon = computeSchoolPositionReconciliation(eff, sItems);
+      const rawRecon = computeSchoolPositionReconciliation(r, sItems);
+      const missingVac = Math.max(0, effRecon.teacherVacantJ18 - effRecon.teacherVacantRegistered);
+      const changed =
+        effRecon.teacherVacantJ18 !== rawRecon.teacherVacantJ18 ||
+        effRecon.teacherOccupiedJ18 !== rawRecon.teacherOccupiedJ18 ||
+        effRecon.directorActual !== rawRecon.directorActual ||
+        effRecon.deputyActual !== rawRecon.deputyActual ||
+        effRecon.royalDecreeJ18 !== rawRecon.royalDecreeJ18 ||
+        effRecon.contractJ18 !== rawRecon.contractJ18;
+      if (changed) {
+        schoolsCount += 1;
+        if (effRecon.teacherVacantJ18 > rawRecon.teacherVacantJ18 && missingVac > 0) {
+          extraVacantUnregistered += missingVac;
+          const noteFromTable = schoolNotes[r.school_code] ?? '';
+          for (let i = 0; i < missingVac; i += 1) {
+            missingSlots.push({
+              rowKey: `${r.school_code}::${i + 1}`,
+              schoolCode: r.school_code,
+              schoolName: r.school_name,
+              district: r.district,
+              slotIndex: i + 1,
+              totalSlots: missingVac,
+              defaultNote: noteFromTable,
+            });
+          }
+        }
+      }
+    }
+    return { schoolsCount, extraVacantUnregistered, missingSlots };
+  }, [records, simOverrides, effectiveRecordByCode, itemsBySchoolCode, schoolNotes]);
 
   const isDistrictOfficeSelected = selectedSchoolCode === DISTRICT_OFFICE_CODE;
   const selectedRecord =
     selectedSchoolCode !== 'all' && !isDistrictOfficeSelected
       ? recordByCode.get(selectedSchoolCode)
       : undefined;
+  const selectedEffectiveRecord =
+    selectedRecord ? effectiveRecordByCode.get(selectedRecord.school_code) ?? selectedRecord : undefined;
   const selectedSchoolItems =
     selectedSchoolCode !== 'all'
       ? itemsBySchoolCode.get(selectedSchoolCode) ?? []
       : positionNumbers;
   const selectedReconciliation = useMemo(
+    () =>
+      selectedEffectiveRecord
+        ? computeSchoolPositionReconciliation(selectedEffectiveRecord, selectedSchoolItems)
+        : null,
+    [selectedEffectiveRecord, selectedSchoolItems]
+  );
+  const selectedRawReconciliation = useMemo(
     () =>
       selectedRecord
         ? computeSchoolPositionReconciliation(selectedRecord, selectedSchoolItems)
@@ -500,21 +638,21 @@ export function PositionNumbersView({
       onRequireStaffAuth?.();
       return;
     }
-    if (!selectedRecord) return;
-    const created = buildMissingJ18ScaffoldItems(selectedRecord, selectedSchoolItems);
+    if (!selectedEffectiveRecord) return;
+    const created = buildMissingJ18ScaffoldItems(selectedEffectiveRecord, selectedSchoolItems);
     if (created.length === 0) {
-      setScaffoldNotice('ตำแหน่งเลขที่ของโรงเรียนนี้ครบตามยอด จ.18 และอัตราเสริมแล้ว');
+      setScaffoldNotice('ตำแหน่งเลขที่ของโรงเรียนนี้ครบตามยอด จ.18 ล่าสุด (รวมค่าปรับจากตารางอัตรากำลัง) แล้ว');
       setTimeout(() => setScaffoldNotice(''), 3500);
       return;
     }
     onReplacePositionNumbers([...positionNumbers, ...created], {
       action_type: 'position_number_import',
-      school_code: selectedRecord.school_code,
-      school_name: selectedRecord.school_name,
-      summary: `สร้างโครงตำแหน่งเลขที่ตามยอด จ.18 จำนวน ${created.length} อัตรา ให้ ${selectedRecord.school_name}`,
+      school_code: selectedEffectiveRecord.school_code,
+      school_name: selectedEffectiveRecord.school_name,
+      summary: `สร้างโครงตำแหน่งเลขที่ตามยอดปัจจุบัน จำนวน ${created.length} อัตรา ให้ ${selectedEffectiveRecord.school_name}`,
       details: { count: created.length },
     });
-    setScaffoldNotice(`เพิ่มโครงตำแหน่งตามยอด จ.18 อีก ${created.length} รายการ (กดแก้ไขเพื่อกรอกเลขที่จริง)`);
+    setScaffoldNotice(`เพิ่มโครงตำแหน่งตามยอดปัจจุบันอีก ${created.length} รายการ (กดแก้ไขเพื่อกรอกเลขที่จริง)`);
     setTimeout(() => setScaffoldNotice(''), 4500);
   }
 
@@ -671,6 +809,134 @@ export function PositionNumbersView({
     }
   }
 
+  function openQuickVacantBatchModal() {
+    if (syncedMismatchSummary.missingSlots.length === 0) {
+      setSchoolFilterMode('has_vacant');
+      return;
+    }
+    setQuickVacantSearch('');
+    setQuickVacantError('');
+    setQuickVacantRows(
+      syncedMismatchSummary.missingSlots.map((slot) => ({
+        rowKey: slot.rowKey,
+        schoolCode: slot.schoolCode,
+        schoolName: slot.schoolName,
+        district: slot.district,
+        slotIndex: slot.slotIndex,
+        totalSlots: slot.totalSlots,
+        positionNo: '',
+        directPayNo: '',
+        note: slot.defaultNote,
+      }))
+    );
+    setIsQuickVacantOpen(true);
+  }
+
+  function updateQuickVacantRow(
+    rowKey: string,
+    field: 'positionNo' | 'directPayNo' | 'note',
+    value: string
+  ) {
+    setQuickVacantError('');
+    setQuickVacantRows((prev) =>
+      prev.map((row) => (row.rowKey === rowKey ? { ...row, [field]: value } : row))
+    );
+  }
+
+  const quickVacantMeta = useMemo(() => {
+    const existingSet = new Set(positionNumbers.map((p) => p.positionNo.trim().toLowerCase()));
+    const countsInBatch = new Map<string, number>();
+    for (const row of quickVacantRows) {
+      const cleanPos = row.positionNo.trim().toLowerCase();
+      if (cleanPos) {
+        countsInBatch.set(cleanPos, (countsInBatch.get(cleanPos) ?? 0) + 1);
+      }
+    }
+    const conflicts = new Set<string>();
+    let filledCount = 0;
+    for (const row of quickVacantRows) {
+      const cleanPos = row.positionNo.trim();
+      const cleanPay = row.directPayNo.trim();
+      if (cleanPos || cleanPay) {
+        filledCount += 1;
+      }
+      if (cleanPos) {
+        const lower = cleanPos.toLowerCase();
+        if (existingSet.has(lower) || (countsInBatch.get(lower) ?? 0) > 1) {
+          conflicts.add(row.rowKey);
+        }
+      }
+    }
+    const q = quickVacantSearch.trim().toLowerCase();
+    const visibleRows = q
+      ? quickVacantRows.filter((row) =>
+          `${row.schoolName} ${row.schoolCode} ${row.district} ${row.note}`.toLowerCase().includes(q)
+        )
+      : quickVacantRows;
+    return { conflicts, filledCount, visibleRows };
+  }, [quickVacantRows, positionNumbers, quickVacantSearch]);
+
+  function handleSaveQuickVacantBatch() {
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return;
+    }
+    const filled = quickVacantRows.filter(
+      (r) => r.positionNo.trim() !== '' || r.directPayNo.trim() !== ''
+    );
+    if (filled.length === 0) {
+      setQuickVacantError('กรุณากรอกเลขที่ตำแหน่ง หรือเลขจ่ายตรง อย่างน้อย 1 แถว');
+      return;
+    }
+    const missingPosNo = filled.filter((r) => r.positionNo.trim() === '');
+    if (missingPosNo.length > 0) {
+      setQuickVacantError(
+        `มี ${missingPosNo.length} แถวที่กรอกเลขจ่ายตรงแล้ว แต่ยังไม่ได้กรอกเลขที่ตำแหน่ง`
+      );
+      return;
+    }
+    if (quickVacantMeta.conflicts.size > 0) {
+      setQuickVacantError(
+        `พบเลขที่ตำแหน่งซ้ำกับที่มีอยู่แล้วหรือซ้ำกันในรายการ (${quickVacantMeta.conflicts.size} แถว)`
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const newItems: SchoolPositionItem[] = filled.map((r) => ({
+      id: makeUuid(),
+      unitType: 'school',
+      schoolCode: r.schoolCode,
+      schoolName: r.schoolName,
+      directPayNo: r.directPayNo.trim() || undefined,
+      positionNo: r.positionNo.trim(),
+      category: 'teacher',
+      status: 'vacant',
+      positionTitle: DEFAULT_TITLES_BY_CATEGORY.teacher,
+      holderName: '',
+      majorSubject: '',
+      note: r.note.trim(),
+      updatedAt: nowIso,
+    }));
+
+    const schoolNamesUnique = Array.from(new Set(filled.map((r) => r.schoolName)));
+    onReplacePositionNumbers([...positionNumbers, ...newItems], {
+      action_type: 'position_number_add',
+      summary: `ลงทะเบียนตำแหน่งครูว่างแบบเรียงแถว ${newItems.length} ตำแหน่ง (${schoolNamesUnique.length} โรงเรียน)`,
+      details: {
+        count: newItems.length,
+        schools: schoolNamesUnique,
+        positionNos: newItems.map((i) => i.positionNo),
+      },
+    });
+    setImportSuccessNotice(
+      `บันทึกเลขที่ตำแหน่งครูว่างเรียบร้อยแล้ว ${formatNumber(newItems.length)} ตำแหน่ง (${formatNumber(schoolNamesUnique.length)} โรงเรียน)`
+    );
+    setTimeout(() => setImportSuccessNotice(''), 6000);
+    setIsQuickVacantOpen(false);
+    setQuickVacantRows([]);
+  }
+
   return (
     <section className="space-y-5">
       {/* Header Row */}
@@ -756,20 +1022,91 @@ export function PositionNumbersView({
         </div>
       )}
 
-      {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#E5E7EB] bg-[#E5E7EB] lg:grid-cols-5">
-        <div className="bg-white px-4 py-3.5">
-          <div className="text-xs text-[#6B7280]">
+      {syncedMismatchSummary.schoolsCount > 0 && (
+        <div
+          role={syncedMismatchSummary.extraVacantUnregistered > 0 ? 'button' : undefined}
+          tabIndex={syncedMismatchSummary.extraVacantUnregistered > 0 ? 0 : undefined}
+          onClick={
+            syncedMismatchSummary.extraVacantUnregistered > 0
+              ? openQuickVacantBatchModal
+              : undefined
+          }
+          onKeyDown={(e) => {
+            if (
+              syncedMismatchSummary.extraVacantUnregistered > 0 &&
+              (e.key === 'Enter' || e.key === ' ')
+            ) {
+              e.preventDefault();
+              openQuickVacantBatchModal();
+            }
+          }}
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F59E0B] bg-[#FFFBEB] px-4 py-3 text-xs sm:text-sm text-[#78350F] ${
+            syncedMismatchSummary.extraVacantUnregistered > 0
+              ? 'cursor-pointer transition-colors hover:bg-[#FEF3C7]'
+              : ''
+          }`}
+        >
+          <div className="flex items-start gap-2">
+            <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]" aria-hidden="true" />
+            <span>
+              เชื่อมโยงยอดล่าสุดจาก <strong>ตารางอัตรากำลัง</strong> แล้ว ({formatNumber(syncedMismatchSummary.schoolsCount)} โรงเรียนที่มีการปรับตัวเลขจำลอง)
+              {syncedMismatchSummary.extraVacantUnregistered > 0 ? (
+                <>
+                  {' '}· มีตำแหน่งว่างปรับเพิ่มที่ยังไม่ลงทะเบียนเลขที่{' '}
+                  <strong className="rounded bg-[#FDE68A] px-1.5 py-0.5 text-[#78350F]">
+                    {formatNumber(syncedMismatchSummary.extraVacantUnregistered)} อัตรา
+                  </strong>
+                  <span className="ml-1.5 text-xs text-[#92400E] underline">
+                    คลิกเพื่อกรอกเลขที่ตำแหน่งและเลขจ่ายตรง
+                  </span>
+                </>
+              ) : null}
+            </span>
+          </div>
+          <div
+            className="flex flex-wrap items-center gap-2 shrink-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {syncedMismatchSummary.extraVacantUnregistered > 0 && (
+              <button
+                type="button"
+                onClick={openQuickVacantBatchModal}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#B45309] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#92400E] whitespace-nowrap shrink-0"
+              >
+                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  กรอกเลขที่ตำแหน่งทันที ({formatNumber(syncedMismatchSummary.extraVacantUnregistered)})
+                </span>
+              </button>
+            )}
+            {schoolFilterMode !== 'has_vacant' && (
+              <button
+                type="button"
+                onClick={() => setSchoolFilterMode('has_vacant')}
+                className="rounded-md border border-[#D97706] bg-white px-3 py-1.5 text-xs font-semibold text-[#92400E] hover:bg-[#FEF3C7] whitespace-nowrap shrink-0"
+              >
+                กรองดูในรายการ
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* KPI Summary Strip (Color-coded for instant scannability) */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        <div className="rounded-lg border border-[#BFDBFE] border-t-4 border-t-[#1E3A8A] bg-[#EFF6FF]/60 px-4 py-3.5">
+          <div className="text-xs font-semibold text-[#1E3A8A]">
             {isDistrictOfficeSelected
               ? `ตำแหน่งเลขที่ (${DISTRICT_OFFICE_NAME})`
               : selectedRecord
                 ? `ตำแหน่งเลขที่ (${selectedRecord.school_name})`
                 : 'ตำแหน่งเลขที่ในระบบ'}
           </div>
-          <div className="mt-1 font-mono-num text-xl font-semibold text-[#111827] tabular-nums">
-            {formatNumber(kpiStats.total)} <span className="text-sm font-normal text-[#6B7280]">ตำแหน่ง</span>
+          <div className="mt-1 font-mono-num text-2xl font-bold text-[#111827] tabular-nums">
+            {formatNumber(kpiStats.total)}{' '}
+            <span className="text-sm font-medium text-[#4B5563]">ตำแหน่ง</span>
           </div>
-          <div className="mt-1 text-xs text-[#6B7280] tabular-nums">
+          <div className="mt-1 text-xs text-[#374151] tabular-nums">
             {isDistrictOfficeSelected
               ? `รหัสหน่วยงาน ${DISTRICT_OFFICE_CODE}`
               : selectedRecord
@@ -782,33 +1119,55 @@ export function PositionNumbersView({
           </div>
         </div>
 
-        <div className="bg-white px-4 py-3.5">
-          <div className="text-xs text-[#6B7280]">ผู้บริหารสถานศึกษา</div>
-          <div className="mt-1 font-mono-num text-xl font-semibold text-[#111827] tabular-nums">
-            {formatNumber(kpiStats.director + kpiStats.deputy)} <span className="text-sm font-normal text-[#6B7280]">อัตรา</span>
+        <div className="rounded-lg border border-[#C7D2FE] border-t-4 border-t-[#4338CA] bg-[#EEF2FF]/60 px-4 py-3.5">
+          <div className="text-xs font-semibold text-[#3730A3]">ผู้บริหารสถานศึกษา</div>
+          <div className="mt-1 font-mono-num text-2xl font-bold text-[#111827] tabular-nums">
+            {formatNumber(kpiStats.director + kpiStats.deputy)}{' '}
+            <span className="text-sm font-medium text-[#4B5563]">อัตรา</span>
           </div>
-          <div className="mt-1 text-xs text-[#6B7280] tabular-nums">
+          <div className="mt-1 text-xs text-[#374151] tabular-nums">
             ผอ.ร.ร. {formatNumber(kpiStats.director)} · รอง ผอ. {formatNumber(kpiStats.deputy)}
           </div>
         </div>
 
-        <div className="bg-white px-4 py-3.5">
-          <div className="text-xs text-[#6B7280]">ข้าราชการครู / ครูผู้ช่วย</div>
-          <div className="mt-1 font-mono-num text-xl font-semibold text-[#111827] tabular-nums">
-            {formatNumber(kpiStats.teacherOcc + kpiStats.teacherVac)}{' '}
-            <span className="text-sm font-normal text-[#6B7280]">อัตรา</span>
+        <div
+          className={`rounded-lg border border-t-4 px-4 py-3.5 ${
+            kpiStats.teacherVac > 0
+              ? 'border-[#FCD34D] border-t-[#D97706] bg-[#FFFBEB]'
+              : 'border-[#BBF7D0] border-t-[#15803D] bg-[#F0FDF4]/60'
+          }`}
+        >
+          <div
+            className={`text-xs font-semibold ${
+              kpiStats.teacherVac > 0 ? 'text-[#92400E]' : 'text-[#15803D]'
+            }`}
+          >
+            ข้าราชการครู / ครูผู้ช่วย
           </div>
-          <div className="mt-1 text-xs text-[#6B7280] tabular-nums">
-            ครอง {formatNumber(kpiStats.teacherOcc)} ·{' '}
-            <span className={kpiStats.teacherVac > 0 ? 'font-semibold text-[#B45309]' : ''}>
+          <div className="mt-1 font-mono-num text-2xl font-bold text-[#111827] tabular-nums">
+            {formatNumber(kpiStats.teacherOcc + kpiStats.teacherVac)}{' '}
+            <span className="text-sm font-medium text-[#4B5563]">อัตรา</span>
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
+            <span className="font-semibold text-[#15803D]">
+              ครอง {formatNumber(kpiStats.teacherOcc)}
+            </span>
+            <span aria-hidden="true" className="text-[#9CA3AF]">·</span>
+            <span
+              className={
+                kpiStats.teacherVac > 0
+                  ? 'rounded bg-[#FDE68A] px-1.5 py-0.5 font-bold text-[#78350F]'
+                  : 'text-[#6B7280]'
+              }
+            >
               ว่าง {formatNumber(kpiStats.teacherVac)}
             </span>
           </div>
         </div>
 
-        <div className="bg-white px-4 py-3.5">
-          <div className="text-xs text-[#6B7280]">สพป. / ศน. / พรก. / อื่น ๆ</div>
-          <div className="mt-1 font-mono-num text-xl font-semibold text-[#111827] tabular-nums">
+        <div className="rounded-lg border border-[#99F6E4] border-t-4 border-t-[#0F766E] bg-[#F0FDFA]/70 px-4 py-3.5">
+          <div className="text-xs font-semibold text-[#0F766E]">สพป. / ศน. / พรก. / อื่น ๆ</div>
+          <div className="mt-1 font-mono-num text-2xl font-bold text-[#111827] tabular-nums">
             {formatNumber(
               kpiStats.districtAdmin +
                 kpiStats.supervisor +
@@ -816,26 +1175,27 @@ export function PositionNumbersView({
                 kpiStats.contract +
                 kpiStats.supportOther
             )}{' '}
-            <span className="text-sm font-normal text-[#6B7280]">อัตรา</span>
+            <span className="text-sm font-medium text-[#4B5563]">อัตรา</span>
           </div>
-          <div className="mt-1 text-xs text-[#6B7280] tabular-nums">
+          <div className="mt-1 text-xs text-[#374151] tabular-nums">
             สพป./ศน. {formatNumber(kpiStats.districtAdmin + kpiStats.supervisor)} · พรก./จ้าง{' '}
             {formatNumber(kpiStats.royal + kpiStats.contract)}
           </div>
         </div>
 
-        <div className="col-span-2 bg-white px-4 py-3.5 lg:col-span-1">
-          <div className="text-xs text-[#6B7280]">เชื่อมโยงตัดโอนภาพรวม (งวดนี้)</div>
-          <div className="mt-1 font-mono-num text-xl font-semibold text-[#1E3A8A] tabular-nums">
-            {formatNumber(kpiStats.transferredMatched)}{' '}
-            <span className="text-sm font-normal text-[#6B7280]">โอนออก</span>
+        <div className="col-span-2 rounded-lg border border-[#FED7AA] border-t-4 border-t-[#B45309] bg-[#FFF7ED]/70 px-4 py-3.5 lg:col-span-1">
+          <div className="text-xs font-semibold text-[#9A3412]">เชื่อมโยงตัดโอนภาพรวม (งวดนี้)</div>
+          <div className="mt-1 font-mono-num text-2xl font-bold tabular-nums">
+            <span className="text-[#B45309]">{formatNumber(kpiStats.transferredMatched)}</span>{' '}
+            <span className="text-xs font-semibold text-[#9A3412]">โอนออก</span>
             {kpiStats.incomingRateCount > 0 && (
-              <span className="ml-2 text-base font-semibold text-[#0F766E]">
-                / +{formatNumber(kpiStats.incomingRateCount)} รับเข้า
+              <span className="ml-2 text-lg font-bold text-[#0F766E]">
+                +{formatNumber(kpiStats.incomingRateCount)}{' '}
+                <span className="text-xs font-semibold">รับเข้า</span>
               </span>
             )}
           </div>
-          <div className="mt-1 text-xs text-[#6B7280] tabular-nums">
+          <div className="mt-1 text-xs text-[#4B5563] tabular-nums">
             จากคำสั่งตัดโอนทั้งหมด {formatNumber(transfers.length)} รายการ
           </div>
         </div>
@@ -960,10 +1320,11 @@ export function PositionNumbersView({
               </button>
             )}
 
-            {filteredSchoolsList.map(({ rec, recon, comp }) => {
+            {filteredSchoolsList.map(({ rec, recon, comp, hasOverride, vacantTotal, overrideDeltaVacant }) => {
               const isSelected = selectedSchoolCode === rec.school_code;
               const isComplete =
                 recon.totalExpectedCore > 0 && recon.totalRegisteredCore === recon.totalExpectedCore;
+              const isMissingVac = recon.teacherVacantRegistered < recon.teacherVacantJ18;
               const adj = transferAdjMap.get(rec.school_code);
               const outQty = adj?.outCount ?? 0;
               const inQty = adj?.inCount ?? 0;
@@ -978,60 +1339,70 @@ export function PositionNumbersView({
                   }}
                   className={`w-full px-3.5 py-2.5 text-left transition-colors ${
                     isSelected
-                      ? 'bg-[#EFF6FF]'
-                      : 'bg-white hover:bg-[#F9FAFB]'
+                      ? 'bg-[#DBEAFE]/75 ring-1 ring-inset ring-[#93C5FD]'
+                      : isMissingVac
+                        ? 'bg-[#FFFBEB]/60 hover:bg-[#FEF3C7]/60'
+                        : 'bg-white hover:bg-[#F9FAFB]'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div
-                        className={`truncate text-sm font-medium ${
-                          isSelected ? 'text-[#1E3A8A] font-semibold' : 'text-[#111827]'
+                        className={`truncate text-sm ${
+                          isSelected ? 'text-[#1E3A8A] font-bold' : 'text-[#111827] font-semibold'
                         }`}
                       >
                         {rec.seq_no}. {rec.school_name}
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[#6B7280] tabular-nums">
-                        <span className="font-mono-num">{rec.school_code}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>อ.{rec.district}</span>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+                        <span className="font-mono-num text-[#6B7280]">{rec.school_code}</span>
+                        <span className="text-[#4B5563]">อ.{rec.district}</span>
                         {comp && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span
-                              className={
-                                comp.diffTeacher > 0
-                                  ? 'font-semibold text-[#0F766E]'
-                                  : comp.diffTeacher < 0
-                                    ? 'font-semibold text-[#B91C1C]'
-                                    : 'text-[#6B7280]'
-                              }
-                            >
-                              ครู {formatSigned(comp.diffTeacher)}
-                            </span>
-                          </>
+                          <span
+                            className={`font-semibold ${
+                              comp.diffTeacher > 0
+                                ? 'text-[#15803D]'
+                                : comp.diffTeacher < 0
+                                  ? 'text-[#B91C1C]'
+                                  : 'text-[#6B7280]'
+                            }`}
+                          >
+                            ครู {formatSigned(comp.diffTeacher)}
+                          </span>
+                        )}
+                        {vacantTotal > 0 && (
+                          <span className="rounded bg-[#FDE68A] px-1.5 py-0.5 font-bold text-[#78350F]">
+                            ว่าง {formatNumber(vacantTotal)}
+                          </span>
+                        )}
+                        {hasOverride && overrideDeltaVacant !== 0 && (
+                          <span className="rounded bg-[#EFF6FF] px-1.5 py-0.5 font-semibold text-[#1E3A8A]">
+                            ปรับล่าสุด
+                          </span>
                         )}
                         {outQty > 0 && (
-                          <span className="font-semibold text-[#B45309]">
-                            · โอนออก -{outQty}
+                          <span className="rounded bg-[#FEF3C7] px-1.5 py-0.5 font-semibold text-[#92400E]">
+                            โอนออก -{outQty}
                           </span>
                         )}
                         {inQty > 0 && (
-                          <span className="font-semibold text-[#0F766E]">
-                            · รับเข้า +{inQty}
+                          <span className="rounded bg-[#CCFBF1] px-1.5 py-0.5 font-semibold text-[#0F766E]">
+                            รับเข้า +{inQty}
                           </span>
                         )}
                       </div>
                     </div>
                     <div className="shrink-0 text-right font-mono-num text-xs tabular-nums">
                       <span
-                        className={
+                        className={`inline-block rounded px-1.5 py-0.5 font-bold ${
                           isComplete
-                            ? 'font-semibold text-[#15803D]'
+                            ? 'bg-[#DCFCE7] text-[#15803D]'
                             : recon.totalRegisteredCore > 0
-                              ? 'font-semibold text-[#1E3A8A]'
-                              : 'text-[#9CA3AF]'
-                        }
+                              ? isMissingVac
+                                ? 'bg-[#FDE68A] text-[#78350F]'
+                                : 'bg-[#DBEAFE] text-[#1E3A8A]'
+                              : 'bg-[#F3F4F6] text-[#6B7280]'
+                        }`}
                       >
                         {formatNumber(recon.totalRegisteredCore)}/{formatNumber(recon.totalExpectedCore)}
                       </span>
@@ -1126,73 +1497,118 @@ export function PositionNumbersView({
                 </div>
               )}
 
-              {/* Category-by-category count vs J.18 + Overall Transfer Adjustment */}
+              {/* Category-by-category count vs live J.18 + Overall Transfer Adjustment */}
               {(() => {
                 const adj = transferAdjMap.get(selectedRecord.school_code);
+                const rawR = selectedRawReconciliation;
                 const cards = [
                   {
+                    key: 'dir',
                     label: 'ผอ.สถานศึกษา',
                     reg: selectedReconciliation.directorRegistered,
                     exp: selectedReconciliation.directorActual + selectedReconciliation.directorVacant,
+                    rawExp: rawR ? rawR.directorActual + rawR.directorVacant : null,
                     delta: (adj?.actual_director ?? 0) + (adj?.vacant_director ?? 0),
+                    isVacantCard: false,
                   },
                   {
+                    key: 'dep',
                     label: 'รอง ผอ.',
                     reg: selectedReconciliation.deputyRegistered,
                     exp: selectedReconciliation.deputyActual + selectedReconciliation.deputyVacant,
+                    rawExp: rawR ? rawR.deputyActual + rawR.deputyVacant : null,
                     delta: (adj?.actual_deputy ?? 0) + (adj?.vacant_deputy ?? 0),
+                    isVacantCard: false,
                   },
                   {
+                    key: 'tea_occ',
                     label: 'ครู (ครอง จ.18)',
                     reg: selectedReconciliation.teacherOccupiedRegistered,
                     exp: selectedReconciliation.teacherOccupiedJ18,
+                    rawExp: rawR ? rawR.teacherOccupiedJ18 : null,
                     delta: adj?.actual_teacher ?? 0,
+                    isVacantCard: false,
                   },
                   {
+                    key: 'tea_vac',
                     label: 'ครู (ว่าง จ.18)',
                     reg: selectedReconciliation.teacherVacantRegistered,
                     exp: selectedReconciliation.teacherVacantJ18,
+                    rawExp: rawR ? rawR.teacherVacantJ18 : null,
                     delta: adj?.vacant_teacher ?? 0,
+                    isVacantCard: true,
                   },
                   {
+                    key: 'royal',
                     label: 'พรก.',
                     reg: selectedReconciliation.royalDecreeRegistered,
                     exp: selectedReconciliation.royalDecreeJ18,
+                    rawExp: rawR ? rawR.royalDecreeJ18 : null,
                     delta: adj?.royal_decree_teacher ?? 0,
+                    isVacantCard: false,
                   },
                   {
+                    key: 'contract',
                     label: 'อัตราจ้าง',
                     reg: selectedReconciliation.contractRegistered,
                     exp: selectedReconciliation.contractJ18,
+                    rawExp: rawR ? rawR.contractJ18 : null,
                     delta: adj?.contract_teacher ?? 0,
+                    isVacantCard: false,
                   },
                 ];
                 return (
-                  <div className="grid grid-cols-2 gap-2 border-t border-[#F3F4F6] pt-3 sm:grid-cols-3 lg:grid-cols-6 text-xs tabular-nums">
+                  <div className="grid grid-cols-2 gap-2.5 border-t border-[#E5E7EB] pt-3 sm:grid-cols-3 lg:grid-cols-6 text-xs tabular-nums">
                     {cards.map((cell) => {
                       const matched = cell.reg === cell.exp;
+                      const shortage = cell.exp - cell.reg;
+                      const over = cell.reg - cell.exp;
+                      const changedByOverride = cell.rawExp !== null && cell.rawExp !== cell.exp;
                       const afterTransfer = Math.max(0, cell.reg + cell.delta);
+                      const cardTone = matched
+                        ? 'border-[#86EFAC] bg-[#F0FDF4]'
+                        : cell.isVacantCard && shortage > 0
+                          ? 'border-[#F59E0B] bg-[#FEF3C7]'
+                          : over > 0
+                            ? 'border-[#FCD34D] bg-[#FFFBEB]'
+                            : 'border-[#93C5FD] bg-[#EFF6FF]';
+                      const valueTone = matched
+                        ? 'text-[#15803D]'
+                        : cell.isVacantCard && shortage > 0
+                          ? 'text-[#78350F]'
+                          : over > 0
+                            ? 'text-[#B45309]'
+                            : 'text-[#1E3A8A]';
                       return (
-                        <div key={cell.label} className="rounded border border-[#E5E7EB] bg-[#F9FAFB] px-2.5 py-2">
-                          <div className="text-[11px] text-[#6B7280]">{cell.label}</div>
-                          <div
-                            className={`mt-0.5 font-mono-num text-sm font-semibold ${
-                              matched
-                                ? 'text-[#15803D]'
-                                : cell.reg > cell.exp
-                                  ? 'text-[#B45309]'
-                                  : 'text-[#1E3A8A]'
-                            }`}
-                          >
+                        <div
+                          key={cell.key}
+                          className={`rounded-md border px-2.5 py-2 ${cardTone}`}
+                        >
+                          <div className={`text-[11px] font-semibold ${valueTone}`}>
+                            {cell.label}
+                          </div>
+                          <div className={`mt-0.5 font-mono-num text-base font-bold ${valueTone}`}>
                             {formatNumber(cell.reg)} / {formatNumber(cell.exp)}
                           </div>
+                          <div className={`mt-0.5 text-[11px] font-medium ${valueTone}`}>
+                            {matched
+                              ? 'ครบตามยอด'
+                              : shortage > 0
+                                ? `ขาด ${formatNumber(shortage)} เลขที่`
+                                : `เกิน ${formatNumber(over)} เลขที่`}
+                          </div>
+                          {changedByOverride && (
+                            <div className="mt-0.5 font-mono-num text-[10px] font-semibold text-[#1E3A8A]">
+                              ตารางปรับ: {formatNumber(cell.rawExp!)} → {formatNumber(cell.exp)}
+                            </div>
+                          )}
                           {cell.delta !== 0 && (
                             <div
-                              className={`mt-0.5 font-mono-num text-[11px] font-medium ${
+                              className={`mt-0.5 font-mono-num text-[10px] font-semibold ${
                                 cell.delta < 0 ? 'text-[#B45309]' : 'text-[#0F766E]'
                               }`}
                             >
-                              หลังตัดโอน: {formatNumber(afterTransfer)} ({formatSigned(cell.delta)})
+                              หลังโอน: {formatNumber(afterTransfer)} ({formatSigned(cell.delta)})
                             </div>
                           )}
                         </div>
@@ -1316,6 +1732,21 @@ export function PositionNumbersView({
                   <option value="incoming">รับโอนเข้าในงวดนี้</option>
                   <option value="placeholder">ยังเป็นเลขที่ชั่วคราว (โครง จ.18)</option>
                 </select>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#4B5563]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-3 w-3 rounded border border-[#F59E0B] bg-[#FDE68A]" aria-hidden="true" />
+                  <span>ตำแหน่งว่าง</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-3 w-3 rounded border border-[#86EFAC] bg-[#DCFCE7]" aria-hidden="true" />
+                  <span>มีผู้ครอง</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-3 w-3 rounded border border-[#93C5FD] bg-[#DBEAFE]" aria-hidden="true" />
+                  <span>ตัดโอนออกแล้ว</span>
+                </span>
+                <span className="ml-auto text-[#6B7280]">แสดงเฉพาะเลขที่ตำแหน่ง (ไม่แสดงชื่อบุคคล)</span>
               </div>
             </div>
 
@@ -1536,10 +1967,12 @@ export function PositionNumbersView({
                           key={item.id}
                           className={
                             txOut
-                              ? 'bg-[#EFF6FF]/40'
-                              : idx % 2 === 1
-                                ? 'bg-[#F9FAFB]/60 hover:bg-[#F3F4F6]/60'
-                                : 'bg-white hover:bg-[#F9FAFB]'
+                              ? 'bg-[#EFF6FF] hover:bg-[#DBEAFE]/60'
+                              : item.status === 'vacant'
+                                ? 'bg-[#FEF3C7]/75 hover:bg-[#FDE68A]/70'
+                                : idx % 2 === 1
+                                  ? 'bg-[#F8FAFC] hover:bg-[#F1F5F9]'
+                                  : 'bg-white hover:bg-[#F8FAFC]'
                           }
                         >
                           <td className="px-3 py-2.5 text-center font-mono-num text-[#6B7280] tabular-nums">
@@ -1547,23 +1980,34 @@ export function PositionNumbersView({
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap">
                             <div
-                              className={`font-mono-num font-semibold ${
+                              className={`font-mono-num font-bold ${
                                 isPlaceholder ? 'text-[#B45309]' : 'text-[#111827]'
                               }`}
                             >
                               {item.positionNo}
                             </div>
+                            {isPlaceholder && (
+                              <div className="text-[10px] font-semibold text-[#B45309]">
+                                รอใส่เลขที่จริง
+                              </div>
+                            )}
                             {item.directPayNo && (
                               <div className="font-mono-num text-[11px] text-[#4B5563]">
                                 จ่ายตรง: {item.directPayNo}
                               </div>
                             )}
                           </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap text-[#374151]">
-                            <div>{POSITION_CATEGORY_SHORT_LABELS[item.category]}</div>
+                          <td className="px-3 py-2.5 whitespace-nowrap">
+                            <span
+                              className={`inline-block rounded px-2 py-0.5 text-[11px] font-semibold ${getCategoryStyle(
+                                item.category
+                              )}`}
+                            >
+                              {POSITION_CATEGORY_SHORT_LABELS[item.category]}
+                            </span>
                             {item.positionTitle &&
                               item.positionTitle !== POSITION_CATEGORY_SHORT_LABELS[item.category] && (
-                                <div className="text-[11px] text-[#6B7280]">{item.positionTitle}</div>
+                                <div className="mt-0.5 text-[11px] text-[#6B7280]">{item.positionTitle}</div>
                               )}
                           </td>
                           {selectedSchoolCode === 'all' && (
@@ -1571,7 +2015,7 @@ export function PositionNumbersView({
                               <button
                                 type="button"
                                 onClick={() => setSelectedSchoolCode(item.schoolCode)}
-                                className="text-left font-medium text-[#1E3A8A] hover:underline"
+                                className="text-left font-semibold text-[#1E3A8A] hover:underline"
                               >
                                 {item.schoolName}
                               </button>
@@ -1582,33 +2026,34 @@ export function PositionNumbersView({
                           )}
                           <td className="px-3 py-2.5 whitespace-nowrap">
                             {txOut ? (
-                              <div className="text-[#1E3A8A] font-medium">
+                              <div className="inline-block rounded border border-[#93C5FD] bg-[#DBEAFE] px-2 py-1 text-[11px] font-bold text-[#1E3A8A]">
                                 ตัดโอนออกแล้ว
-                                <div className="text-[11px] text-[#4B5563]">
+                                <div className="font-normal text-[#1E40AF]">
                                   → {txOut.toSchoolName}
                                 </div>
                               </div>
                             ) : item.status === 'vacant' ? (
-                              <span className="font-semibold text-[#B45309]">ตำแหน่งว่าง</span>
+                              <span className="inline-block rounded border border-[#F59E0B] bg-[#FDE68A] px-2 py-0.5 text-[11px] font-bold text-[#78350F]">
+                                ตำแหน่งว่าง
+                              </span>
                             ) : (
-                              <span className="text-[#15803D] font-medium">มีผู้ครอง</span>
+                              <span className="inline-block rounded border border-[#86EFAC] bg-[#DCFCE7] px-2 py-0.5 text-[11px] font-semibold text-[#15803D]">
+                                มีผู้ครอง
+                              </span>
                             )}
                           </td>
                           <td className="px-3 py-2.5 text-[#374151]">
                             {item.academicRank ? (
-                              <div className="font-medium text-[#111827]">{item.academicRank}</div>
-                            ) : null}
-                            {item.status === 'vacant' ? (
-                              <span className="text-[11px] text-[#B45309]">
-                                อัตราว่างพร้อมตรวจสอบ/ตัดโอน
+                              <div className="font-semibold text-[#111827]">{item.academicRank}</div>
+                            ) : item.status === 'vacant' ? (
+                              <span className="text-[11px] font-semibold text-[#92400E]">
+                                พร้อมตรวจสอบ/ตัดโอน
                               </span>
                             ) : (
-                              <span className="text-[11px] text-[#6B7280]">
-                                เฉพาะตำแหน่งเลขที่ (ปลอดข้อมูลส่วนบุคคล)
-                              </span>
+                              <span className="text-[#9CA3AF]">—</span>
                             )}
                             {item.majorSubject && (
-                              <div className="text-[11px] text-[#6B7280]">
+                              <div className="text-[11px] text-[#4B5563]">
                                 วิชาเอก: {item.majorSubject}
                               </div>
                             )}
@@ -2066,6 +2511,242 @@ export function PositionNumbersView({
                       parsedPayrollPreview?.items.length ?? 0
                     )} ตำแหน่งเลขที่ลง Supabase`}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Batch Vacant Position Entry Modal */}
+      {isQuickVacantOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111827]/45 p-3 sm:p-5 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="กรอกเลขที่ตำแหน่งว่างและเลขจ่ายตรงแบบเรียงแถว"
+          onClick={() => setIsQuickVacantOpen(false)}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-lg border border-[#E5E7EB] bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#F59E0B] bg-[#FFFBEB] px-5 py-4">
+              <div>
+                <h2 className="text-base sm:text-lg font-semibold text-[#78350F]">
+                  กรอกเลขที่ตำแหน่งว่างและเลขจ่ายตรง ({formatNumber(quickVacantRows.length)} อัตรา)
+                </h2>
+                <p className="mt-0.5 text-xs sm:text-sm text-[#92400E]">
+                  เรียงตามโรงเรียนที่มีตำแหน่งว่างปรับเพิ่มจากตารางอัตรากำลัง · ดึงหมายเหตุจากตารางมาให้อัตโนมัติ (กรอกเฉพาะแถวที่มีข้อมูลพร้อมแล้วได้ครับ)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsQuickVacantOpen(false)}
+                aria-label="ปิดหน้าต่างกรอกเลขที่ตำแหน่งว่าง"
+                className="rounded-md p-1.5 text-[#92400E] hover:bg-[#FEF3C7]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Search & progress bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] bg-[#F9FAFB] px-5 py-3">
+              <div className="relative w-full max-w-sm">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={quickVacantSearch}
+                  onChange={(e) => setQuickVacantSearch(e.target.value)}
+                  placeholder="ค้นหาโรงเรียน / อำเภอ / หมายเหตุ..."
+                  className="h-9 w-full rounded-md border border-[#D1D5DB] bg-white pl-8 pr-3 text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                />
+              </div>
+              <div className="flex items-center gap-3 text-xs sm:text-sm text-[#374151] tabular-nums">
+                <span>
+                  กรอกแล้ว{' '}
+                  <strong className="rounded bg-[#FDE68A] px-1.5 py-0.5 font-bold text-[#78350F]">
+                    {formatNumber(quickVacantMeta.filledCount)}
+                  </strong>{' '}
+                  / {formatNumber(quickVacantRows.length)} แถว
+                </span>
+                {quickVacantMeta.conflicts.size > 0 && (
+                  <span className="font-semibold text-[#B91C1C]">
+                    เลขที่ซ้ำ {formatNumber(quickVacantMeta.conflicts.size)} แถว
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {quickVacantError && (
+              <div className="border-b border-[#FECACA] bg-[#FEF2F2] px-5 py-2.5 text-xs sm:text-sm font-medium text-[#B91C1C]">
+                {quickVacantError}
+              </div>
+            )}
+
+            {/* Rows table */}
+            <div className="flex-1 overflow-auto">
+              <table className="min-w-full border-collapse text-left text-xs sm:text-sm">
+                <thead className="sticky top-0 z-10 bg-[#F3F4F6] text-xs font-semibold text-[#374151]">
+                  <tr>
+                    <th className="w-12 border-b border-[#E5E7EB] px-3 py-2.5 text-center">ที่</th>
+                    <th className="min-w-[200px] border-b border-[#E5E7EB] px-3 py-2.5">
+                      โรงเรียน / อำเภอ
+                    </th>
+                    <th className="w-32 border-b border-[#E5E7EB] px-3 py-2.5">ตำแหน่ง</th>
+                    <th className="min-w-[160px] border-b border-[#E5E7EB] px-3 py-2.5">
+                      เลขที่ตำแหน่ง (จ.18)
+                    </th>
+                    <th className="min-w-[155px] border-b border-[#E5E7EB] px-3 py-2.5">
+                      เลขจ่ายตรง (7 หลัก)
+                    </th>
+                    <th className="min-w-[240px] border-b border-[#E5E7EB] px-3 py-2.5">
+                      หมายเหตุ (ดึงจากตารางอัตรากำลัง)
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5E7EB]">
+                  {quickVacantMeta.visibleRows.map((row, idx) => {
+                    const isConflict = quickVacantMeta.conflicts.has(row.rowKey);
+                    const hasValue = Boolean(row.positionNo.trim() || row.directPayNo.trim());
+                    return (
+                      <tr
+                        key={row.rowKey}
+                        className={
+                          isConflict
+                            ? 'bg-[#FEF2F2]'
+                            : hasValue
+                              ? 'bg-[#FEF3C7]/45'
+                              : idx % 2 === 1
+                                ? 'bg-[#F9FAFB]/70'
+                                : 'bg-white'
+                        }
+                      >
+                        <td className="px-3 py-2 text-center font-mono-num text-xs text-[#6B7280] tabular-nums">
+                          {idx + 1}
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="font-medium text-[#111827]">
+                            {row.schoolName}
+                            {row.totalSlots > 1 && (
+                              <span className="ml-1.5 rounded bg-[#FDE68A] px-1.5 py-0.5 text-[10px] font-bold text-[#78350F]">
+                                {row.slotIndex}/{row.totalSlots}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[#6B7280]">
+                            อ.{row.district} · <span className="font-mono-num">{row.schoolCode}</span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <span className="rounded bg-[#FEF3C7] border border-[#FCD34D] px-2 py-0.5 text-xs font-semibold text-[#92400E]">
+                            ครู (ว่าง)
+                          </span>
+                        </td>
+                        <td className="px-3 py-2">
+                          <input
+                            type="text"
+                            value={row.positionNo}
+                            onChange={(e) =>
+                              updateQuickVacantRow(row.rowKey, 'positionNo', e.target.value)
+                            }
+                            data-quick-pos-idx={idx}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                const nextEl = document.querySelector<HTMLInputElement>(
+                                  `input[data-quick-pos-idx="${idx + 1}"]`
+                                );
+                                nextEl?.focus();
+                              }
+                            }}
+                            placeholder="เช่น 123456"
+                            className={`h-9 w-full rounded-md border px-2.5 font-mono-num text-xs sm:text-sm text-[#111827] focus:outline-none ${
+                              isConflict
+                                ? 'border-[#DC2626] bg-white focus:border-[#B91C1C]'
+                                : 'border-[#D1D5DB] bg-white focus:border-[#1E3A8A]'
+                            }`}
+                          />
+                          {isConflict && (
+                            <div className="mt-0.5 text-[11px] font-medium text-[#B91C1C]">
+                              เลขที่ตำแหน่งซ้ำ
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2">
+                          <input
+                            type="text"
+                            value={row.directPayNo}
+                            onChange={(e) =>
+                              updateQuickVacantRow(row.rowKey, 'directPayNo', e.target.value)
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                const nextEl = document.querySelector<HTMLInputElement>(
+                                  `input[data-quick-pos-idx="${idx + 1}"]`
+                                );
+                                nextEl?.focus();
+                              }
+                            }}
+                            placeholder="เช่น 1234567"
+                            className="h-9 w-full rounded-md border border-[#D1D5DB] bg-white px-2.5 font-mono-num text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                          />
+                        </td>
+                        <td className="px-3 py-2">
+                          <input
+                            type="text"
+                            value={row.note}
+                            onChange={(e) =>
+                              updateQuickVacantRow(row.rowKey, 'note', e.target.value)
+                            }
+                            placeholder="หมายเหตุ (ดึงจากตารางอัตโนมัติ)"
+                            className="h-9 w-full rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm text-[#374151] focus:border-[#1E3A8A] focus:outline-none"
+                          />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {quickVacantMeta.visibleRows.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-sm text-[#6B7280]">
+                        ไม่พบโรงเรียนที่ตรงกับคำค้นหา
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E7EB] bg-white px-5 py-3.5">
+              <div className="text-xs text-[#6B7280]">
+                กด <kbd className="rounded border border-[#D1D5DB] bg-[#F3F4F6] px-1.5 py-0.5 text-[11px] font-medium">Enter</kbd> เพื่อเลื่อนลงแถวถัดไปได้ทันที · แถวที่เว้นว่างไว้จะไม่ถูกบันทึก
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsQuickVacantOpen(false)}
+                  className="h-9 rounded-md border border-[#D1D5DB] bg-white px-4 text-xs sm:text-sm font-medium text-[#374151] hover:bg-[#F9FAFB]"
+                >
+                  ปิด
+                </button>
+                <button
+                  type="button"
+                  disabled={saving || quickVacantMeta.filledCount === 0}
+                  onClick={handleSaveQuickVacantBatch}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#1E3A8A] px-4 text-xs sm:text-sm font-semibold text-white hover:bg-[#1E40AF] disabled:opacity-50"
+                >
+                  <Check className="h-4 w-4" aria-hidden="true" />
+                  <span>
+                    {saving
+                      ? 'กำลังบันทึก...'
+                      : `บันทึกทั้งหมด (${formatNumber(quickVacantMeta.filledCount)} ตำแหน่ง)`}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

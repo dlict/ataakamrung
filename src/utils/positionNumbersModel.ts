@@ -1,6 +1,7 @@
 import type { SchoolStaffingRecord } from '../types/staffing';
 import {
   EXTERNAL_DISTRICT_CODE,
+  type OverallSimulationOverride,
   type TransferPositionType,
 } from './overallStaffingModel';
 
@@ -459,6 +460,36 @@ export interface SchoolPositionReconciliation {
   totalExpectedCore: number;
   totalRegisteredCore: number;
   totalRegisteredAll: number;
+}
+
+export function applyOverallOverrideToRecord(
+  record: SchoolStaffingRecord,
+  override?: OverallSimulationOverride
+): SchoolStaffingRecord {
+  if (!override) return record;
+  const actualDirector = override.actual_director ?? record.actual_director;
+  const actualDeputy = override.actual_deputy ?? record.actual_deputy;
+  const actualTeacher = override.actual_teacher ?? record.actual_teacher;
+  const rawVacantTeacher = Math.max(0, record.j18_paid_teacher - record.actual_teacher);
+  const vacantTeacher = override.vacant_teacher ?? rawVacantTeacher;
+  const royalDecree = override.royal_decree_teacher ?? record.royal_decree_teacher;
+  const contractTeacher = override.contract_teacher ?? record.contract_teacher;
+  const rawVacantDirector = Math.max(0, record.j18_paid_director - record.actual_director);
+  const rawVacantDeputy = Math.max(0, record.j18_paid_deputy - record.actual_deputy);
+  const criteriaTeacher = override.criteria_teacher ?? record.criteria_teacher;
+
+  return {
+    ...record,
+    actual_director: actualDirector,
+    j18_paid_director: actualDirector + rawVacantDirector,
+    actual_deputy: actualDeputy,
+    j18_paid_deputy: actualDeputy + rawVacantDeputy,
+    actual_teacher: actualTeacher,
+    j18_paid_teacher: actualTeacher + vacantTeacher,
+    criteria_teacher: criteriaTeacher,
+    royal_decree_teacher: royalDecree,
+    contract_teacher: contractTeacher,
+  };
 }
 
 export function computeSchoolPositionReconciliation(

@@ -44,6 +44,7 @@ import {
   buildTransferAdjustmentsMap,
   computeOverallSchool,
   TRANSFER_POSITION_LABELS,
+  type OverallSimulationOverride,
   type PositionTransfer,
   type TransferPositionType,
 } from './utils/overallStaffingModel';
@@ -93,6 +94,10 @@ export default function App() {
   const [savingPositionNumbers, setSavingPositionNumbers] = useState<boolean>(false);
   const [positionSaveError, setPositionSaveError] = useState<string>('');
   const [periodTransfers, setPeriodTransfers] = useState<PositionTransfer[]>([]);
+  const [periodSimOverrides, setPeriodSimOverrides] = useState<
+    Record<string, OverallSimulationOverride>
+  >({});
+  const [periodSchoolNotes, setPeriodSchoolNotes] = useState<Record<string, string>>({});
   const [quickTransferPreset, setQuickTransferPreset] = useState<{
     fromSchoolCode: string;
     positionType: TransferPositionType;
@@ -242,19 +247,41 @@ export default function App() {
     };
   }, [selectedPeriodId]);
 
-  // Keep periodTransfers synced for the active period across tabs
+  // Keep periodTransfers, periodSimOverrides & periodSchoolNotes synced for the active period across tabs
   useEffect(() => {
     if (!selectedPeriodId) {
       setPeriodTransfers([]);
+      setPeriodSimOverrides({});
+      setPeriodSchoolNotes({});
       return;
     }
     let active = true;
     fetch(`/api/overall-state/${encodeURIComponent(selectedPeriodId)}`)
-      .then((res) => (res.ok ? parseJsonResponse<{ ui_settings?: { transfers?: PositionTransfer[] } }>(res) : null))
+      .then((res) =>
+        res.ok
+          ? parseJsonResponse<{
+              sim_overrides?: Record<string, OverallSimulationOverride>;
+              ui_settings?: {
+                transfers?: PositionTransfer[];
+                schoolNotes?: Record<string, string>;
+              };
+            }>(res)
+          : null
+      )
       .then((data) => {
         if (!active || !data) return;
         const list = data.ui_settings?.transfers;
         setPeriodTransfers(Array.isArray(list) ? list : []);
+        const overrides = data.sim_overrides;
+        setPeriodSimOverrides(
+          overrides && typeof overrides === 'object' && !Array.isArray(overrides)
+            ? overrides
+            : {}
+        );
+        const notes = data.ui_settings?.schoolNotes;
+        setPeriodSchoolNotes(
+          notes && typeof notes === 'object' && !Array.isArray(notes) ? notes : {}
+        );
       })
       .catch(() => {
         // Non-fatal
@@ -267,9 +294,14 @@ export default function App() {
   const computedSchoolsForTransfers = useMemo(() => {
     const adjMap = buildTransferAdjustmentsMap(periodTransfers);
     return records.map((r) =>
-      computeOverallSchool(r, undefined, undefined, adjMap.get(r.school_code))
+      computeOverallSchool(
+        r,
+        periodSimOverrides[r.school_code],
+        undefined,
+        adjMap.get(r.school_code)
+      )
     );
-  }, [records, periodTransfers]);
+  }, [records, periodTransfers, periodSimOverrides]);
 
   async function handleReplacePositionNumbers(
     nextItems: SchoolPositionItem[],
@@ -1094,6 +1126,8 @@ export default function App() {
                 positionNumbers={positionNumbers}
                 transfers={periodTransfers}
                 onTransfersChange={setPeriodTransfers}
+                onSimOverridesChange={setPeriodSimOverrides}
+                onSchoolNotesChange={setPeriodSchoolNotes}
                 onRegisterInboundPositions={handleRegisterInboundPositions}
                 onOpenPositionRegistry={() => setActiveTab('position-numbers')}
                 supabaseStatus={supabaseStatus}
@@ -1118,6 +1152,8 @@ export default function App() {
                 saving={savingPositionNumbers}
                 saveError={positionSaveError}
                 transfers={periodTransfers}
+                simOverrides={periodSimOverrides}
+                schoolNotes={periodSchoolNotes}
                 supabaseStatus={supabaseStatus}
                 onReplacePositionNumbers={handleReplacePositionNumbers}
                 onImportPayrollPositions={handleImportPayrollPositions}

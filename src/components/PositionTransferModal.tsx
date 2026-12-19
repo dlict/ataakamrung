@@ -38,6 +38,16 @@ export interface InboundRegisterPositionsPayload {
   externalDistrictName: string;
 }
 
+export interface PendingTransferEditContext {
+  schoolCode: string;
+  schoolName: string;
+  fieldLabel: string;
+  positionType: TransferPositionType;
+  prevValue: number;
+  nextValue: number;
+  delta: number;
+}
+
 interface PositionTransferModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -45,9 +55,14 @@ interface PositionTransferModalProps {
   schools: ComputedOverallSchool[];
   transfers: PositionTransfer[];
   positionNumbers?: SchoolPositionItem[];
+  schoolNotes?: Record<string, string>;
   initialFromCode?: string | null;
+  initialToCode?: string | null;
   initialPositionType?: TransferPositionType | null;
+  initialQuantity?: number | null;
   initialPositionNumbers?: string[];
+  pendingEdit?: PendingTransferEditContext | null;
+  onFallbackSimOnly?: () => void;
   onCreateTransfer: (payload: Omit<PositionTransfer, 'id' | 'createdAt'>) => void;
   onRegisterInboundPositions?: (payload: InboundRegisterPositionsPayload) => void;
   onUpdateTransferNote: (id: string, note: string) => void;
@@ -60,6 +75,7 @@ interface PositionTransferModalProps {
 
 const EMPTY_POSITIONS: SchoolPositionItem[] = [];
 const EMPTY_POS_NOS: string[] = [];
+const EMPTY_SCHOOL_NOTES: Record<string, string> = {};
 
 const VACANT_POSITION_TYPES: readonly TransferPositionType[] = [
   'vacant_teacher',
@@ -182,9 +198,14 @@ export function PositionTransferModal({
   schools,
   transfers,
   positionNumbers = EMPTY_POSITIONS,
+  schoolNotes = EMPTY_SCHOOL_NOTES,
   initialFromCode = null,
+  initialToCode = null,
   initialPositionType = null,
+  initialQuantity = null,
   initialPositionNumbers = EMPTY_POS_NOS,
+  pendingEdit = null,
+  onFallbackSimOnly,
   onCreateTransfer,
   onRegisterInboundPositions,
   onUpdateTransferNote,
@@ -312,17 +333,74 @@ export function PositionTransferModal({
     setFromSearch('');
     setToSearch('');
     setPosFilterQuery('');
-    setNote('');
+    setNote(pendingEdit ? (schoolNotes[pendingEdit.schoolCode] ?? '') : '');
     setCustomPosNosInput('');
     setCustomDirectPayInput('');
     setConfirmClearAll(false);
     setEditingNoteId(null);
 
+    const effectiveInitPosType = pendingEdit?.positionType ?? initialPositionType;
+    const effectiveInitQty = pendingEdit
+      ? Math.max(1, Math.abs(pendingEdit.delta))
+      : initialQuantity && initialQuantity > 0
+        ? Math.round(initialQuantity)
+        : 1;
+
     const hasNonVacantPreset = Boolean(
-      initialPositionType && !isVacantPositionType(initialPositionType)
+      effectiveInitPosType && !isVacantPositionType(effectiveInitPosType)
     );
     const defaultVacantOnly = !hasNonVacantPreset;
     setOnlyVacantMode(defaultVacantOnly);
+
+    const isAdminPosCheck = (pos: TransferPositionType) =>
+      pos === 'actual_director' ||
+      pos === 'actual_deputy' ||
+      pos === 'vacant_director' ||
+      pos === 'vacant_deputy';
+
+    if (pendingEdit && pendingEdit.delta > 0) {
+      // User INCREASED a school's count -> that school is the DESTINATION (receiver)
+      const destCode = pendingEdit.schoolCode;
+      const targetPos = pendingEdit.positionType;
+      const isAdminPos = isAdminPosCheck(targetPos);
+      const sourceCandidates = schools
+        .filter(
+          (s) =>
+            s.schoolCode !== destCode &&
+            getAvailableForPosition(s, targetPos) > 0
+        )
+        .sort((a, b) =>
+          isAdminPos
+            ? b.diffAdmin - a.diffAdmin || getAvailableForPosition(b, targetPos) - getAvailableForPosition(a, targetPos)
+            : b.diffTeacher - a.diffTeacher || getAvailableForPosition(b, targetPos) - getAvailableForPosition(a, targetPos)
+        );
+      setToCode(destCode);
+      setFromCode(sourceCandidates[0]?.schoolCode ?? '');
+      setPositionType(targetPos);
+      setSelectedPosNos([]);
+      setQuantity(effectiveInitQty);
+      return;
+    }
+
+    if (pendingEdit && pendingEdit.delta < 0) {
+      // User DECREASED a school's count -> that school is the SOURCE (sender)
+      const srcCode = pendingEdit.schoolCode;
+      const targetPos = pendingEdit.positionType;
+      const isAdminPos = isAdminPosCheck(targetPos);
+      const destCandidates = schools
+        .filter((s) => s.schoolCode !== srcCode)
+        .sort((a, b) =>
+          isAdminPos
+            ? a.diffAdmin - b.diffAdmin || a.diffTotal - b.diffTotal
+            : a.diffTeacher - b.diffTeacher || a.realityTotal - b.realityTotal
+        );
+      setFromCode(srcCode);
+      setToCode(destCandidates[0]?.schoolCode ?? '');
+      setPositionType(targetPos);
+      setSelectedPosNos([]);
+      setQuantity(effectiveInitQty);
+      return;
+    }
 
     const vacantPool = schools.filter(hasAnyVacantPosition);
     const preferredSource =
@@ -346,10 +424,10 @@ export function PositionTransferModal({
     if (preferredSource) {
       setFromCode(preferredSource.schoolCode);
       const nextPos: TransferPositionType =
-        initialPositionType &&
-        getAvailableForPosition(preferredSource, initialPositionType) > 0 &&
-        (!defaultVacantOnly || isVacantPositionType(initialPositionType))
-          ? initialPositionType
+        effectiveInitPosType &&
+        getAvailableForPosition(preferredSource, effectiveInitPosType) > 0 &&
+        (!defaultVacantOnly || isVacantPositionType(effectiveInitPosType))
+          ? effectiveInitPosType
           : defaultVacantOnly
             ? pickDefaultVacantType(preferredSource)
             : pickDefaultPositionType(preferredSource);
@@ -359,14 +437,13 @@ export function PositionTransferModal({
         return Boolean(clean && !outgoingLookup.has(`${preferredSource.schoolCode}::pos::${clean}`));
       });
       setSelectedPosNos(cleanInitNos);
-      setQuantity(Math.max(1, cleanInitNos.length));
+      setQuantity(Math.max(effectiveInitQty, cleanInitNos.length));
 
-      const isAdminPos =
-        nextPos === 'actual_director' ||
-        nextPos === 'actual_deputy' ||
-        nextPos === 'vacant_director' ||
-        nextPos === 'vacant_deputy';
-      const defaultDest =
+      const isAdminPos = isAdminPosCheck(nextPos);
+      const preferredDest =
+        (initialToCode && initialToCode !== preferredSource.schoolCode
+          ? schoolByCode.get(initialToCode)
+          : undefined) ||
         schools
           .filter(
             (s) =>
@@ -377,10 +454,23 @@ export function PositionTransferModal({
             isAdminPos
               ? a.diffAdmin - b.diffAdmin || a.diffTotal - b.diffTotal
               : a.diffTeacher - b.diffTeacher || a.realityTotal - b.realityTotal
-          )[0] || schools.find((s) => s.schoolCode !== preferredSource.schoolCode);
-      setToCode(defaultDest?.schoolCode ?? '');
+          )[0] ||
+        schools.find((s) => s.schoolCode !== preferredSource.schoolCode);
+      setToCode(preferredDest?.schoolCode ?? '');
     }
-  }, [isOpen, initialFromCode, initialPositionType, initialPositionNumbers, schoolByCode, schools, outgoingLookup]);
+  }, [
+    isOpen,
+    initialFromCode,
+    initialToCode,
+    initialPositionType,
+    initialQuantity,
+    initialPositionNumbers,
+    pendingEdit,
+    schoolNotes,
+    schoolByCode,
+    schools,
+    outgoingLookup,
+  ]);
 
   const fromSchool = schoolByCode.get(fromCode);
   const toSchool = schoolByCode.get(toCode);
@@ -788,6 +878,9 @@ export function PositionTransferModal({
     setCustomPosNosInput('');
     setCustomDirectPayInput('');
     setQuantity(1);
+    if (pendingEdit) {
+      onClose();
+    }
   }
 
   if (!isOpen) return null;
@@ -832,6 +925,46 @@ export function PositionTransferModal({
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        {/* Pending table edit context banner */}
+        {pendingEdit && (
+          <div className="flex flex-col gap-2.5 border-b border-[#F59E0B] bg-[#FFFBEB] px-5 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+            <div className="text-xs sm:text-sm text-[#78350F]">
+              <div className="font-semibold">
+                กำลังปรับตัวเลขในตาราง: {pendingEdit.schoolName} · {pendingEdit.fieldLabel}{' '}
+                <span className="font-mono-num">
+                  {formatNumber(pendingEdit.prevValue)} → {formatNumber(pendingEdit.nextValue)}
+                </span>{' '}
+                <span className="rounded bg-[#FDE68A] px-1.5 py-0.5 font-mono-num text-xs font-bold text-[#78350F]">
+                  {pendingEdit.delta > 0 ? `+${pendingEdit.delta}` : pendingEdit.delta} อัตรา
+                </span>
+              </div>
+              <div className="mt-0.5 text-xs text-[#92400E]">
+                {pendingEdit.delta > 0
+                  ? 'เลือกโรงเรียนต้นทาง (หรือรับโอนจากนอกเขต) และเลขที่ตำแหน่งที่ได้รับมา เพื่อเชื่อมข้อมูลอัตโนมัติโดยไม่นับเลขซ้ำ'
+                  : 'เลือกโรงเรียนปลายทาง (หรือตัดโอนไปนอกเขต) และเลขที่ตำแหน่งที่ตัดโอนออก เพื่อเชื่อมข้อมูลอัตโนมัติโดยไม่นับเลขซ้ำ'}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onFallbackSimOnly && (
+                <button
+                  type="button"
+                  onClick={onFallbackSimOnly}
+                  className="rounded-md border border-[#D97706] bg-white px-3 py-1.5 text-xs font-semibold text-[#92400E] hover:bg-[#FEF3C7] whitespace-nowrap"
+                >
+                  ปรับเฉพาะตัวเลขจำลอง (ไม่ผูกตัดโอน)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-md border border-[#D1D5DB] bg-white px-3 py-1.5 text-xs font-medium text-[#374151] hover:bg-[#F3F4F6] whitespace-nowrap"
+              >
+                ยกเลิก (คงค่าเดิม)
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">

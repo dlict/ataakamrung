@@ -55,6 +55,7 @@ import {
   type ComputedOverallSchool,
   type OverallSimulationOverride,
   type PositionTransfer,
+  type TransferPositionType,
 } from '../utils/overallStaffingModel';
 import type { SchoolPositionItem } from '../utils/positionNumbersModel';
 import { ActivityLogDrawer } from './ActivityLogDrawer';
@@ -62,6 +63,7 @@ import { MeetingRoundsModal } from './MeetingRoundsModal';
 import {
   PositionTransferModal,
   type InboundRegisterPositionsPayload,
+  type PendingTransferEditContext,
 } from './PositionTransferModal';
 import { SpecialAreaModal } from './SpecialAreaModal';
 
@@ -82,6 +84,8 @@ interface OverallMeetingViewProps {
   positionNumbers?: SchoolPositionItem[];
   transfers: PositionTransfer[];
   onTransfersChange: (next: PositionTransfer[]) => void;
+  onSimOverridesChange?: (next: Record<string, OverallSimulationOverride>) => void;
+  onSchoolNotesChange?: (next: Record<string, string>) => void;
   onRegisterInboundPositions?: (payload: InboundRegisterPositionsPayload) => void;
   onOpenPositionRegistry?: () => void;
   supabaseStatus?: SupabaseStatus | null;
@@ -260,6 +264,19 @@ const EDITABLE_FIELD_LABELS: Record<EditableField, string> = {
   support_criteria: 'เกณฑ์ข้อ 7.3',
 };
 
+const FIELD_TO_TRANSFER_TYPE: Record<EditableField, TransferPositionType | null> = {
+  actual_director: 'actual_director',
+  actual_deputy: 'actual_deputy',
+  actual_teacher: 'actual_teacher',
+  vacant_teacher: 'vacant_teacher',
+  royal_decree_teacher: 'royal_decree_teacher',
+  contract_teacher: 'contract_teacher',
+  criteria_teacher: null,
+  support_criteria: null,
+};
+
+const AUTO_PROMPT_TRANSFER_KEY = 'mhs_auto_prompt_transfer_v1';
+
 const BORDER_OPTIONS: ReadonlyArray<{ value: BorderThickness; label: string }> = [
   { value: 0, label: 'ไม่มี' },
   { value: 1, label: 'บาง' },
@@ -383,6 +400,8 @@ export function OverallMeetingView({
   positionNumbers = [],
   transfers,
   onTransfersChange,
+  onSimOverridesChange,
+  onSchoolNotesChange,
   onRegisterInboundPositions,
   onOpenPositionRegistry,
   supabaseStatus = null,
@@ -414,7 +433,9 @@ export function OverallMeetingView({
   const [quickStepperMode, setQuickStepperMode] = useState(false);
   const [expandedMainCodes, setExpandedMainCodes] = useState<Set<string>>(() => new Set());
   const [simOverrides, setSimOverrides] = useState<Record<string, OverallSimulationOverride>>({});
+  const simOverridesRef = useRef<Record<string, OverallSimulationOverride>>({});
   const [schoolNotes, setSchoolNotes] = useState<Record<string, string>>({});
+  const schoolNotesRef = useRef<Record<string, string>>({});
   const [specialAreas, setSpecialAreas] = useState<Record<string, string[]>>({});
   const [showSpecialAreaCol, setShowSpecialAreaCol] = useState(false);
   const [showPctJ18Col, setShowPctJ18Col] = useState(false);
@@ -442,6 +463,17 @@ export function OverallMeetingView({
   const [isLogOpen, setIsLogOpen] = useState(false);
   const [isTransferOpen, setIsTransferOpen] = useState(false);
   const [transferPreselectCode, setTransferPreselectCode] = useState<string | null>(null);
+  const [pendingTransferEdit, setPendingTransferEdit] = useState<
+    (PendingTransferEditContext & { field: EditableField }) | null
+  >(null);
+  const [autoPromptTransfer, setAutoPromptTransfer] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(AUTO_PROMPT_TRANSFER_KEY);
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
   const [supabaseStateReady, setSupabaseStateReady] = useState(true);
 
   const hydratedPeriodRef = useRef<string | null>(null);
@@ -545,7 +577,9 @@ export function OverallMeetingView({
     setActiveRoundPreview(null);
     setEditingCell(null);
     setEditingNoteCell(null);
+    simOverridesRef.current = {};
     setSimOverrides({});
+    schoolNotesRef.current = {};
     setSchoolNotes({});
     setSpecialAreas({});
     setShowSpecialAreaCol(false);
@@ -590,7 +624,12 @@ export function OverallMeetingView({
 
         if (isReady && !hasStateEditsRef.current) {
           if (data.sim_overrides && typeof data.sim_overrides === 'object') {
+            simOverridesRef.current = data.sim_overrides;
             setSimOverrides(data.sim_overrides);
+            onSimOverridesChange?.(data.sim_overrides);
+          } else {
+            simOverridesRef.current = {};
+            onSimOverridesChange?.({});
           }
           const ui = data.ui_settings;
           if (ui && typeof ui === 'object') {
@@ -652,7 +691,12 @@ export function OverallMeetingView({
               onTransfersChange([]);
             }
             if (ui.schoolNotes && typeof ui.schoolNotes === 'object' && !Array.isArray(ui.schoolNotes)) {
+              schoolNotesRef.current = ui.schoolNotes;
               setSchoolNotes(ui.schoolNotes);
+              onSchoolNotesChange?.(ui.schoolNotes);
+            } else {
+              schoolNotesRef.current = {};
+              onSchoolNotesChange?.({});
             }
             if (
               ui.specialAreas &&
@@ -1401,13 +1445,17 @@ export function OverallMeetingView({
   ) {
     const safeVal = Math.max(0, Math.round(Number.isFinite(value) ? value : 0));
     hasStateEditsRef.current = true;
-    setSimOverrides((prev) => ({
+    const prev = simOverridesRef.current;
+    const next = {
       ...prev,
       [schoolCode]: {
         ...prev[schoolCode],
         [field]: safeVal,
       },
-    }));
+    };
+    simOverridesRef.current = next;
+    setSimOverrides(next);
+    onSimOverridesChange?.(next);
 
     if (prevValue === undefined || prevValue !== safeVal) {
       const targetName =
@@ -1425,6 +1473,59 @@ export function OverallMeetingView({
         details: { field, from: prevValue ?? null, to: safeVal },
       });
     }
+  }
+
+  function applyOrPromptPositionEdit(
+    schoolCode: string,
+    field: EditableField,
+    value: number,
+    schoolName?: string,
+    prevValue?: number
+  ) {
+    const safeVal = Math.max(0, Math.round(Number.isFinite(value) ? value : 0));
+    const currentPrev = prevValue ?? safeVal;
+    const delta = safeVal - currentPrev;
+    const mappedType = FIELD_TO_TRANSFER_TYPE[field];
+
+    if (
+      autoPromptTransfer &&
+      !isRoundPreview &&
+      !isRawView &&
+      mappedType &&
+      delta !== 0
+    ) {
+      const targetName =
+        schoolName ||
+        allPeriodRecords.find((r) => r.school_code === schoolCode)?.school_name ||
+        schoolCode;
+      setTransferPreselectCode(null);
+      setPendingTransferEdit({
+        schoolCode,
+        schoolName: targetName,
+        field,
+        fieldLabel: EDITABLE_FIELD_LABELS[field] ?? field,
+        positionType: mappedType,
+        prevValue: currentPrev,
+        nextValue: safeVal,
+        delta,
+      });
+      setIsTransferOpen(true);
+      return;
+    }
+
+    updateSimField(schoolCode, field, safeVal, schoolName, prevValue);
+  }
+
+  function toggleAutoPromptTransfer() {
+    setAutoPromptTransfer((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(AUTO_PROMPT_TRANSFER_KEY, next ? '1' : '0');
+      } catch {
+        // Non-fatal
+      }
+      return next;
+    });
   }
 
   function commitInlineEdit() {
@@ -1455,7 +1556,7 @@ export function OverallMeetingView({
             support_criteria: computedPrev.supportCriteria,
           }
         : {};
-      updateSimField(
+      applyOrPromptPositionEdit(
         editingCell.schoolCode,
         editingCell.field,
         parsed,
@@ -1469,18 +1570,18 @@ export function OverallMeetingView({
   function commitNoteEdit() {
     if (!editingNoteCell) return;
     const trimmed = editingNoteCell.draft.trim();
-    const prevText = schoolNotes[editingNoteCell.schoolCode] ?? '';
+    const prevText = schoolNotesRef.current[editingNoteCell.schoolCode] ?? '';
     if (trimmed !== prevText) {
       hasStateEditsRef.current = true;
-      setSchoolNotes((prev) => {
-        const next = { ...prev };
-        if (trimmed) {
-          next[editingNoteCell.schoolCode] = trimmed;
-        } else {
-          delete next[editingNoteCell.schoolCode];
-        }
-        return next;
-      });
+      const next = { ...schoolNotesRef.current };
+      if (trimmed) {
+        next[editingNoteCell.schoolCode] = trimmed;
+      } else {
+        delete next[editingNoteCell.schoolCode];
+      }
+      schoolNotesRef.current = next;
+      setSchoolNotes(next);
+      onSchoolNotesChange?.(next);
       recordLog({
         action_type: 'school_note_edit',
         school_code: editingNoteCell.schoolCode,
@@ -1574,6 +1675,7 @@ export function OverallMeetingView({
   }
 
   function openTransferModalForSchool(schoolCode?: string | null) {
+    setPendingTransferEdit(null);
     setTransferPreselectCode(schoolCode ?? null);
     setIsTransferOpen(true);
   }
@@ -1845,7 +1947,7 @@ export function OverallMeetingView({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              updateSimField(
+              applyOrPromptPositionEdit(
                 item.schoolCode,
                 field,
                 Math.max(0, value - 1),
@@ -1892,7 +1994,7 @@ export function OverallMeetingView({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              updateSimField(item.schoolCode, field, value + 1, item.schoolName, value);
+              applyOrPromptPositionEdit(item.schoolCode, field, value + 1, item.schoolName, value);
             }}
             aria-label="เพิ่ม 1"
             className="inline-flex h-5 w-5 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#4B5563] hover:bg-[#F3F4F6]"
@@ -2024,7 +2126,9 @@ export function OverallMeetingView({
                 onClick={() => {
                   const count = Object.keys(simOverrides).length;
                   hasStateEditsRef.current = true;
+                  simOverridesRef.current = {};
                   setSimOverrides({});
+                  onSimOverridesChange?.({});
                   recordLog({
                     action_type: 'sim_reset',
                     summary: `ล้างค่าจำลองทั้งหมด (${count} โรงเรียน)`,
@@ -2037,6 +2141,25 @@ export function OverallMeetingView({
                 <span>รีเซ็ตค่าจำลอง ({modifiedCount})</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={toggleAutoPromptTransfer}
+              title="เมื่อเปิดไว้ การเพิ่ม/ลดตัวเลขตำแหน่งในตารางจะเด้งหน้าต่างตัดโอนขึ้นมาให้อัตโนมัติ"
+              className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                autoPromptTransfer
+                  ? 'border-[#15803D] bg-[#F0FDF4] text-[#15803D] hover:bg-[#DCFCE7]'
+                  : 'border-[#D1D5DB] bg-white text-[#6B7280] hover:bg-[#F9FAFB]'
+              }`}
+            >
+              <span
+                className={`inline-flex h-2 w-2 rounded-full ${
+                  autoPromptTransfer ? 'bg-[#15803D]' : 'bg-[#9CA3AF]'
+                }`}
+                aria-hidden="true"
+              />
+              <span>ถามตัดโอนอัตโนมัติ</span>
+            </button>
 
             <button
               type="button"
@@ -4264,12 +4387,33 @@ export function OverallMeetingView({
 
       <PositionTransferModal
         isOpen={isTransferOpen}
-        onClose={() => setIsTransferOpen(false)}
+        onClose={() => {
+          setIsTransferOpen(false);
+          setPendingTransferEdit(null);
+          setTransferPreselectCode(null);
+        }}
         periodLabel={periodLabel}
         schools={allPeriodComputedSchools}
         transfers={transfers}
         positionNumbers={positionNumbers}
+        schoolNotes={effectiveSchoolNotes}
         initialFromCode={transferPreselectCode}
+        pendingEdit={pendingTransferEdit}
+        onFallbackSimOnly={
+          pendingTransferEdit
+            ? () => {
+                updateSimField(
+                  pendingTransferEdit.schoolCode,
+                  pendingTransferEdit.field,
+                  pendingTransferEdit.nextValue,
+                  pendingTransferEdit.schoolName,
+                  pendingTransferEdit.prevValue
+                );
+                setPendingTransferEdit(null);
+                setIsTransferOpen(false);
+              }
+            : undefined
+        }
         onCreateTransfer={handleCreateTransfer}
         onRegisterInboundPositions={onRegisterInboundPositions}
         onUpdateTransferNote={handleUpdateTransferNote}
