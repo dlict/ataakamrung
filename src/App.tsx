@@ -49,6 +49,7 @@ import {
   type TransferPositionType,
 } from './utils/overallStaffingModel';
 import {
+  applyAllInternalTransferMoves,
   applyTransferMoveToPositions,
   revertTransferMoveInPositions,
   type PositionCategory,
@@ -112,6 +113,7 @@ export default function App() {
   activePeriodIdRef.current = selectedPeriodId;
   const positionNumbersRef = useRef<SchoolPositionItem[]>([]);
   positionNumbersRef.current = positionNumbers;
+  const autoSyncedTransferSigRef = useRef<string>('');
 
   const isStaffAuthenticated = Boolean(staffAuthStatus?.authenticated);
 
@@ -328,6 +330,39 @@ export default function App() {
     };
   }, [activeTab, selectedPeriodId, refreshOverallState]);
 
+  const effectiveTransferState = useMemo(
+    () => applyAllInternalTransferMoves(positionNumbers, periodTransfers),
+    [positionNumbers, periodTransfers]
+  );
+  const effectivePositionNumbers = effectiveTransferState.items;
+
+  // Auto-persist any unmoved internal transfers straight to Supabase once authenticated staff is loaded
+  useEffect(() => {
+    if (
+      !isStaffAuthenticated ||
+      loadingPositionNumbers ||
+      savingPositionNumbers ||
+      savingTransfersRef.current ||
+      !selectedPeriodId ||
+      effectiveTransferState.movedCount === 0
+    ) {
+      return;
+    }
+    const sig = `${selectedPeriodId}::${effectiveTransferState.updatedTransfers
+      .map((t) => `${t.id}:${(t.movedPositionIds ?? []).join(',')}`)
+      .join('|')}`;
+    if (autoSyncedTransferSigRef.current === sig) return;
+    autoSyncedTransferSigRef.current = sig;
+    void handleSyncPendingTransfers();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    isStaffAuthenticated,
+    loadingPositionNumbers,
+    savingPositionNumbers,
+    selectedPeriodId,
+    effectiveTransferState,
+  ]);
+
   const computedSchoolsForTransfers = useMemo(() => {
     const adjMap = buildTransferAdjustmentsMap(periodTransfers);
     return records.map((r) =>
@@ -373,6 +408,7 @@ export default function App() {
       if (!res.ok) {
         throw new Error(data.error || 'บันทึกทะเบียนเลขที่ตำแหน่งลง Supabase ไม่สำเร็จ');
       }
+      positionNumbersRef.current = nextItems;
       if (logEntry) {
         staffFetch('/api/logs', {
           method: 'POST',
@@ -1302,7 +1338,7 @@ export default function App() {
                 selectedCriteriaFilter={selectedCriteriaFilter}
                 onSelectCriteriaFilter={setSelectedCriteriaFilter}
                 onSelectSchool={setSelectedSchool}
-                positionNumbers={positionNumbers}
+                positionNumbers={effectivePositionNumbers}
                 transfers={periodTransfers}
                 onTransfersChange={setPeriodTransfers}
                 onSimOverridesChange={setPeriodSimOverrides}
@@ -1333,8 +1369,9 @@ export default function App() {
             {activeTab === 'position-numbers' && (
               <PositionNumbersView
                 records={records}
+                periodId={selectedPeriodId}
                 periodLabel={currentPeriodLabel}
-                positionNumbers={positionNumbers}
+                positionNumbers={effectivePositionNumbers}
                 loading={loadingPositionNumbers}
                 saving={savingPositionNumbers}
                 saveError={positionSaveError}
@@ -1508,7 +1545,7 @@ export default function App() {
         periodLabel={currentPeriodLabel}
         schools={computedSchoolsForTransfers}
         transfers={periodTransfers}
-        positionNumbers={positionNumbers}
+        positionNumbers={effectivePositionNumbers}
         initialFromCode={quickTransferPreset?.fromSchoolCode ?? null}
         initialPositionType={quickTransferPreset?.positionType ?? null}
         initialPositionNumbers={
@@ -1534,10 +1571,11 @@ export default function App() {
             id,
             createdAt: new Date().toISOString(),
           };
+          const basePositions = effectivePositionNumbers;
           const movePlan =
             (payload.transferScope ?? 'internal') === 'internal'
-              ? applyTransferMoveToPositions(positionNumbers, draftItem)
-              : { nextItems: positionNumbers, movedIds: [] as string[] };
+              ? applyTransferMoveToPositions(basePositions, draftItem)
+              : { nextItems: basePositions, movedIds: [] as string[] };
           const nextItem: PositionTransfer =
             movePlan.movedIds.length > 0
               ? { ...draftItem, movedPositionIds: movePlan.movedIds }

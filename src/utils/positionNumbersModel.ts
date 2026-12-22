@@ -1047,3 +1047,39 @@ export function classifyInternalTransferSync<T extends TransferMoveDescriptor & 
 
   return { readyToMove, alreadyMoved, needsSelection };
 }
+
+export function applyAllInternalTransferMoves<T extends TransferMoveDescriptor & { id: string }>(
+  items: readonly SchoolPositionItem[],
+  transfers: readonly T[]
+): {
+  items: SchoolPositionItem[];
+  movedCount: number;
+  updatedTransfers: T[];
+} {
+  let working = [...items];
+  let movedCount = 0;
+
+  const updatedTransfers = transfers.map((tx) => {
+    const scope = tx.transferScope ?? 'internal';
+    if (
+      scope !== 'internal' ||
+      !tx.fromSchoolCode ||
+      !tx.toSchoolCode ||
+      tx.fromSchoolCode === EXTERNAL_DISTRICT_CODE ||
+      tx.toSchoolCode === EXTERNAL_DISTRICT_CODE ||
+      tx.fromSchoolCode === tx.toSchoolCode
+    ) {
+      return tx;
+    }
+
+    const { nextItems, movedIds } = applyTransferMoveToPositions(working, tx);
+    if (movedIds.length === 0) return tx;
+
+    working = nextItems;
+    movedCount += movedIds.length;
+    const mergedIds = Array.from(new Set([...(tx.movedPositionIds ?? []), ...movedIds]));
+    return { ...tx, movedPositionIds: mergedIds };
+  });
+
+  return { items: working, movedCount, updatedTransfers };
+}

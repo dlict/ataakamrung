@@ -22,6 +22,10 @@ interface ActivityLogDrawerProps {
   onClose: () => void;
   periodId: string;
   periodLabel: string;
+  initialCategory?: CategoryFilter;
+  initialScope?: 'period' | 'all';
+  schoolCodeFilter?: string | null;
+  schoolNameFilter?: string | null;
   isStaffAuthenticated?: boolean;
   onRequireStaffAuth?: () => void;
   onOpenSetup?: () => void;
@@ -46,6 +50,8 @@ const ACTION_LABELS: Record<string, { label: string; cls: string }> = {
   position_number_edit: { label: 'แก้ตำแหน่งเลขที่', cls: 'bg-[#EFF6FF] text-[#1E3A8A]' },
   position_number_delete: { label: 'ลบตำแหน่งเลขที่', cls: 'bg-[#FEE2E2] text-[#B91C1C]' },
   position_number_import: { label: 'นำเข้าตำแหน่งเลขที่', cls: 'bg-[#E0E7FF] text-[#3730A3]' },
+  position_move: { label: 'ย้ายตำแหน่ง (ตัดโอน)', cls: 'bg-[#D1FAE5] text-[#065F46]' },
+  position_move_undo: { label: 'คืนตำแหน่งที่ย้าย', cls: 'bg-[#FEE2E2] text-[#B91C1C]' },
   school_note_edit: { label: 'บันทึกหมายเหตุ', cls: 'bg-[#EFF6FF] text-[#1E3A8A]' },
   section_73_toggle: { label: 'เกณฑ์ข้อ 7.3', cls: 'bg-[#E0E7FF] text-[#3730A3]' },
   excel_export: { label: 'ส่งออก Excel', cls: 'bg-[#DCFCE7] text-[#166534]' },
@@ -143,14 +149,23 @@ function matchesCategoryFilter(entry: ActivityLogEntry, filter: CategoryFilter):
   if (filter === 'transfer') {
     return (
       entry.action_type === 'position_transfer' ||
-      entry.action_type === 'position_transfer_undo'
+      entry.action_type === 'position_transfer_undo' ||
+      entry.action_type === 'position_move' ||
+      entry.action_type === 'position_move_undo'
     );
   }
   if (filter === 'note') {
     return entry.action_type === 'school_note_edit';
   }
   if (filter === 'position_numbers') {
-    return entry.action_type.startsWith('position_number_');
+    return (
+      entry.action_type.startsWith('position_number_') ||
+      entry.action_type === 'position_move' ||
+      entry.action_type === 'position_move_undo' ||
+      entry.action_type === 'position_transfer' ||
+      entry.action_type === 'position_transfer_undo' ||
+      entry.target_scope === 'position_numbers'
+    );
   }
   return true;
 }
@@ -165,6 +180,10 @@ export function ActivityLogDrawer({
   onClose,
   periodId,
   periodLabel,
+  initialCategory = 'important',
+  initialScope = 'period',
+  schoolCodeFilter = null,
+  schoolNameFilter = null,
   isStaffAuthenticated = false,
   onRequireStaffAuth,
   onOpenSetup,
@@ -172,14 +191,23 @@ export function ActivityLogDrawer({
   const [logs, setLogs] = useState<ActivityLogEntry[]>([]);
   const [ready, setReady] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [scopeFilter, setScopeFilter] = useState<'period' | 'all'>('period');
-  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('important');
+  const [scopeFilter, setScopeFilter] = useState<'period' | 'all'>(initialScope);
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>(initialCategory);
+  const [onlySelectedSchool, setOnlySelectedSchool] = useState<boolean>(Boolean(schoolCodeFilter));
   const [selectedDateKey, setSelectedDateKey] = useState<string>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('daily');
   const [collapsedDays, setCollapsedDays] = useState<Set<string>>(() => new Set());
   const [copiedDayKey, setCopiedDayKey] = useState<string | null>(null);
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setCategoryFilter(initialCategory);
+    setScopeFilter(initialScope);
+    setOnlySelectedSchool(Boolean(schoolCodeFilter));
+    setSelectedDateKey('all');
+  }, [isOpen, initialCategory, initialScope, schoolCodeFilter]);
 
   const fetchLogs = useCallback(async () => {
     if (!isStaffAuthenticated) {
@@ -226,8 +254,19 @@ export function ActivityLogDrawer({
   }, [isOpen, fetchLogs]);
 
   const categoryFilteredLogs = useMemo(
-    () => logs.filter((entry) => matchesCategoryFilter(entry, categoryFilter)),
-    [logs, categoryFilter]
+    () =>
+      logs.filter((entry) => {
+        if (!matchesCategoryFilter(entry, categoryFilter)) return false;
+        if (onlySelectedSchool && schoolCodeFilter) {
+          const matchesCode = entry.school_code === schoolCodeFilter;
+          const matchesName = Boolean(
+            schoolNameFilter && entry.summary?.includes(schoolNameFilter)
+          );
+          if (!matchesCode && !matchesName) return false;
+        }
+        return true;
+      }),
+    [logs, categoryFilter, onlySelectedSchool, schoolCodeFilter, schoolNameFilter]
   );
 
   const availableDateKeys = useMemo(() => {
@@ -275,7 +314,9 @@ export function ActivityLogDrawer({
             simCount += 1;
           } else if (
             item.action_type === 'position_transfer' ||
-            item.action_type === 'position_transfer_undo'
+            item.action_type === 'position_transfer_undo' ||
+            item.action_type === 'position_move' ||
+            item.action_type === 'position_move_undo'
           ) {
             transferCount += 1;
           } else if (item.action_type === 'school_note_edit') {
@@ -566,6 +607,22 @@ export function ActivityLogDrawer({
                 </option>
               ))}
             </select>
+
+            {schoolCodeFilter && (
+              <button
+                type="button"
+                onClick={() => setOnlySelectedSchool((prev) => !prev)}
+                className={`h-8 rounded-md border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  onlySelectedSchool
+                    ? 'border-[#1E3A8A] bg-[#EFF6FF] text-[#1E3A8A]'
+                    : 'border-[#D1D5DB] bg-white text-[#4B5563] hover:bg-[#F3F4F6]'
+                }`}
+              >
+                {onlySelectedSchool
+                  ? `เฉพาะ ${schoolNameFilter || schoolCodeFilter} ✓`
+                  : `กรองเฉพาะ ${schoolNameFilter || schoolCodeFilter}`}
+              </button>
+            )}
           </div>
         </div>
 

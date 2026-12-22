@@ -4,6 +4,7 @@ import {
   Check,
   Edit3,
   FileSpreadsheet,
+  History,
   Plus,
   Search,
   Sparkles,
@@ -11,6 +12,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { ActivityLogDrawer } from './ActivityLogDrawer';
 import type { SchoolStaffingRecord, SupabaseStatus } from '../types/staffing';
 import { formatNumber, formatSigned } from '../utils/formatters';
 import {
@@ -49,6 +51,7 @@ import { exportPositionNumbersExcel } from '../utils/positionNumbersExcelExport'
 
 interface PositionNumbersViewProps {
   records: SchoolStaffingRecord[];
+  periodId?: string;
   periodLabel: string;
   positionNumbers: SchoolPositionItem[];
   loading: boolean;
@@ -145,6 +148,7 @@ function getCategoryStyle(category: PositionCategory): string {
 
 export function PositionNumbersView({
   records,
+  periodId = '',
   periodLabel,
   positionNumbers,
   loading,
@@ -205,6 +209,7 @@ export function PositionNumbersView({
 
   // Inline row edit
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editFocusField, setEditFocusField] = useState<'positionNo' | 'note'>('positionNo');
   const [editDraft, setEditDraft] = useState<{
     directPayNo: string;
     positionNo: string;
@@ -238,6 +243,7 @@ export function PositionNumbersView({
 
   // Quick batch vacant position entry modal (from amber sync banner)
   const [isQuickVacantOpen, setIsQuickVacantOpen] = useState(false);
+  const [isLogOpen, setIsLogOpen] = useState(false);
   const [quickVacantRows, setQuickVacantRows] = useState<QuickVacantDraftRow[]>([]);
   const [quickVacantSearch, setQuickVacantSearch] = useState('');
   const [quickVacantFilter, setQuickVacantFilter] = useState<'all' | 'active' | 'skipped'>('all');
@@ -572,6 +578,11 @@ export function PositionNumbersView({
     return transferAdjMap.get(selectedSchoolCode)?.incoming ?? [];
   }, [selectedSchoolCode, transfers, transferAdjMap]);
 
+  const outgoingTransfersForScope = useMemo(() => {
+    if (selectedSchoolCode === 'all') return transfers;
+    return transferAdjMap.get(selectedSchoolCode)?.outgoing ?? [];
+  }, [selectedSchoolCode, transfers, transferAdjMap]);
+
   const transferSyncStatus = useMemo(
     () => classifyInternalTransferSync(positionNumbers, transfers),
     [positionNumbers, transfers]
@@ -820,12 +831,16 @@ export function PositionNumbersView({
     setTimeout(() => setScaffoldNotice(''), 4500);
   }
 
-  function startInlineEdit(item: SchoolPositionItem) {
+  function startInlineEdit(
+    item: SchoolPositionItem,
+    focusField: 'positionNo' | 'note' = 'positionNo'
+  ) {
     if (!isStaffAuthenticated) {
       onRequireStaffAuth?.();
       return;
     }
     setEditingId(item.id);
+    setEditFocusField(focusField);
     setEditError('');
     setEditDraft({
       directPayNo: item.directPayNo ?? '',
@@ -879,14 +894,50 @@ export function PositionNumbersView({
       updatedAt: new Date().toISOString(),
     };
 
+    const changes: string[] = [];
+    if (original.positionNo !== updatedItem.positionNo) {
+      changes.push(`เลขที่: ${original.positionNo} → ${updatedItem.positionNo}`);
+    }
+    if ((original.directPayNo ?? '') !== (updatedItem.directPayNo ?? '')) {
+      changes.push(`จ่ายตรง: ${original.directPayNo || '-'} → ${updatedItem.directPayNo || '-'}`);
+    }
+    if (original.status !== updatedItem.status) {
+      const sLabel = (s: PositionStatus) => (s === 'vacant' ? 'ตำแหน่งว่าง' : 'มีผู้ครอง');
+      changes.push(`สถานะ: ${sLabel(original.status)} → ${sLabel(updatedItem.status)}`);
+    }
+    if (original.category !== updatedItem.category) {
+      changes.push(
+        `หมวด: ${POSITION_CATEGORY_SHORT_LABELS[original.category]} → ${POSITION_CATEGORY_SHORT_LABELS[updatedItem.category]}`
+      );
+    }
+    if (original.positionTitle !== updatedItem.positionTitle) {
+      changes.push(`ตำแหน่ง: ${original.positionTitle || '-'} → ${updatedItem.positionTitle || '-'}`);
+    }
+    if ((original.academicRank ?? '') !== (updatedItem.academicRank ?? '')) {
+      changes.push(`อันดับ: ${original.academicRank || '-'} → ${updatedItem.academicRank || '-'}`);
+    }
+    if (original.majorSubject !== updatedItem.majorSubject) {
+      changes.push(`วิชาเอก: ${original.majorSubject || '-'} → ${updatedItem.majorSubject || '-'}`);
+    }
+    if (original.note !== updatedItem.note) {
+      changes.push(`หมายเหตุ: "${original.note || '-'}" → "${updatedItem.note || '-'}"`);
+    }
+
+    if (changes.length === 0) {
+      setEditingId(null);
+      setEditDraft(null);
+      setEditError('');
+      return;
+    }
+
     onReplacePositionNumbers(
       positionNumbers.map((x) => (x.id === original.id ? updatedItem : x)),
       {
         action_type: 'position_number_edit',
         school_code: original.schoolCode,
         school_name: original.schoolName,
-        summary: `แก้ไขตำแหน่งเลขที่ ${original.positionNo} → ${updatedItem.positionNo} (${original.schoolName})`,
-        details: { before: original, after: updatedItem },
+        summary: `แก้ไขตำแหน่งเลขที่ ${updatedItem.positionNo} (${original.schoolName}): ${changes.join(' · ')}`,
+        details: { before: original, after: updatedItem, changes },
       }
     );
     setEditingId(null);
@@ -1195,6 +1246,20 @@ export function PositionNumbersView({
           >
             <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
             <span>ตารางตัดโอนภาพรวม ({formatNumber(transfers.length)})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!isStaffAuthenticated) {
+                onRequireStaffAuth?.();
+                return;
+              }
+              setIsLogOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3.5 py-2 text-sm font-medium text-[#374151] transition-colors hover:bg-[#F9FAFB] whitespace-nowrap shrink-0"
+          >
+            <History className="h-4 w-4 text-[#4B5563]" aria-hidden="true" />
+            <span>ประวัติแก้ไข</span>
           </button>
         </div>
       </div>
@@ -2107,8 +2172,8 @@ export function PositionNumbersView({
                   <span>ตัดโอนออกแล้ว</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-3 w-3 rounded border border-[#6EE7B7] bg-[#D1FAE5]" aria-hidden="true" />
-                  <span>รับโอนเข้าแล้ว</span>
+                  <span className="h-3 w-3 rounded border-l-4 border border-[#6EE7B7] border-l-[#10B981] bg-[#ECFDF5]" aria-hidden="true" />
+                  <span>รับโอนเข้าแล้ว (แสดงควบคู่สถานะว่าง/มีผู้ครอง)</span>
                 </span>
                 <span className="ml-auto text-[#6B7280]">แสดงเฉพาะเลขที่ตำแหน่ง (ไม่แสดงชื่อบุคคล)</span>
               </div>
@@ -2125,6 +2190,66 @@ export function PositionNumbersView({
                   ? `แสดงรายการรับโอนเข้า ${formatNumber(incomingTransfersForScope.length)} รายการในกล่องสีเขียวด้านบนแล้ว (รายการที่ยังไม่ได้ผูกแถวเลขที่ในทะเบียน)`
                   : 'ยังไม่มีรายการรับโอนเข้าสำหรับหน่วยงานที่เลือกในงวดนี้'}
               </div>
+            ) : posStatusFilter === 'transferred' && visibleItems.length === 0 ? (
+              outgoingTransfersForScope.length > 0 ? (
+                <div className="p-4 space-y-2.5">
+                  <div className="text-xs font-semibold text-[#1E3A8A]">
+                    ตำแหน่งที่ตัดโอนย้ายไปยังโรงเรียนปลายทางแล้ว ({formatNumber(outgoingTransfersForScope.length)} รายการ)
+                  </div>
+                  <div className="divide-y divide-[#DBEAFE] rounded border border-[#BFDBFE] bg-[#EFF6FF]/60">
+                    {outgoingTransfersForScope.map((t) => (
+                      <div
+                        key={`out-card-${t.id}`}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="font-medium text-[#111827]">
+                            <span className="font-semibold text-[#1E3A8A]">
+                              -{formatNumber(t.quantity)} {TRANSFER_POSITION_LABELS[t.positionType]}
+                            </span>
+                            {selectedSchoolCode === 'all' && (
+                              <span className="ml-1.5 text-[#374151]">{t.fromSchoolName}</span>
+                            )}
+                            <span className="ml-1.5 text-[#1E40AF]">→ {t.toSchoolName}</span>
+                          </div>
+                          {(t.positionNumbers?.length || t.directPayNumbers?.length || t.note) && (
+                            <div className="text-[11px] text-[#4B5563]">
+                              {t.positionNumbers && t.positionNumbers.length > 0 && (
+                                <span className="font-mono-num font-semibold text-[#111827]">
+                                  เลขที่: {t.positionNumbers.join(', ')}
+                                </span>
+                              )}
+                              {t.directPayNumbers && t.directPayNumbers.length > 0 && (
+                                <span className="ml-1.5 font-mono-num text-[#6B7280]">
+                                  (จ่ายตรง: {t.directPayNumbers.join(', ')})
+                                </span>
+                              )}
+                              {t.note && <span className="ml-2">· {t.note}</span>}
+                            </div>
+                          )}
+                        </div>
+                        {t.toSchoolCode && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedSchoolCode(t.toSchoolCode);
+                              setPosStatusFilter('all');
+                              setPosSearch('');
+                            }}
+                            className="rounded border border-[#93C5FD] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1E3A8A] hover:bg-[#DBEAFE] whitespace-nowrap shrink-0"
+                          >
+                            ไปดูที่{t.toSchoolName} →
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="p-6 text-center text-xs text-[#4B5563]">
+                  ยังไม่มีรายการตัดโอนออกสำหรับหน่วยงานที่เลือกในงวดนี้
+                </div>
+              )
             ) : visibleItems.length === 0 ? (
               <div className="px-6 py-12 text-center">
                 <p className="text-sm font-semibold text-[#111827]">
@@ -2162,19 +2287,18 @@ export function PositionNumbersView({
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
+                <table className="w-full table-auto border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-[#E5E7EB] bg-[#F8FAFC] text-[#374151]">
-                      <th className="px-3 py-2.5 font-semibold text-center w-10">ที่</th>
-                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">ตำแหน่งเลขที่ / จ่ายตรง</th>
-                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">หมวดตำแหน่ง</th>
+                      <th className="w-9 px-2 py-2.5 font-semibold text-center">ที่</th>
+                      <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">เลขที่ / จ่ายตรง</th>
+                      <th className="px-2.5 py-2.5 font-semibold">ตำแหน่ง / อันดับ</th>
                       {selectedSchoolCode === 'all' && (
-                        <th className="px-3 py-2.5 font-semibold">หน่วยงาน / โรงเรียน</th>
+                        <th className="px-2.5 py-2.5 font-semibold">โรงเรียน</th>
                       )}
-                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">สถานะ</th>
-                      <th className="px-3 py-2.5 font-semibold">ตำแหน่ง / อันดับ / ข้อมูลเพิ่มเติม</th>
-                      <th className="px-3 py-2.5 font-semibold">หมายเหตุ</th>
-                      <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">จัดการ</th>
+                      <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">สถานะ / ที่มา</th>
+                      <th className="px-2.5 py-2.5 font-semibold">หมายเหตุ / เงื่อนไข</th>
+                      <th className="px-2.5 py-2.5 font-semibold text-right whitespace-nowrap">จัดการ</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E5E7EB]">
@@ -2188,13 +2312,13 @@ export function PositionNumbersView({
                       if (isEditing && editDraft) {
                         return (
                           <tr key={item.id} className="bg-[#EFF6FF]/60">
-                            <td className="px-3 py-2 text-center font-mono-num text-[#6B7280]">
+                            <td className="px-2 py-2 text-center font-mono-num text-[#6B7280]">
                               {idx + 1}
                             </td>
                             <td className="px-2 py-2 space-y-1">
                               <input
                                 type="text"
-                                autoFocus
+                                autoFocus={editFocusField === 'positionNo'}
                                 value={editDraft.positionNo}
                                 onChange={(e) => {
                                   setEditError('');
@@ -2207,8 +2331,8 @@ export function PositionNumbersView({
                                     setEditError('');
                                   }
                                 }}
-                                placeholder="ตำแหน่งเลขที่ จ.18"
-                                className="h-7 w-32 rounded border border-[#1E3A8A] bg-white px-2 font-mono-num text-xs text-[#111827] focus:outline-none"
+                                placeholder="เลขที่ จ.18"
+                                className="h-7 w-24 rounded border border-[#1E3A8A] bg-white px-2 font-mono-num text-xs text-[#111827] focus:outline-none"
                               />
                               <input
                                 type="text"
@@ -2224,41 +2348,72 @@ export function PositionNumbersView({
                                     setEditError('');
                                   }
                                 }}
-                                placeholder="จ่ายตรง 7 หลัก"
-                                className={`h-7 w-32 rounded border bg-white px-2 font-mono-num text-[11px] text-[#374151] focus:outline-none ${
+                                placeholder="จ่ายตรง"
+                                className={`h-7 w-24 rounded border bg-white px-2 font-mono-num text-[11px] text-[#374151] focus:outline-none ${
                                   editError ? 'border-[#DC2626]' : 'border-[#D1D5DB]'
                                 }`}
                               />
                               {editError && (
-                                <div className="max-w-[180px] text-[10px] leading-tight font-medium text-[#B91C1C]">
+                                <div className="max-w-[140px] text-[10px] leading-tight font-medium text-[#B91C1C]">
                                   {editError}
                                 </div>
                               )}
                             </td>
-                            <td className="px-2 py-2">
-                              <select
-                                value={editDraft.category}
-                                onChange={(e) =>
-                                  setEditDraft({
-                                    ...editDraft,
-                                    category: e.target.value as PositionCategory,
-                                  })
-                                }
-                                className="h-8 rounded border border-[#D1D5DB] bg-white px-1.5 text-xs text-[#111827]"
-                              >
-                                {POSITION_CATEGORIES_ORDER.map((cat) => (
-                                  <option key={cat} value={cat}>
-                                    {POSITION_CATEGORY_SHORT_LABELS[cat]}
-                                  </option>
-                                ))}
-                              </select>
+                            <td className="px-2 py-2 space-y-1">
+                              <div className="flex flex-wrap gap-1">
+                                <select
+                                  value={editDraft.category}
+                                  onChange={(e) =>
+                                    setEditDraft({
+                                      ...editDraft,
+                                      category: e.target.value as PositionCategory,
+                                    })
+                                  }
+                                  className="h-7 rounded border border-[#D1D5DB] bg-white px-1 text-[11px] text-[#111827]"
+                                >
+                                  {POSITION_CATEGORIES_ORDER.map((cat) => (
+                                    <option key={cat} value={cat}>
+                                      {POSITION_CATEGORY_SHORT_LABELS[cat]}
+                                    </option>
+                                  ))}
+                                </select>
+                                <input
+                                  type="text"
+                                  value={editDraft.positionTitle}
+                                  onChange={(e) =>
+                                    setEditDraft({ ...editDraft, positionTitle: e.target.value })
+                                  }
+                                  placeholder="ตำแหน่ง"
+                                  className="h-7 w-24 rounded border border-[#D1D5DB] bg-white px-1.5 text-[11px]"
+                                />
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                <input
+                                  type="text"
+                                  value={editDraft.academicRank}
+                                  onChange={(e) =>
+                                    setEditDraft({ ...editDraft, academicRank: e.target.value })
+                                  }
+                                  placeholder="อันดับ คศ."
+                                  className="h-7 w-24 rounded border border-[#D1D5DB] bg-white px-1.5 text-[11px]"
+                                />
+                                <input
+                                  type="text"
+                                  value={editDraft.majorSubject}
+                                  onChange={(e) =>
+                                    setEditDraft({ ...editDraft, majorSubject: e.target.value })
+                                  }
+                                  placeholder="วิชาเอก"
+                                  className="h-7 w-24 rounded border border-[#D1D5DB] bg-white px-1.5 text-[11px]"
+                                />
+                              </div>
                             </td>
                             {selectedSchoolCode === 'all' && (
-                              <td className="px-3 py-2 text-[#4B5563]">
+                              <td className="px-2 py-2 text-[#4B5563]">
                                 {item.schoolName}
                               </td>
                             )}
-                            <td className="px-2 py-2">
+                            <td className="px-2 py-2 space-y-1">
                               <select
                                 value={editDraft.status}
                                 onChange={(e) =>
@@ -2267,46 +2422,25 @@ export function PositionNumbersView({
                                     status: e.target.value as PositionStatus,
                                   })
                                 }
-                                className="h-8 rounded border border-[#D1D5DB] bg-white px-1.5 text-xs text-[#111827]"
+                                className="h-7 rounded border border-[#D1D5DB] bg-white px-1.5 text-[11px] text-[#111827]"
                               >
                                 <option value="occupied">มีผู้ครอง</option>
                                 <option value="vacant">ตำแหน่งว่าง</option>
                               </select>
+                              {txIn ? (
+                                <div className="rounded border border-[#6EE7B7] bg-[#D1FAE5] px-1.5 py-0.5 text-[10px] font-semibold text-[#065F46]">
+                                  รับโอน ← {txIn.fromSchoolName}
+                                </div>
+                              ) : txOut ? (
+                                <div className="rounded border border-[#93C5FD] bg-[#DBEAFE] px-1.5 py-0.5 text-[10px] font-semibold text-[#1E3A8A]">
+                                  ตัดโอน → {txOut.toSchoolName}
+                                </div>
+                              ) : null}
                             </td>
                             <td className="px-2 py-2 space-y-1">
-                              <div className="flex gap-1">
-                                <input
-                                  type="text"
-                                  value={editDraft.positionTitle}
-                                  onChange={(e) =>
-                                    setEditDraft({ ...editDraft, positionTitle: e.target.value })
-                                  }
-                                  placeholder="ตำแหน่ง"
-                                  className="h-7 w-1/2 rounded border border-[#D1D5DB] bg-white px-2 text-xs"
-                                />
-                                <input
-                                  type="text"
-                                  value={editDraft.academicRank}
-                                  onChange={(e) =>
-                                    setEditDraft({ ...editDraft, academicRank: e.target.value })
-                                  }
-                                  placeholder="อันดับ / วิทยฐานะ"
-                                  className="h-7 w-1/2 rounded border border-[#D1D5DB] bg-white px-2 text-xs"
-                                />
-                              </div>
                               <input
                                 type="text"
-                                value={editDraft.majorSubject}
-                                onChange={(e) =>
-                                  setEditDraft({ ...editDraft, majorSubject: e.target.value })
-                                }
-                                placeholder="วิชาเอก (ถ้ามี)"
-                                className="h-7 w-full rounded border border-[#D1D5DB] bg-white px-2 text-xs"
-                              />
-                            </td>
-                            <td className="px-2 py-2">
-                              <input
-                                type="text"
+                                autoFocus={editFocusField === 'note'}
                                 value={editDraft.note}
                                 onChange={(e) =>
                                   setEditDraft({ ...editDraft, note: e.target.value })
@@ -2315,11 +2449,16 @@ export function PositionNumbersView({
                                   if (e.key === 'Enter') saveInlineEdit(item);
                                   else if (e.key === 'Escape') setEditingId(null);
                                 }}
-                                placeholder="หมายเหตุ"
-                                className="h-8 w-full rounded border border-[#D1D5DB] bg-white px-2 text-xs"
+                                placeholder="หมายเหตุ / เงื่อนไข"
+                                className="h-8 w-full min-w-[140px] rounded border border-[#1E3A8A]/50 bg-white px-2 text-xs focus:border-[#1E3A8A] focus:outline-none"
                               />
+                              {txIn?.note && !editDraft.note.includes(txIn.note) && (
+                                <div className="text-[10px] leading-snug text-[#047857]">
+                                  เงื่อนไขการโอน: {txIn.note}
+                                </div>
+                              )}
                             </td>
-                            <td className="px-3 py-2 text-right whitespace-nowrap">
+                            <td className="px-2 py-2 text-right whitespace-nowrap">
                               <div className="inline-flex items-center gap-1">
                                 <button
                                   type="button"
@@ -2352,9 +2491,11 @@ export function PositionNumbersView({
                           key={item.id}
                           className={
                             txOut
-                              ? 'bg-[#EFF6FF] hover:bg-[#DBEAFE]/60'
+                              ? 'bg-[#EFF6FF] hover:bg-[#DBEAFE]/60 border-l-4 border-l-[#3B82F6]'
                               : txIn
-                                ? 'bg-[#ECFDF5] hover:bg-[#D1FAE5]/70'
+                                ? item.status === 'vacant'
+                                  ? 'bg-[#FEF3C7]/75 hover:bg-[#FDE68A]/70 border-l-4 border-l-[#10B981]'
+                                  : 'bg-[#ECFDF5]/60 hover:bg-[#D1FAE5]/60 border-l-4 border-l-[#10B981]'
                                 : item.status === 'vacant'
                                   ? 'bg-[#FEF3C7]/75 hover:bg-[#FDE68A]/70'
                                   : idx % 2 === 1
@@ -2362,12 +2503,12 @@ export function PositionNumbersView({
                                     : 'bg-white hover:bg-[#F8FAFC]'
                           }
                         >
-                          <td className="px-3 py-2.5 text-center font-mono-num text-[#6B7280] tabular-nums">
+                          <td className="px-2 py-2 text-center font-mono-num text-[#6B7280] tabular-nums">
                             {idx + 1}
                           </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap">
+                          <td className="px-2.5 py-2 whitespace-nowrap">
                             <div
-                              className={`font-mono-num font-bold ${
+                              className={`font-mono-num font-bold leading-tight ${
                                 isPlaceholder ? 'text-[#B45309]' : 'text-[#111827]'
                               }`}
                             >
@@ -2384,84 +2525,100 @@ export function PositionNumbersView({
                               </div>
                             )}
                           </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap">
-                            <span
-                              className={`inline-block rounded px-2 py-0.5 text-[11px] font-semibold ${getCategoryStyle(
-                                item.category
-                              )}`}
-                            >
-                              {POSITION_CATEGORY_SHORT_LABELS[item.category]}
-                            </span>
-                            {item.positionTitle &&
-                              item.positionTitle !== POSITION_CATEGORY_SHORT_LABELS[item.category] && (
-                                <div className="mt-0.5 text-[11px] text-[#6B7280]">{item.positionTitle}</div>
-                              )}
+                          <td className="px-2.5 py-2">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span
+                                className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap ${getCategoryStyle(
+                                  item.category
+                                )}`}
+                              >
+                                {POSITION_CATEGORY_SHORT_LABELS[item.category]}
+                              </span>
+                              {item.positionTitle &&
+                                item.positionTitle !== POSITION_CATEGORY_SHORT_LABELS[item.category] && (
+                                  <span className="text-[11px] text-[#6B7280]">{item.positionTitle}</span>
+                                )}
+                            </div>
+                            {item.academicRank ? (
+                              <div className="mt-0.5 text-[11px] font-semibold text-[#111827] leading-snug">
+                                {item.academicRank}
+                              </div>
+                            ) : item.status === 'vacant' ? (
+                              <div className="mt-0.5 text-[10px] font-semibold text-[#92400E]">
+                                พร้อมตรวจสอบ/ตัดโอน
+                              </div>
+                            ) : null}
+                            {item.majorSubject && (
+                              <div className="text-[11px] text-[#4B5563]">
+                                เอก: {item.majorSubject}
+                              </div>
+                            )}
                           </td>
                           {selectedSchoolCode === 'all' && (
-                            <td className="px-3 py-2.5">
+                            <td className="px-2.5 py-2">
                               <button
                                 type="button"
                                 onClick={() => setSelectedSchoolCode(item.schoolCode)}
-                                className="text-left font-semibold text-[#1E3A8A] hover:underline"
+                                className="text-left font-semibold text-[#1E3A8A] hover:underline leading-snug"
                               >
                                 {item.schoolName}
                               </button>
-                              <div className="font-mono-num text-[11px] text-[#6B7280]">
+                              <div className="font-mono-num text-[10px] text-[#6B7280]">
                                 {item.schoolCode}
                               </div>
                             </td>
                           )}
-                          <td className="px-3 py-2.5 whitespace-nowrap">
-                            {txOut ? (
-                              <div className="inline-block rounded border border-[#93C5FD] bg-[#DBEAFE] px-2 py-1 text-[11px] font-bold text-[#1E3A8A]">
-                                ตัดโอนออกแล้ว
-                                <div className="font-normal text-[#1E40AF]">
-                                  → {txOut.toSchoolName}
+                          <td className="px-2.5 py-2">
+                            <div className="flex flex-col items-start gap-1">
+                              {item.status === 'vacant' ? (
+                                <span className="inline-block rounded border border-[#F59E0B] bg-[#FDE68A] px-2 py-0.5 text-[11px] font-bold text-[#78350F] whitespace-nowrap">
+                                  ตำแหน่งว่าง
+                                </span>
+                              ) : (
+                                <span className="inline-block rounded border border-[#86EFAC] bg-[#DCFCE7] px-2 py-0.5 text-[11px] font-semibold text-[#15803D] whitespace-nowrap">
+                                  มีผู้ครอง
+                                </span>
+                              )}
+                              {txOut ? (
+                                <span className="inline-block rounded border border-[#93C5FD] bg-[#DBEAFE] px-1.5 py-0.5 text-[10px] leading-tight text-[#1E3A8A]">
+                                  <strong>ตัดโอนออก</strong> → {txOut.toSchoolName}
+                                </span>
+                              ) : txIn ? (
+                                <span className="inline-block rounded border border-[#6EE7B7] bg-[#D1FAE5] px-1.5 py-0.5 text-[10px] leading-tight text-[#065F46]">
+                                  <strong>รับโอนเข้า</strong> ← {txIn.fromSchoolName}
+                                </span>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="px-2.5 py-2 text-[#4B5563]">
+                            <div className="space-y-1">
+                              <div className="break-words text-[11px] leading-snug">
+                                {item.note || (
+                                  <span className="text-[#9CA3AF]">
+                                    {item.sourcePeriod ? item.sourcePeriod : '—'}
+                                  </span>
+                                )}
+                              </div>
+                              {txIn?.note && !(item.note ?? '').includes(txIn.note) && (
+                                <div className="rounded border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] leading-snug text-[#065F46]">
+                                  เงื่อนไข: {txIn.note}
                                 </div>
-                              </div>
-                            ) : txIn ? (
-                              <div className="inline-block rounded border border-[#6EE7B7] bg-[#D1FAE5] px-2 py-1 text-[11px] font-bold text-[#065F46]">
-                                รับโอนเข้าแล้ว
-                                <div className="font-normal text-[#047857]">
-                                  ← จาก {txIn.fromSchoolName}
-                                </div>
-                              </div>
-                            ) : item.status === 'vacant' ? (
-                              <span className="inline-block rounded border border-[#F59E0B] bg-[#FDE68A] px-2 py-0.5 text-[11px] font-bold text-[#78350F]">
-                                ตำแหน่งว่าง
-                              </span>
-                            ) : (
-                              <span className="inline-block rounded border border-[#86EFAC] bg-[#DCFCE7] px-2 py-0.5 text-[11px] font-semibold text-[#15803D]">
-                                มีผู้ครอง
-                              </span>
-                            )}
+                              )}
+                              {isStaffAuthenticated && (
+                                <button
+                                  type="button"
+                                  onClick={() => startInlineEdit(item, 'note')}
+                                  className="inline-flex items-center gap-1 text-[10px] font-medium text-[#1E3A8A] hover:underline"
+                                >
+                                  <Edit3 className="h-2.5 w-2.5" aria-hidden="true" />
+                                  <span>{item.note ? 'แก้ไขหมายเหตุ' : 'เพิ่มหมายเหตุ'}</span>
+                                </button>
+                              )}
+                            </div>
                           </td>
-                          <td className="px-3 py-2.5 text-[#374151]">
-                            {item.academicRank ? (
-                              <div className="font-semibold text-[#111827]">{item.academicRank}</div>
-                            ) : item.status === 'vacant' ? (
-                              <span className="text-[11px] font-semibold text-[#92400E]">
-                                พร้อมตรวจสอบ/ตัดโอน
-                              </span>
-                            ) : (
-                              <span className="text-[#9CA3AF]">—</span>
-                            )}
-                            {item.majorSubject && (
-                              <div className="text-[11px] text-[#4B5563]">
-                                วิชาเอก: {item.majorSubject}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 text-[#4B5563] max-w-[200px]">
-                            {item.note || (
-                              <span className="text-[#9CA3AF]">
-                                {item.sourcePeriod ? item.sourcePeriod : '—'}
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          <td className="px-2 py-2 text-right whitespace-nowrap">
                             {isStaffAuthenticated ? (
-                              <div className="inline-flex items-center gap-1.5">
+                              <div className="inline-flex items-center gap-1">
                                 {transferType && !txOut && (
                                   <button
                                     type="button"
@@ -2474,7 +2631,7 @@ export function PositionNumbersView({
                                       })
                                     }
                                     title={`ตัดโอนตำแหน่งเลขที่ ${item.positionNo}`}
-                                    className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-1 text-[11px] font-medium text-[#1E3A8A] hover:bg-[#DBEAFE]"
+                                    className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-[#EFF6FF] px-1.5 py-1 text-[11px] font-medium text-[#1E3A8A] hover:bg-[#DBEAFE]"
                                   >
                                     <ArrowRightLeft className="h-3 w-3" aria-hidden="true" />
                                     <span>ตัดโอน</span>
@@ -3221,6 +3378,24 @@ export function PositionNumbersView({
           </div>
         </div>
       )}
+
+      <ActivityLogDrawer
+        isOpen={isLogOpen}
+        onClose={() => setIsLogOpen(false)}
+        periodId={periodId}
+        periodLabel={periodLabel}
+        initialCategory="position_numbers"
+        initialScope="all"
+        schoolCodeFilter={selectedSchoolCode !== 'all' ? selectedSchoolCode : null}
+        schoolNameFilter={
+          selectedSchoolCode === DISTRICT_OFFICE_CODE
+            ? DISTRICT_OFFICE_NAME
+            : selectedRecord?.school_name ?? null
+        }
+        isStaffAuthenticated={isStaffAuthenticated}
+        onRequireStaffAuth={onRequireStaffAuth}
+        onOpenSetup={onOpenSetup}
+      />
     </section>
   );
 }
