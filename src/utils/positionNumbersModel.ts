@@ -763,3 +763,222 @@ export function findOutgoingTransferForItem<
   }
   return undefined;
 }
+
+export function buildIncomingTransferLookup<
+  T extends {
+    toSchoolCode: string;
+    movedPositionIds?: string[];
+    positionNumbers?: string[];
+    directPayNumbers?: string[];
+  },
+>(transfers: readonly T[]): Map<string, T> {
+  const map = new Map<string, T>();
+  for (const t of transfers) {
+    if (!t.toSchoolCode || t.toSchoolCode === EXTERNAL_DISTRICT_CODE) continue;
+    for (const id of t.movedPositionIds ?? []) {
+      const clean = id.trim();
+      if (clean) map.set(`id::${clean}`, t);
+    }
+    for (const payNo of t.directPayNumbers ?? []) {
+      const clean = payNo.trim().toLowerCase();
+      if (clean) map.set(`${t.toSchoolCode}::pay::${clean}`, t);
+    }
+    for (const posNo of t.positionNumbers ?? []) {
+      const clean = posNo.trim();
+      if (clean) map.set(`${t.toSchoolCode}::pos::${clean}`, t);
+    }
+  }
+  return map;
+}
+
+export function findIncomingTransferForItem<
+  T extends {
+    toSchoolCode: string;
+    movedPositionIds?: string[];
+    positionNumbers?: string[];
+    directPayNumbers?: string[];
+  },
+>(
+  lookup: ReadonlyMap<string, T>,
+  item: Pick<SchoolPositionItem, 'id' | 'schoolCode' | 'positionNo' | 'directPayNo'>
+): T | undefined {
+  const byId = lookup.get(`id::${item.id}`);
+  if (byId) return byId;
+  const payNo = (item.directPayNo ?? '').trim().toLowerCase();
+  if (payNo) {
+    const byPay = lookup.get(`${item.schoolCode}::pay::${payNo}`);
+    if (byPay) return byPay;
+  }
+  return lookup.get(`${item.schoolCode}::pos::${item.positionNo.trim()}`);
+}
+
+interface TransferMoveDescriptor {
+  transferScope?: 'internal' | 'inbound_external' | 'outbound_external';
+  fromSchoolCode: string;
+  fromSchoolName: string;
+  toSchoolCode: string;
+  toSchoolName: string;
+  quantity: number;
+  positionNumbers?: string[];
+  directPayNumbers?: string[];
+  movedPositionIds?: string[];
+}
+
+function appendTransferNote(existingNote: string, tag: string): string {
+  const base = existingNote.trim();
+  if (!tag) return base;
+  if (base.includes(tag)) return base;
+  return base ? `${base} · ${tag}` : tag;
+}
+
+function removeTransferNote(existingNote: string, tag: string): string {
+  if (!existingNote || !tag) return existingNote;
+  return existingNote
+    .split(/\s*·\s*/)
+    .map((part) => part.trim())
+    .filter((part) => part && part !== tag)
+    .join(' · ');
+}
+
+function matchPositionIndicesAtSchool(
+  items: readonly SchoolPositionItem[],
+  schoolCode: string,
+  transfer: Pick<
+    TransferMoveDescriptor,
+    'movedPositionIds' | 'directPayNumbers' | 'positionNumbers' | 'quantity'
+  >
+): number[] {
+  const matched = new Set<number>();
+  const maxQty = Math.max(
+    1,
+    transfer.movedPositionIds?.length || 0,
+    transfer.directPayNumbers?.length || 0,
+    transfer.positionNumbers?.length || 0,
+    Math.round(transfer.quantity || 1)
+  );
+
+  // 1) Exact item ID matches first
+  for (const rawId of transfer.movedPositionIds ?? []) {
+    if (matched.size >= maxQty) break;
+    const cleanId = rawId.trim();
+    if (!cleanId) continue;
+    const idx = items.findIndex(
+      (p, i) => !matched.has(i) && p.schoolCode === schoolCode && p.id === cleanId
+    );
+    if (idx !== -1) matched.add(idx);
+  }
+
+  // 2) Exact unique directPayNo matches
+  for (const rawPay of transfer.directPayNumbers ?? []) {
+    if (matched.size >= maxQty) break;
+    const cleanPay = rawPay.trim().toLowerCase();
+    if (!cleanPay) continue;
+    const idx = items.findIndex(
+      (p, i) =>
+        !matched.has(i) &&
+        p.schoolCode === schoolCode &&
+        (p.directPayNo ?? '').trim().toLowerCase() === cleanPay
+    );
+    if (idx !== -1) matched.add(idx);
+  }
+
+  // 3) positionNo matches (at most 1 item per listed positionNo so duplicate positionNos stay safe)
+  for (const rawPos of transfer.positionNumbers ?? []) {
+    if (matched.size >= maxQty) break;
+    const cleanPos = rawPos.trim();
+    if (!cleanPos) continue;
+    const idx = items.findIndex(
+      (p, i) => !matched.has(i) && p.schoolCode === schoolCode && p.positionNo.trim() === cleanPos
+    );
+    if (idx !== -1) matched.add(idx);
+  }
+
+  return Array.from(matched);
+}
+
+export function applyTransferMoveToPositions(
+  items: readonly SchoolPositionItem[],
+  transfer: TransferMoveDescriptor
+): { nextItems: SchoolPositionItem[]; movedIds: string[] } {
+  const scope = transfer.transferScope ?? 'internal';
+  if (
+    scope !== 'internal' ||
+    !transfer.fromSchoolCode ||
+    !transfer.toSchoolCode ||
+    transfer.fromSchoolCode === EXTERNAL_DISTRICT_CODE ||
+    transfer.toSchoolCode === EXTERNAL_DISTRICT_CODE ||
+    transfer.fromSchoolCode === transfer.toSchoolCode
+  ) {
+    return { nextItems: [...items], movedIds: [] };
+  }
+
+  const indices = matchPositionIndicesAtSchool(items, transfer.fromSchoolCode, transfer);
+  if (indices.length === 0) {
+    return { nextItems: [...items], movedIds: [] };
+  }
+
+  const idxSet = new Set(indices);
+  const nowIso = new Date().toISOString();
+  const noteTag = `รับโอนจาก ${transfer.fromSchoolName}`;
+  const movedIds: string[] = [];
+
+  const nextItems = items.map((item, idx) => {
+    if (!idxSet.has(idx)) return item;
+    movedIds.push(item.id);
+    return {
+      ...item,
+      schoolCode: transfer.toSchoolCode,
+      schoolName: transfer.toSchoolName,
+      unitType: 'school' as const,
+      note: appendTransferNote(item.note ?? '', noteTag),
+      updatedAt: nowIso,
+    };
+  });
+
+  return { nextItems, movedIds };
+}
+
+export function revertTransferMoveInPositions(
+  items: readonly SchoolPositionItem[],
+  transfer: TransferMoveDescriptor
+): { nextItems: SchoolPositionItem[]; revertedIds: string[] } {
+  const scope = transfer.transferScope ?? 'internal';
+  if (
+    scope !== 'internal' ||
+    !transfer.fromSchoolCode ||
+    !transfer.toSchoolCode ||
+    transfer.fromSchoolCode === EXTERNAL_DISTRICT_CODE ||
+    transfer.toSchoolCode === EXTERNAL_DISTRICT_CODE ||
+    transfer.fromSchoolCode === transfer.toSchoolCode
+  ) {
+    return { nextItems: [...items], revertedIds: [] };
+  }
+
+  const indices = matchPositionIndicesAtSchool(items, transfer.toSchoolCode, transfer);
+  if (indices.length === 0) {
+    return { nextItems: [...items], revertedIds: [] };
+  }
+
+  const idxSet = new Set(indices);
+  const nowIso = new Date().toISOString();
+  const noteTag = `รับโอนจาก ${transfer.fromSchoolName}`;
+  const revertedIds: string[] = [];
+
+  const nextItems = items.map((item, idx) => {
+    if (!idxSet.has(idx)) return item;
+    revertedIds.push(item.id);
+    return {
+      ...item,
+      schoolCode: transfer.fromSchoolCode,
+      schoolName: transfer.fromSchoolName,
+      unitType:
+        transfer.fromSchoolCode === DISTRICT_OFFICE_CODE
+          ? ('district_office' as const)
+          : ('school' as const),
+      note: removeTransferNote(item.note ?? '', noteTag),
+      updatedAt: nowIso,
+    };
+  });
+
+  return { nextItems, revertedIds };
+}

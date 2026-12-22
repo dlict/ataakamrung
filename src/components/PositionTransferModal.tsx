@@ -61,20 +61,28 @@ interface PositionTransferModalProps {
   initialPositionType?: TransferPositionType | null;
   initialQuantity?: number | null;
   initialPositionNumbers?: string[];
+  initialPositionItemIds?: string[];
   pendingEdit?: PendingTransferEditContext | null;
   onFallbackSimOnly?: () => void;
-  onCreateTransfer: (payload: Omit<PositionTransfer, 'id' | 'createdAt'>) => void;
+  onCreateTransfer: (
+    payload: Omit<PositionTransfer, 'id' | 'createdAt'>
+  ) =>
+    | Promise<{ ok: boolean; error?: string; movedCount?: number; toSchoolCode?: string; toSchoolName?: string } | void>
+    | { ok: boolean; error?: string; movedCount?: number; toSchoolCode?: string; toSchoolName?: string }
+    | void;
   onRegisterInboundPositions?: (payload: InboundRegisterPositionsPayload) => void;
   onUpdateTransferNote: (id: string, note: string) => void;
   onDeleteTransfer: (id: string) => void;
   onClearAllTransfers: () => void;
   onOpenPositionRegistry?: () => void;
+  onViewDestinationSchool?: (schoolCode: string) => void;
   isStaffAuthenticated?: boolean;
   onRequireStaffAuth?: () => void;
 }
 
 const EMPTY_POSITIONS: SchoolPositionItem[] = [];
 const EMPTY_POS_NOS: string[] = [];
+const EMPTY_ITEM_IDS: string[] = [];
 const EMPTY_SCHOOL_NOTES: Record<string, string> = {};
 
 const VACANT_POSITION_TYPES: readonly TransferPositionType[] = [
@@ -204,6 +212,7 @@ export function PositionTransferModal({
   initialPositionType = null,
   initialQuantity = null,
   initialPositionNumbers = EMPTY_POS_NOS,
+  initialPositionItemIds = EMPTY_ITEM_IDS,
   pendingEdit = null,
   onFallbackSimOnly,
   onCreateTransfer,
@@ -212,6 +221,7 @@ export function PositionTransferModal({
   onDeleteTransfer,
   onClearAllTransfers,
   onOpenPositionRegistry,
+  onViewDestinationSchool,
   isStaffAuthenticated = false,
   onRequireStaffAuth,
 }: PositionTransferModalProps) {
@@ -225,7 +235,7 @@ export function PositionTransferModal({
   const [toCode, setToCode] = useState('');
   const [positionType, setPositionType] = useState<TransferPositionType>('vacant_teacher');
   const [quantity, setQuantity] = useState(1);
-  const [selectedPosNos, setSelectedPosNos] = useState<string[]>([]);
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   const [posFilterQuery, setPosFilterQuery] = useState('');
   const [customPosNosInput, setCustomPosNosInput] = useState('');
   const [customDirectPayInput, setCustomDirectPayInput] = useState('');
@@ -233,6 +243,13 @@ export function PositionTransferModal({
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingNoteDraft, setEditingNoteDraft] = useState('');
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitFeedback, setSubmitFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+    destSchoolCode?: string;
+    destSchoolName?: string;
+  } | null>(null);
 
   const schoolByCode = useMemo(
     () => new Map(schools.map((s) => [s.schoolCode, s])),
@@ -247,12 +264,19 @@ export function PositionTransferModal({
       return `${s.schoolCode} ${s.schoolName} ${s.district}`.toLowerCase().includes(q);
     };
     const totalVacantSchools = schools.filter(hasAnyVacantPosition).length;
+    const registeredSchoolCodes = new Set(
+      positionNumbers
+        .filter((p) => !onlyVacantMode || p.status === 'vacant')
+        .map((p) => p.schoolCode)
+    );
     const allTransferable = schools.filter(
       (s) =>
         matches(s) &&
-        (onlyVacantMode
-          ? hasAnyVacantPosition(s)
-          : POSITION_TYPES_ORDER.some((pos) => getAvailableForPosition(s, pos) > 0))
+        (s.schoolCode === fromCode ||
+          (onlyVacantMode
+            ? hasAnyVacantPosition(s) || registeredSchoolCodes.has(s.schoolCode)
+            : POSITION_TYPES_ORDER.some((pos) => getAvailableForPosition(s, pos) > 0) ||
+              registeredSchoolCodes.has(s.schoolCode)))
     );
     const surplus = allTransferable
       .filter((s) =>
@@ -280,7 +304,7 @@ export function PositionTransferModal({
       otherSources: others,
       vacantSchoolsCount: totalVacantSchools,
     };
-  }, [schools, fromSearch, onlyVacantMode]);
+  }, [schools, fromSearch, onlyVacantMode, positionNumbers, fromCode]);
 
   // Sorted destination candidates: deficit schools first
   const { deficitDestinations, otherDestinations } = useMemo(() => {
@@ -338,6 +362,7 @@ export function PositionTransferModal({
     setCustomDirectPayInput('');
     setConfirmClearAll(false);
     setEditingNoteId(null);
+    setSubmitFeedback(null);
 
     const effectiveInitPosType = pendingEdit?.positionType ?? initialPositionType;
     const effectiveInitQty = pendingEdit
@@ -377,7 +402,7 @@ export function PositionTransferModal({
       setToCode(destCode);
       setFromCode(sourceCandidates[0]?.schoolCode ?? '');
       setPositionType(targetPos);
-      setSelectedPosNos([]);
+      setSelectedItemIds([]);
       setQuantity(effectiveInitQty);
       return;
     }
@@ -397,7 +422,7 @@ export function PositionTransferModal({
       setFromCode(srcCode);
       setToCode(destCandidates[0]?.schoolCode ?? '');
       setPositionType(targetPos);
-      setSelectedPosNos([]);
+      setSelectedItemIds([]);
       setQuantity(effectiveInitQty);
       return;
     }
@@ -423,21 +448,34 @@ export function PositionTransferModal({
 
     if (preferredSource) {
       setFromCode(preferredSource.schoolCode);
+      const hasInitIds = (initialPositionItemIds ?? []).length > 0;
+      const hasInitNos = (initialPositionNumbers ?? []).length > 0;
       const nextPos: TransferPositionType =
         effectiveInitPosType &&
-        getAvailableForPosition(preferredSource, effectiveInitPosType) > 0 &&
+        (hasInitIds ||
+          hasInitNos ||
+          getAvailableForPosition(preferredSource, effectiveInitPosType) > 0) &&
         (!defaultVacantOnly || isVacantPositionType(effectiveInitPosType))
           ? effectiveInitPosType
           : defaultVacantOnly
             ? pickDefaultVacantType(preferredSource)
             : pickDefaultPositionType(preferredSource);
       setPositionType(nextPos);
-      const cleanInitNos = (initialPositionNumbers ?? []).filter((n) => {
-        const clean = n.trim();
-        return Boolean(clean && !outgoingLookup.has(`${preferredSource.schoolCode}::pos::${clean}`));
-      });
-      setSelectedPosNos(cleanInitNos);
-      setQuantity(Math.max(effectiveInitQty, cleanInitNos.length));
+      const initIdSet = new Set(initialPositionItemIds ?? []);
+      const initNoSet = new Set((initialPositionNumbers ?? []).map((n) => n.trim()).filter(Boolean));
+      const matchedInitIds: string[] = [];
+      for (const p of positionNumbers) {
+        if (p.schoolCode !== preferredSource.schoolCode) continue;
+        if (!doesPositionMatchTransferType(p, nextPos)) continue;
+        if (findOutgoingTransferForItem(outgoingLookup, p)) continue;
+        if (initIdSet.has(p.id)) {
+          matchedInitIds.push(p.id);
+        } else if (!hasInitIds && initNoSet.has(p.positionNo.trim())) {
+          matchedInitIds.push(p.id);
+        }
+      }
+      setSelectedItemIds(matchedInitIds);
+      setQuantity(Math.max(effectiveInitQty, matchedInitIds.length));
 
       const isAdminPos = isAdminPosCheck(nextPos);
       const preferredDest =
@@ -465,16 +503,18 @@ export function PositionTransferModal({
     initialPositionType,
     initialQuantity,
     initialPositionNumbers,
+    initialPositionItemIds,
     pendingEdit,
     schoolNotes,
     schoolByCode,
     schools,
     outgoingLookup,
+    positionNumbers,
   ]);
 
   const fromSchool = schoolByCode.get(fromCode);
   const toSchool = schoolByCode.get(toCode);
-  const maxAvailable =
+  const tableMaxAvailable =
     transferScope === 'inbound_external'
       ? 50
       : getAvailableForPosition(fromSchool, positionType);
@@ -505,13 +545,19 @@ export function PositionTransferModal({
     [matchingRegisteredPositions, outgoingLookup]
   );
 
+  const maxAvailable =
+    transferScope === 'inbound_external'
+      ? 50
+      : Math.max(tableMaxAvailable, availableRegisteredCount);
+
   function handleChangeScope(nextScope: TransferScope) {
     setTransferScope(nextScope);
-    setSelectedPosNos([]);
+    setSelectedItemIds([]);
     setPosFilterQuery('');
     setCustomPosNosInput('');
     setCustomDirectPayInput('');
     setQuantity(1);
+    setSubmitFeedback(null);
     if (nextScope === 'inbound_external') {
       if (!toCode || !schoolByCode.get(toCode)) {
         const isAdminPos =
@@ -558,10 +604,11 @@ export function PositionTransferModal({
       ? pickDefaultVacantType(nextSource)
       : pickDefaultPositionType(nextSource);
     setPositionType(nextPos);
-    setSelectedPosNos([]);
+    setSelectedItemIds([]);
     setPosFilterQuery('');
     setCustomPosNosInput('');
     setQuantity(1);
+    setSubmitFeedback(null);
     if (transferScope === 'internal' && toCode === nextCode) {
       const fallback = schools.find((s) => s.schoolCode !== nextCode);
       setToCode(fallback?.schoolCode ?? '');
@@ -620,10 +667,11 @@ export function PositionTransferModal({
 
   function handleToggleOnlyVacantMode(nextVacantOnly: boolean) {
     setOnlyVacantMode(nextVacantOnly);
-    setSelectedPosNos([]);
+    setSelectedItemIds([]);
     setPosFilterQuery('');
     setCustomPosNosInput('');
     setQuantity(1);
+    setSubmitFeedback(null);
     if (transferScope === 'inbound_external') {
       if (nextVacantOnly && !isVacantPositionType(positionType)) {
         setPositionType('vacant_teacher');
@@ -670,20 +718,29 @@ export function PositionTransferModal({
 
   function handleChangePositionType(nextPos: TransferPositionType) {
     setPositionType(nextPos);
-    setSelectedPosNos([]);
+    setSelectedItemIds([]);
     setPosFilterQuery('');
+    setSubmitFeedback(null);
     if (transferScope === 'inbound_external') {
       setQuantity((prev) => Math.max(1, prev));
       return;
     }
-    const avail = getAvailableForPosition(fromSchool, nextPos);
+    const avail = Math.max(
+      getAvailableForPosition(fromSchool, nextPos),
+      positionNumbers.filter(
+        (p) =>
+          p.schoolCode === fromCode &&
+          doesPositionMatchTransferType(p, nextPos) &&
+          !findOutgoingTransferForItem(outgoingLookup, p)
+      ).length
+    );
     setQuantity((prev) => Math.max(1, Math.min(avail || 1, prev)));
   }
 
-  function toggleRegisteredPositionNo(posNo: string) {
-    setSelectedPosNos((prev) => {
-      if (prev.includes(posNo)) {
-        const next = prev.filter((x) => x !== posNo);
+  function toggleRegisteredPositionItem(itemId: string) {
+    setSelectedItemIds((prev) => {
+      if (prev.includes(itemId)) {
+        const next = prev.filter((x) => x !== itemId);
         if (next.length > 0) {
           setQuantity(next.length);
         }
@@ -692,7 +749,7 @@ export function PositionTransferModal({
       if (maxAvailable > 0 && prev.length >= maxAvailable) {
         return prev;
       }
-      const next = [...prev, posNo];
+      const next = [...prev, itemId];
       if (next.length > quantity) {
         setQuantity(Math.min(maxAvailable || next.length, next.length));
       }
@@ -789,14 +846,15 @@ export function PositionTransferModal({
     return '';
   }, [transferScope, fromSchool, positionType, effectiveQty]);
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!isStaffAuthenticated) {
       onRequireStaffAuth?.();
       return;
     }
-    if (!canSubmit) return;
+    if (!canSubmit || submitting) return;
 
+    setSubmitFeedback(null);
     const manualNos = customPosNosInput
       .split(/[,;\n]+/)
       .map((s) => s.trim())
@@ -805,81 +863,135 @@ export function PositionTransferModal({
       .split(/[,;\n]+/)
       .map((s) => s.trim())
       .filter(Boolean);
-    const combinedPosNos = Array.from(new Set([...selectedPosNos, ...manualNos]));
-    const payByPos = new Map(
-      matchingRegisteredPositions
-        .filter((p) => p.directPayNo && p.directPayNo.trim())
-        .map((p) => [p.positionNo.trim(), p.directPayNo!.trim()])
-    );
+
+    const selectedItems = selectedItemIds
+      .map((id) => matchingRegisteredPositions.find((p) => p.id === id))
+      .filter((p): p is SchoolPositionItem => Boolean(p));
+
+    const combinedPosNos = [
+      ...selectedItems.map((p) => p.positionNo.trim()).filter(Boolean),
+      ...manualNos,
+    ];
     const combinedDirectPayNos = Array.from(
       new Set([
-        ...combinedPosNos
-          .map((posNo) => payByPos.get(posNo.trim()))
-          .filter((v): v is string => Boolean(v)),
+        ...selectedItems.map((p) => (p.directPayNo ?? '').trim()).filter(Boolean),
         ...manualDirectPays,
       ])
     );
+    const movedPositionIds = selectedItems.map((p) => p.id);
 
-    if (transferScope === 'inbound_external' && toSchool) {
-      onCreateTransfer({
-        transferScope: 'inbound_external',
-        externalDistrictName: cleanExternalName,
-        fromSchoolCode: EXTERNAL_DISTRICT_CODE,
-        fromSchoolName: cleanExternalName,
-        toSchoolCode: toSchool.schoolCode,
-        toSchoolName: toSchool.schoolName,
-        positionType,
-        quantity: effectiveQty,
-        ...(combinedPosNos.length > 0 ? { positionNumbers: combinedPosNos } : {}),
-        ...(combinedDirectPayNos.length > 0 ? { directPayNumbers: combinedDirectPayNos } : {}),
-        note: note.trim(),
-      });
-      if (autoRegisterInbound && combinedPosNos.length > 0 && onRegisterInboundPositions) {
-        onRegisterInboundPositions({
-          schoolCode: toSchool.schoolCode,
-          schoolName: toSchool.schoolName,
-          positionType,
-          positionNumbers: combinedPosNos,
-          directPayNumbers: combinedDirectPayNos,
+    setSubmitting(true);
+    try {
+      let result:
+        | { ok: boolean; error?: string; movedCount?: number; toSchoolCode?: string; toSchoolName?: string }
+        | void;
+
+      if (transferScope === 'inbound_external' && toSchool) {
+        result = await onCreateTransfer({
+          transferScope: 'inbound_external',
           externalDistrictName: cleanExternalName,
+          fromSchoolCode: EXTERNAL_DISTRICT_CODE,
+          fromSchoolName: cleanExternalName,
+          toSchoolCode: toSchool.schoolCode,
+          toSchoolName: toSchool.schoolName,
+          positionType,
+          quantity: effectiveQty,
+          ...(combinedPosNos.length > 0 ? { positionNumbers: combinedPosNos } : {}),
+          ...(combinedDirectPayNos.length > 0 ? { directPayNumbers: combinedDirectPayNos } : {}),
+          note: note.trim(),
+        });
+        if (result && result.ok === false) {
+          setSubmitFeedback({
+            type: 'error',
+            text: result.error || 'บันทึกรายการรับโอนไม่สำเร็จ',
+          });
+          return;
+        }
+        if (autoRegisterInbound && combinedPosNos.length > 0 && onRegisterInboundPositions) {
+          onRegisterInboundPositions({
+            schoolCode: toSchool.schoolCode,
+            schoolName: toSchool.schoolName,
+            positionType,
+            positionNumbers: combinedPosNos,
+            directPayNumbers: combinedDirectPayNos,
+            externalDistrictName: cleanExternalName,
+          });
+        }
+        setSubmitFeedback({
+          type: 'success',
+          text: `รับโอนสำเร็จ: เพิ่ม ${TRANSFER_POSITION_LABELS[positionType]} ${formatNumber(effectiveQty)} อัตรา เข้า ${toSchool.schoolName} แล้ว`,
+          destSchoolCode: toSchool.schoolCode,
+          destSchoolName: toSchool.schoolName,
+        });
+      } else if (transferScope === 'outbound_external' && fromSchool) {
+        result = await onCreateTransfer({
+          transferScope: 'outbound_external',
+          externalDistrictName: cleanExternalName,
+          fromSchoolCode: fromSchool.schoolCode,
+          fromSchoolName: fromSchool.schoolName,
+          toSchoolCode: EXTERNAL_DISTRICT_CODE,
+          toSchoolName: cleanExternalName,
+          positionType,
+          quantity: effectiveQty,
+          ...(combinedPosNos.length > 0 ? { positionNumbers: combinedPosNos } : {}),
+          ...(combinedDirectPayNos.length > 0 ? { directPayNumbers: combinedDirectPayNos } : {}),
+          ...(movedPositionIds.length > 0 ? { movedPositionIds } : {}),
+          note: note.trim(),
+        });
+        if (result && result.ok === false) {
+          setSubmitFeedback({
+            type: 'error',
+            text: result.error || 'บันทึกรายการโอนออกนอกเขตไม่สำเร็จ',
+          });
+          return;
+        }
+        setSubmitFeedback({
+          type: 'success',
+          text: `โอนออกนอกเขตสำเร็จ: ${TRANSFER_POSITION_LABELS[positionType]} ${formatNumber(effectiveQty)} อัตรา จาก ${fromSchool.schoolName} → ${cleanExternalName}`,
+        });
+      } else if (fromSchool && toSchool) {
+        result = await onCreateTransfer({
+          transferScope: 'internal',
+          fromSchoolCode: fromSchool.schoolCode,
+          fromSchoolName: fromSchool.schoolName,
+          toSchoolCode: toSchool.schoolCode,
+          toSchoolName: toSchool.schoolName,
+          positionType,
+          quantity: effectiveQty,
+          ...(combinedPosNos.length > 0 ? { positionNumbers: combinedPosNos } : {}),
+          ...(combinedDirectPayNos.length > 0 ? { directPayNumbers: combinedDirectPayNos } : {}),
+          ...(movedPositionIds.length > 0 ? { movedPositionIds } : {}),
+          note: note.trim(),
+        });
+        if (result && result.ok === false) {
+          setSubmitFeedback({
+            type: 'error',
+            text: result.error || 'บันทึกรายการตัดโอนไม่สำเร็จ',
+          });
+          return;
+        }
+        const movedInfo =
+          result && typeof result.movedCount === 'number' && result.movedCount > 0
+            ? ` (ย้ายตำแหน่งเลขที่ ${result.movedCount} รายการไปที่โรงเรียนปลายทางแล้ว)`
+            : '';
+        setSubmitFeedback({
+          type: 'success',
+          text: `ตัดโอนสำเร็จ: ${TRANSFER_POSITION_LABELS[positionType]} ${formatNumber(effectiveQty)} อัตรา จาก ${fromSchool.schoolName} → ${toSchool.schoolName}${movedInfo}`,
+          destSchoolCode: toSchool.schoolCode,
+          destSchoolName: toSchool.schoolName,
         });
       }
-    } else if (transferScope === 'outbound_external' && fromSchool) {
-      onCreateTransfer({
-        transferScope: 'outbound_external',
-        externalDistrictName: cleanExternalName,
-        fromSchoolCode: fromSchool.schoolCode,
-        fromSchoolName: fromSchool.schoolName,
-        toSchoolCode: EXTERNAL_DISTRICT_CODE,
-        toSchoolName: cleanExternalName,
-        positionType,
-        quantity: effectiveQty,
-        ...(combinedPosNos.length > 0 ? { positionNumbers: combinedPosNos } : {}),
-        ...(combinedDirectPayNos.length > 0 ? { directPayNumbers: combinedDirectPayNos } : {}),
-        note: note.trim(),
-      });
-    } else if (fromSchool && toSchool) {
-      onCreateTransfer({
-        transferScope: 'internal',
-        fromSchoolCode: fromSchool.schoolCode,
-        fromSchoolName: fromSchool.schoolName,
-        toSchoolCode: toSchool.schoolCode,
-        toSchoolName: toSchool.schoolName,
-        positionType,
-        quantity: effectiveQty,
-        ...(combinedPosNos.length > 0 ? { positionNumbers: combinedPosNos } : {}),
-        ...(combinedDirectPayNos.length > 0 ? { directPayNumbers: combinedDirectPayNos } : {}),
-        note: note.trim(),
-      });
-    }
 
-    setNote('');
-    setSelectedPosNos([]);
-    setCustomPosNosInput('');
-    setCustomDirectPayInput('');
-    setQuantity(1);
-    if (pendingEdit) {
-      onClose();
+      setNote('');
+      setSelectedItemIds([]);
+      setCustomPosNosInput('');
+      setCustomDirectPayInput('');
+      setQuantity(1);
+      if (pendingEdit) {
+        onClose();
+      }
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -1268,9 +1380,9 @@ export function PositionTransferModal({
                     {transferScope === 'inbound_external'
                       ? 'ระบุตำแหน่งเลขที่ / เลขที่จ่ายตรงที่รับโอนเข้า (ไม่บังคับ)'
                       : 'ระบุตำแหน่งเลขที่ที่จะตัดโอน (เชื่อมกับทะเบียนตำแหน่งเลขที่)'}
-                    {selectedPosNos.length > 0 && (
+                    {selectedItemIds.length > 0 && (
                       <span className="ml-1.5 text-[#1E3A8A]">
-                        · เลือกแล้ว {formatNumber(selectedPosNos.length)}/{formatNumber(effectiveQty)} อัตรา
+                        · เลือกแล้ว {formatNumber(selectedItemIds.length)}/{formatNumber(effectiveQty)} อัตรา
                       </span>
                     )}
                   </span>
@@ -1304,10 +1416,10 @@ export function PositionTransferModal({
                         {filteredRegisteredPositions.map((pos) => {
                           const existingTx = findOutgoingTransferForItem(outgoingLookup, pos);
                           const alreadyUsed = Boolean(existingTx);
-                          const checked = selectedPosNos.includes(pos.positionNo);
+                          const checked = selectedItemIds.includes(pos.id);
                           const disabled =
                             alreadyUsed ||
-                            (!checked && maxAvailable > 0 && selectedPosNos.length >= maxAvailable);
+                            (!checked && maxAvailable > 0 && selectedItemIds.length >= maxAvailable);
                           return (
                             <label
                               key={pos.id}
@@ -1324,7 +1436,7 @@ export function PositionTransferModal({
                                   type="checkbox"
                                   checked={checked}
                                   disabled={disabled}
-                                  onChange={() => toggleRegisteredPositionNo(pos.positionNo)}
+                                  onChange={() => toggleRegisteredPositionItem(pos.id)}
                                   className="h-3.5 w-3.5 rounded border-[#D1D5DB] text-[#1E3A8A]"
                                 />
                                 <span className="font-mono-num font-semibold shrink-0">
@@ -1351,9 +1463,9 @@ export function PositionTransferModal({
                         })}
                       </div>
                       {availableRegisteredCount > 0 &&
-                        selectedPosNos.length !== effectiveQty && (
+                        selectedItemIds.length !== effectiveQty && (
                           <p className="text-[11px] text-[#B45309]">
-                            แนะนำ: เลือกตำแหน่งเลขที่ด้านบนให้ตรงกับจำนวน {formatNumber(effectiveQty)} อัตรา (เลือกแล้ว {formatNumber(selectedPosNos.length)} เลขที่) เพื่อให้อ้างอิงตรงกันทั้งสองหน้า
+                            แนะนำ: เลือกตำแหน่งเลขที่ด้านบนให้ตรงกับจำนวน {formatNumber(effectiveQty)} อัตรา (เลือกแล้ว {formatNumber(selectedItemIds.length)} เลขที่) เพื่อให้อ้างอิงตรงกันทั้งสองหน้า
                           </p>
                         )}
                     </div>
@@ -1594,6 +1706,33 @@ export function PositionTransferModal({
                 />
               </div>
 
+              {submitFeedback && (
+                <div
+                  role="status"
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3.5 py-2.5 text-xs font-medium ${
+                    submitFeedback.type === 'success'
+                      ? 'border-[#86EFAC] bg-[#F0FDF4] text-[#166534]'
+                      : 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]'
+                  }`}
+                >
+                  <span>{submitFeedback.text}</span>
+                  {submitFeedback.type === 'success' &&
+                    submitFeedback.destSchoolCode &&
+                    onViewDestinationSchool && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onViewDestinationSchool(submitFeedback.destSchoolCode!);
+                          onClose();
+                        }}
+                        className="shrink-0 rounded border border-[#16A34A] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#15803D] hover:bg-[#DCFCE7]"
+                      >
+                        ไปดูที่{submitFeedback.destSchoolName || 'โรงเรียนปลายทาง'} →
+                      </button>
+                    )}
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
@@ -1605,16 +1744,18 @@ export function PositionTransferModal({
                 {isStaffAuthenticated ? (
                   <button
                     type="submit"
-                    disabled={!canSubmit}
+                    disabled={!canSubmit || submitting}
                     className="inline-flex h-10 items-center gap-1.5 rounded-md bg-[#1E3A8A] px-5 text-sm font-medium text-white transition-colors hover:bg-[#1E40AF] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
                     <span>
-                      {transferScope === 'inbound_external'
-                        ? 'ยืนยันรับโอนจากเขตอื่น'
-                        : transferScope === 'outbound_external'
-                          ? 'ยืนยันโอนไปเขตอื่น'
-                          : 'ยืนยันตัดโอนย้ายตำแหน่ง'}
+                      {submitting
+                        ? 'กำลังบันทึก...'
+                        : transferScope === 'inbound_external'
+                          ? 'ยืนยันรับโอนจากเขตอื่น'
+                          : transferScope === 'outbound_external'
+                            ? 'ยืนยันโอนไปเขตอื่น'
+                            : 'ยืนยันตัดโอนย้ายตำแหน่ง'}
                     </span>
                   </button>
                 ) : (

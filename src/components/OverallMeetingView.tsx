@@ -87,7 +87,12 @@ interface OverallMeetingViewProps {
   onSimOverridesChange?: (next: Record<string, OverallSimulationOverride>) => void;
   onSchoolNotesChange?: (next: Record<string, string>) => void;
   onRegisterInboundPositions?: (payload: InboundRegisterPositionsPayload) => void;
+  onPersistTransfers?: (nextTransfers: PositionTransfer[]) => Promise<{ ok: boolean; error?: string }>;
+  onMovePositionsOnTransfer?: (transfer: PositionTransfer) => Promise<string[]> | string[];
+  onRevertPositionsOnTransfer?: (transfer: PositionTransfer) => void;
+  onClearPositionsOnTransfers?: (transfersToClear: PositionTransfer[]) => void;
   onOpenPositionRegistry?: () => void;
+  onViewDestinationSchool?: (schoolCode: string) => void;
   supabaseStatus?: SupabaseStatus | null;
   onOpenSetup?: () => void;
   isStaffAuthenticated?: boolean;
@@ -403,7 +408,12 @@ export function OverallMeetingView({
   onSimOverridesChange,
   onSchoolNotesChange,
   onRegisterInboundPositions,
+  onPersistTransfers,
+  onMovePositionsOnTransfer,
+  onRevertPositionsOnTransfer,
+  onClearPositionsOnTransfers,
   onOpenPositionRegistry,
+  onViewDestinationSchool,
   supabaseStatus = null,
   onOpenSetup,
   isStaffAuthenticated = false,
@@ -1595,22 +1605,80 @@ export function OverallMeetingView({
     setEditingNoteCell(null);
   }
 
-  function handleCreateTransfer(payload: Omit<PositionTransfer, 'id' | 'createdAt'>) {
+  async function handleCreateTransfer(payload: Omit<PositionTransfer, 'id' | 'createdAt'>) {
     if (!isStaffAuthenticated) {
       onRequireStaffAuth?.();
-      return;
+      return { ok: false, error: 'กรุณาเข้าสู่โหมดเจ้าหน้าที่ก่อนตัดโอนตำแหน่ง' };
     }
     const id =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
         : `tr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const nextItem: PositionTransfer = {
+    const draftItem: PositionTransfer = {
       ...payload,
       id,
       createdAt: new Date().toISOString(),
     };
+    const nextListDraft = [...transfers, draftItem];
+    if (onPersistTransfers) {
+      const saveRes = await onPersistTransfers(nextListDraft);
+      if (!saveRes.ok) {
+        return {
+          ok: false,
+          error: saveRes.error || 'บันทึกรายการตัดโอนลงฐานข้อมูลไม่สำเร็จ',
+        };
+      }
+    } else {
+      hasStateEditsRef.current = true;
+      onTransfersChange(nextListDraft);
+    }
+
+    let movedIds: string[] = [];
+    if (
+      (payload.transferScope ?? 'internal') === 'internal' &&
+      onMovePositionsOnTransfer
+    ) {
+      try {
+        const moved = await onMovePositionsOnTransfer(draftItem);
+        movedIds = Array.isArray(moved) ? moved : [];
+      } catch (err) {
+        // Roll back transfer list so transfers & position registry stay consistent
+        if (onPersistTransfers) {
+          await onPersistTransfers(transfers);
+        } else {
+          onTransfersChange(transfers);
+        }
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'ย้ายตำแหน่งไปยังโรงเรียนปลายทางไม่สำเร็จ',
+        };
+      }
+    }
+    const nextItem: PositionTransfer =
+      movedIds.length > 0 ? { ...draftItem, movedPositionIds: movedIds } : draftItem;
+
+    if (movedIds.length > 0) {
+      const finalList = [...transfers, nextItem];
+      if (onPersistTransfers) {
+        const patchRes = await onPersistTransfers(finalList);
+        if (!patchRes.ok) {
+          onRevertPositionsOnTransfer?.(nextItem);
+          await onPersistTransfers(transfers);
+          return {
+            ok: false,
+            error: patchRes.error || 'อัปเดตรหัสตำแหน่งที่ย้ายไม่สำเร็จ',
+          };
+        }
+      } else {
+        hasStateEditsRef.current = true;
+        onTransfersChange(finalList);
+      }
+    }
+
     hasStateEditsRef.current = true;
-    onTransfersChange([...transfers, nextItem]);
     const posParts: string[] = [];
     if (payload.positionNumbers && payload.positionNumbers.length > 0) {
       posParts.push(`ตำแหน่งเลขที่ ${payload.positionNumbers.join(', ')}`);
@@ -1626,8 +1694,14 @@ export function OverallMeetingView({
       summary: `ตัดโอน ${TRANSFER_POSITION_LABELS[payload.positionType]}${posNoText} ${payload.quantity} อัตรา: ${payload.fromSchoolName} → ${payload.toSchoolName}${
         payload.note ? ` (หมายเหตุ: ${payload.note})` : ''
       }`,
-      details: { transfer: nextItem },
+      details: { transfer: nextItem, movedPositionIds: movedIds },
     });
+    return {
+      ok: true,
+      movedCount: movedIds.length,
+      toSchoolCode: payload.toSchoolCode,
+      toSchoolName: payload.toSchoolName,
+    };
   }
 
   function handleUpdateTransferNote(id: string, nextNote: string) {
@@ -1648,11 +1722,18 @@ export function OverallMeetingView({
     });
   }
 
-  function handleDeleteTransfer(id: string) {
+  async function handleDeleteTransfer(id: string) {
     const target = transfers.find((t) => t.id === id);
     if (!target) return;
+    const nextList = transfers.filter((t) => t.id !== id);
     hasStateEditsRef.current = true;
-    onTransfersChange(transfers.filter((t) => t.id !== id));
+    if (onPersistTransfers) {
+      const saveRes = await onPersistTransfers(nextList);
+      if (!saveRes.ok) return;
+    } else {
+      onTransfersChange(nextList);
+    }
+    onRevertPositionsOnTransfer?.(target);
     recordLog({
       action_type: 'position_transfer_undo',
       school_code: target.fromSchoolCode,
@@ -1662,11 +1743,18 @@ export function OverallMeetingView({
     });
   }
 
-  function handleClearAllTransfers() {
+  async function handleClearAllTransfers() {
     if (transfers.length === 0) return;
-    const count = transfers.length;
+    const prevList = [...transfers];
+    const count = prevList.length;
     hasStateEditsRef.current = true;
-    onTransfersChange([]);
+    if (onPersistTransfers) {
+      const saveRes = await onPersistTransfers([]);
+      if (!saveRes.ok) return;
+    } else {
+      onTransfersChange([]);
+    }
+    onClearPositionsOnTransfers?.(prevList);
     recordLog({
       action_type: 'position_transfer_undo',
       summary: `ล้างรายการตัดโอนย้ายตำแหน่งทั้งหมด (${count} รายการ)`,
@@ -4420,6 +4508,7 @@ export function OverallMeetingView({
         onDeleteTransfer={handleDeleteTransfer}
         onClearAllTransfers={handleClearAllTransfers}
         onOpenPositionRegistry={onOpenPositionRegistry}
+        onViewDestinationSchool={onViewDestinationSchool}
         isStaffAuthenticated={isStaffAuthenticated}
         onRequireStaffAuth={onRequireStaffAuth}
       />

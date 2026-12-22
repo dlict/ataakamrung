@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   Calculator,
@@ -48,10 +48,12 @@ import {
   type PositionTransfer,
   type TransferPositionType,
 } from './utils/overallStaffingModel';
-import type {
-  PositionCategory,
-  PositionStatus,
-  SchoolPositionItem,
+import {
+  applyTransferMoveToPositions,
+  revertTransferMoveInPositions,
+  type PositionCategory,
+  type PositionStatus,
+  type SchoolPositionItem,
 } from './utils/positionNumbersModel';
 
 export default function App() {
@@ -102,7 +104,14 @@ export default function App() {
     fromSchoolCode: string;
     positionType: TransferPositionType;
     positionNo: string;
+    positionItemId?: string;
   } | null>(null);
+  const [positionRegistryFocusCode, setPositionRegistryFocusCode] = useState<string | null>(null);
+  const savingTransfersRef = useRef(false);
+  const activePeriodIdRef = useRef('');
+  activePeriodIdRef.current = selectedPeriodId;
+  const positionNumbersRef = useRef<SchoolPositionItem[]>([]);
+  positionNumbersRef.current = positionNumbers;
 
   const isStaffAuthenticated = Boolean(staffAuthStatus?.authenticated);
 
@@ -258,6 +267,9 @@ export default function App() {
     try {
       const res = await fetch(`/api/overall-state/${encodeURIComponent(periodId)}`);
       if (!res.ok) return;
+      if (savingTransfersRef.current || activePeriodIdRef.current !== periodId) {
+        return;
+      }
       const data = await parseJsonResponse<{
         sim_overrides?: Record<string, OverallSimulationOverride>;
         ui_settings?: {
@@ -265,6 +277,9 @@ export default function App() {
           schoolNotes?: Record<string, string>;
         };
       }>(res);
+      if (savingTransfersRef.current || activePeriodIdRef.current !== periodId) {
+        return;
+      }
       const list = data.ui_settings?.transfers;
       setPeriodTransfers(Array.isArray(list) ? list : []);
       const overrides = data.sim_overrides;
@@ -334,11 +349,12 @@ export default function App() {
       summary: string;
       details?: Record<string, unknown>;
     }
-  ) {
+  ): Promise<{ ok: boolean; error?: string }> {
     if (!isStaffAuthenticated) {
       setIsStaffAuthOpen(true);
-      return;
+      return { ok: false, error: 'กรุณาเข้าสู่โหมดเจ้าหน้าที่ก่อนบันทึกข้อมูล' };
     }
+    const previousItems = positionNumbers;
     setPositionNumbers(nextItems);
     setSavingPositionNumbers(true);
     setPositionSaveError('');
@@ -349,8 +365,9 @@ export default function App() {
         body: JSON.stringify({ items: nextItems }),
       });
       if (res.status === 401) {
+        setPositionNumbers(previousItems);
         handleUnauthorizedResponse();
-        return;
+        return { ok: false, error: 'สิทธิ์เจ้าหน้าที่หมดอายุ กรุณายืนยันรหัสผ่านใหม่' };
       }
       const data = await parseJsonResponse<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) {
@@ -367,10 +384,13 @@ export default function App() {
           }),
         }).catch(() => {});
       }
+      return { ok: true };
     } catch (err) {
-      setPositionSaveError(
-        err instanceof Error ? err.message : 'บันทึกทะเบียนเลขที่ตำแหน่งไม่สำเร็จ'
-      );
+      const msg =
+        err instanceof Error ? err.message : 'บันทึกทะเบียนเลขที่ตำแหน่งไม่สำเร็จ';
+      setPositionNumbers(previousItems);
+      setPositionSaveError(msg);
+      return { ok: false, error: msg };
     } finally {
       setSavingPositionNumbers(false);
     }
@@ -435,13 +455,18 @@ export default function App() {
       summary: string;
       details?: Record<string, unknown>;
     }
-  ) {
+  ): Promise<{ ok: boolean; error?: string }> {
     if (!isStaffAuthenticated) {
       setIsStaffAuthOpen(true);
-      return;
+      return { ok: false, error: 'กรุณาเข้าสู่โหมดเจ้าหน้าที่ก่อนตัดโอนตำแหน่ง' };
     }
+    const previousTransfers = periodTransfers;
+    savingTransfersRef.current = true;
     setPeriodTransfers(nextTransfers);
-    if (!selectedPeriodId) return;
+    if (!selectedPeriodId) {
+      savingTransfersRef.current = false;
+      return { ok: true };
+    }
     try {
       const res = await staffFetch(
         `/api/overall-state/${encodeURIComponent(selectedPeriodId)}/transfers`,
@@ -452,8 +477,17 @@ export default function App() {
         }
       );
       if (res.status === 401) {
+        setPeriodTransfers(previousTransfers);
         handleUnauthorizedResponse();
-        return;
+        return { ok: false, error: 'สิทธิ์เจ้าหน้าที่หมดอายุ กรุณายืนยันรหัสผ่านใหม่' };
+      }
+      const data = await parseJsonResponse<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok) {
+        setPeriodTransfers(previousTransfers);
+        return {
+          ok: false,
+          error: data.error || 'บันทึกรายการตัดโอนลงฐานข้อมูลไม่สำเร็จ',
+        };
       }
       if (logEntry) {
         staffFetch('/api/logs', {
@@ -466,8 +500,77 @@ export default function App() {
           }),
         }).catch(() => {});
       }
-    } catch {
-      // Non-fatal
+      return { ok: true };
+    } catch (err) {
+      setPeriodTransfers(previousTransfers);
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'เชื่อมต่อเซิร์ฟเวอร์เพื่อบันทึกรายการตัดโอนไม่สำเร็จ',
+      };
+    } finally {
+      savingTransfersRef.current = false;
+    }
+  }
+
+  async function handleMovePositionsOnTransfer(transfer: PositionTransfer): Promise<string[]> {
+    const { nextItems, movedIds } = applyTransferMoveToPositions(
+      positionNumbersRef.current,
+      transfer
+    );
+    if (movedIds.length === 0) return [];
+    const res = await handleReplacePositionNumbers(nextItems, {
+      action_type: 'position_move',
+      school_code: transfer.toSchoolCode,
+      school_name: transfer.toSchoolName,
+      summary: `ย้ายทะเบียนเลขที่ตำแหน่ง ${movedIds.length} อัตรา: ${transfer.fromSchoolName} → ${transfer.toSchoolName}`,
+      details: { transferId: transfer.id, movedIds },
+    });
+    if (!res.ok) {
+      throw new Error(res.error || 'ย้ายตำแหน่งไปยังโรงเรียนปลายทางไม่สำเร็จ');
+    }
+    positionNumbersRef.current = nextItems;
+    return movedIds;
+  }
+
+  async function handleRevertPositionsOnTransfer(transfer: PositionTransfer) {
+    const { nextItems, revertedIds } = revertTransferMoveInPositions(
+      positionNumbersRef.current,
+      transfer
+    );
+    if (revertedIds.length === 0) return;
+    const res = await handleReplacePositionNumbers(nextItems, {
+      action_type: 'position_move_undo',
+      school_code: transfer.fromSchoolCode,
+      school_name: transfer.fromSchoolName,
+      summary: `คืนทะเบียนเลขที่ตำแหน่ง ${revertedIds.length} อัตรา กลับไปยัง ${transfer.fromSchoolName}`,
+      details: { transferId: transfer.id, revertedIds },
+    });
+    if (res.ok) {
+      positionNumbersRef.current = nextItems;
+    }
+  }
+
+  async function handleClearPositionsOnTransfers(transfersToClear: PositionTransfer[]) {
+    let working = positionNumbersRef.current;
+    let totalReverted = 0;
+    for (const tx of transfersToClear) {
+      const { nextItems, revertedIds } = revertTransferMoveInPositions(working, tx);
+      if (revertedIds.length > 0) {
+        working = nextItems;
+        totalReverted += revertedIds.length;
+      }
+    }
+    if (totalReverted === 0) return;
+    const res = await handleReplacePositionNumbers(working, {
+      action_type: 'position_move_undo',
+      summary: `คืนทะเบียนเลขที่ตำแหน่งทั้งหมด ${totalReverted} อัตรา จากการล้างรายการตัดโอน`,
+      details: { totalReverted },
+    });
+    if (res.ok) {
+      positionNumbersRef.current = working;
     }
   }
 
@@ -1153,7 +1256,15 @@ export default function App() {
                 onSimOverridesChange={setPeriodSimOverrides}
                 onSchoolNotesChange={setPeriodSchoolNotes}
                 onRegisterInboundPositions={handleRegisterInboundPositions}
+                onPersistTransfers={(next) => persistPeriodTransfersFromRegistry(next)}
+                onMovePositionsOnTransfer={handleMovePositionsOnTransfer}
+                onRevertPositionsOnTransfer={handleRevertPositionsOnTransfer}
+                onClearPositionsOnTransfers={handleClearPositionsOnTransfers}
                 onOpenPositionRegistry={() => setActiveTab('position-numbers')}
+                onViewDestinationSchool={(code) => {
+                  setPositionRegistryFocusCode(code);
+                  setActiveTab('position-numbers');
+                }}
                 supabaseStatus={supabaseStatus}
                 onOpenSetup={() => setIsSetupOpen(true)}
                 isStaffAuthenticated={isStaffAuthenticated}
@@ -1184,6 +1295,8 @@ export default function App() {
                 onQuickTransferFromPosition={(preset) => setQuickTransferPreset(preset)}
                 onGoToOverallTransfers={() => setActiveTab('overall-meeting')}
                 onOpenSetup={() => setIsSetupOpen(true)}
+                preferredSchoolCode={positionRegistryFocusCode}
+                onConsumePreferredSchool={() => setPositionRegistryFocusCode(null)}
                 isStaffAuthenticated={isStaffAuthenticated}
                 onRequireStaffAuth={() => setIsStaffAuthOpen(true)}
               />
@@ -1348,19 +1461,35 @@ export default function App() {
         initialPositionNumbers={
           quickTransferPreset?.positionNo ? [quickTransferPreset.positionNo] : []
         }
+        initialPositionItemIds={
+          quickTransferPreset?.positionItemId ? [quickTransferPreset.positionItemId] : []
+        }
+        onViewDestinationSchool={(code) => {
+          setPositionRegistryFocusCode(code);
+          setActiveTab('position-numbers');
+        }}
         isStaffAuthenticated={isStaffAuthenticated}
         onRequireStaffAuth={() => setIsStaffAuthOpen(true)}
         onRegisterInboundPositions={handleRegisterInboundPositions}
-        onCreateTransfer={(payload) => {
+        onCreateTransfer={async (payload) => {
           const id =
             typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
               ? crypto.randomUUID()
               : `tr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-          const nextItem: PositionTransfer = {
+          const draftItem: PositionTransfer = {
             ...payload,
             id,
             createdAt: new Date().toISOString(),
           };
+          const movePlan =
+            (payload.transferScope ?? 'internal') === 'internal'
+              ? applyTransferMoveToPositions(positionNumbers, draftItem)
+              : { nextItems: positionNumbers, movedIds: [] as string[] };
+          const nextItem: PositionTransfer =
+            movePlan.movedIds.length > 0
+              ? { ...draftItem, movedPositionIds: movePlan.movedIds }
+              : draftItem;
+
           const posParts: string[] = [];
           if (payload.positionNumbers && payload.positionNumbers.length > 0) {
             posParts.push(`ตำแหน่งเลขที่ ${payload.positionNumbers.join(', ')}`);
@@ -1369,20 +1498,58 @@ export default function App() {
             posParts.push(`จ่ายตรง ${payload.directPayNumbers.join(', ')}`);
           }
           const posNoText = posParts.length > 0 ? ` [${posParts.join(' · ')}]` : '';
-          persistPeriodTransfersFromRegistry([...periodTransfers, nextItem], {
-            action_type: 'position_transfer',
-            school_code: payload.fromSchoolCode,
-            school_name: payload.fromSchoolName,
-            summary: `ตัดโอน ${TRANSFER_POSITION_LABELS[payload.positionType]}${posNoText} ${payload.quantity} อัตรา: ${payload.fromSchoolName} → ${payload.toSchoolName}${
-              payload.note ? ` (หมายเหตุ: ${payload.note})` : ''
-            }`,
-            details: { transfer: nextItem },
-          });
+
+          // Persist transfer record first; only move registry rows if transfer save succeeds
+          const transferSave = await persistPeriodTransfersFromRegistry(
+            [...periodTransfers, nextItem],
+            {
+              action_type: 'position_transfer',
+              school_code: payload.fromSchoolCode,
+              school_name: payload.fromSchoolName,
+              summary: `ตัดโอน ${TRANSFER_POSITION_LABELS[payload.positionType]}${posNoText} ${payload.quantity} อัตรา: ${payload.fromSchoolName} → ${payload.toSchoolName}${
+                payload.note ? ` (หมายเหตุ: ${payload.note})` : ''
+              }`,
+              details: { transfer: nextItem, movedPositionIds: movePlan.movedIds },
+            }
+          );
+          if (!transferSave.ok) {
+            return {
+              ok: false,
+              error: transferSave.error || 'บันทึกรายการตัดโอนไม่สำเร็จ',
+            };
+          }
+
+          if (movePlan.movedIds.length > 0) {
+            const moveSave = await handleReplacePositionNumbers(movePlan.nextItems, {
+              action_type: 'position_move',
+              school_code: payload.toSchoolCode,
+              school_name: payload.toSchoolName,
+              summary: `ย้ายทะเบียนเลขที่ตำแหน่ง ${movePlan.movedIds.length} อัตรา: ${payload.fromSchoolName} → ${payload.toSchoolName}`,
+              details: { transferId: nextItem.id, movedIds: movePlan.movedIds },
+            });
+            if (!moveSave.ok) {
+              // Roll back transfer list so registry & transfers stay consistent
+              await persistPeriodTransfersFromRegistry(periodTransfers);
+              return {
+                ok: false,
+                error:
+                  moveSave.error ||
+                  'บันทึกการย้ายแถวตำแหน่งไปยังโรงเรียนปลายทางไม่สำเร็จ',
+              };
+            }
+          }
+
+          return {
+            ok: true,
+            movedCount: movePlan.movedIds.length,
+            toSchoolCode: payload.toSchoolCode,
+            toSchoolName: payload.toSchoolName,
+          };
         }}
         onUpdateTransferNote={(id, nextNote) => {
           const target = periodTransfers.find((t) => t.id === id);
           if (!target || target.note === nextNote) return;
-          persistPeriodTransfersFromRegistry(
+          void persistPeriodTransfersFromRegistry(
             periodTransfers.map((t) => (t.id === id ? { ...t, note: nextNote } : t)),
             {
               action_type: 'school_note_edit',
@@ -1395,10 +1562,10 @@ export default function App() {
             }
           );
         }}
-        onDeleteTransfer={(id) => {
+        onDeleteTransfer={async (id) => {
           const target = periodTransfers.find((t) => t.id === id);
           if (!target) return;
-          persistPeriodTransfersFromRegistry(
+          const res = await persistPeriodTransfersFromRegistry(
             periodTransfers.filter((t) => t.id !== id),
             {
               action_type: 'position_transfer_undo',
@@ -1408,15 +1575,22 @@ export default function App() {
               details: { deletedTransfer: target },
             }
           );
+          if (res.ok) {
+            await handleRevertPositionsOnTransfer(target);
+          }
         }}
-        onClearAllTransfers={() => {
+        onClearAllTransfers={async () => {
           if (periodTransfers.length === 0) return;
-          const count = periodTransfers.length;
-          persistPeriodTransfersFromRegistry([], {
+          const prevList = [...periodTransfers];
+          const count = prevList.length;
+          const res = await persistPeriodTransfersFromRegistry([], {
             action_type: 'position_transfer_undo',
             summary: `ล้างรายการตัดโอนย้ายตำแหน่งทั้งหมด (${count} รายการ)`,
             details: { clearedCount: count },
           });
+          if (res.ok) {
+            await handleClearPositionsOnTransfers(prevList);
+          }
         }}
       />
     </div>

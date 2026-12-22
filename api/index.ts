@@ -956,6 +956,7 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
     quantity: number;
     positionNumbers?: string[];
     directPayNumbers?: string[];
+    movedPositionIds?: string[];
     note: string;
     createdAt: string;
   }> = [];
@@ -988,6 +989,12 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
             .filter(Boolean)
             .slice(0, 100)
         : [];
+      const movedPositionIds = Array.isArray(obj.movedPositionIds)
+        ? obj.movedPositionIds
+            .map((p) => sanitizeText(p, 64))
+            .filter(Boolean)
+            .slice(0, 100)
+        : [];
       const note = sanitizeText(obj.note, 500);
       const createdAt = sanitizeText(obj.createdAt, 64) || new Date().toISOString();
       if (
@@ -1012,6 +1019,7 @@ function sanitizeUiSettings(raw: unknown): Record<string, unknown> {
         quantity,
         ...(positionNumbers.length > 0 ? { positionNumbers } : {}),
         ...(directPayNumbers.length > 0 ? { directPayNumbers } : {}),
+        ...(movedPositionIds.length > 0 ? { movedPositionIds } : {}),
         note,
         createdAt,
       });

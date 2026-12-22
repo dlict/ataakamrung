@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
   Check,
@@ -23,12 +23,14 @@ import {
 } from '../utils/overallStaffingModel';
 import {
   applyOverallOverrideToRecord,
+  buildIncomingTransferLookup,
   buildMissingJ18ScaffoldItems,
   buildOutgoingTransferLookup,
   computeSchoolPositionReconciliation,
   DEFAULT_TITLES_BY_CATEGORY,
   DISTRICT_OFFICE_CODE,
   DISTRICT_OFFICE_NAME,
+  findIncomingTransferForItem,
   findOutgoingTransferForItem,
   mapPositionItemToTransferType,
   parsePayrollPositionNumbersCsv,
@@ -75,9 +77,12 @@ interface PositionNumbersViewProps {
     fromSchoolCode: string;
     positionType: TransferPositionType;
     positionNo: string;
+    positionItemId?: string;
   }) => void;
   onGoToOverallTransfers: () => void;
   onOpenSetup: () => void;
+  preferredSchoolCode?: string | null;
+  onConsumePreferredSchool?: () => void;
   isStaffAuthenticated?: boolean;
   onRequireStaffAuth?: () => void;
 }
@@ -150,6 +155,8 @@ export function PositionNumbersView({
   onQuickTransferFromPosition,
   onGoToOverallTransfers,
   onOpenSetup,
+  preferredSchoolCode = null,
+  onConsumePreferredSchool,
   isStaffAuthenticated = false,
   onRequireStaffAuth,
 }: PositionNumbersViewProps) {
@@ -160,6 +167,17 @@ export function PositionNumbersView({
   const [groupTab, setGroupTab] = useState<PositionCategoryGroup>('all');
   const [posSearch, setPosSearch] = useState('');
   const [posStatusFilter, setPosStatusFilter] = useState<PositionStatusFilter>('all');
+
+  useEffect(() => {
+    if (!preferredSchoolCode) return;
+    setSelectedSchoolCode(preferredSchoolCode);
+    setSchoolFilterMode('all');
+    setSchoolSearch('');
+    setGroupTab('all');
+    setPosSearch('');
+    setPosStatusFilter('all');
+    onConsumePreferredSchool?.();
+  }, [preferredSchoolCode, onConsumePreferredSchool]);
 
   // Add / Edit state
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -247,9 +265,14 @@ export function PositionNumbersView({
     return map;
   }, [records, simOverrides, transferAdjMap]);
 
-  // Map transferred-out positionNos & directPayNos in active period
+  // Map transferred-out & transferred-in positionNos / directPayNos / ids in active period
   const outgoingTransferLookup = useMemo(
     () => buildOutgoingTransferLookup(transfers),
+    [transfers]
+  );
+
+  const incomingTransferLookup = useMemo(
+    () => buildIncomingTransferLookup(transfers),
     [transfers]
   );
 
@@ -492,10 +515,11 @@ export function PositionNumbersView({
       .filter((item) => {
         if (!allowedCats.has(item.category)) return false;
         const isTxOut = Boolean(findOutgoingTransferForItem(outgoingTransferLookup, item));
+        const isTxIn = Boolean(findIncomingTransferForItem(incomingTransferLookup, item));
         if (posStatusFilter === 'occupied' && item.status !== 'occupied') return false;
         if (posStatusFilter === 'vacant' && item.status !== 'vacant') return false;
         if (posStatusFilter === 'transferred' && !isTxOut) return false;
-        if (posStatusFilter === 'incoming') return false;
+        if (posStatusFilter === 'incoming' && !isTxIn) return false;
         if (posStatusFilter === 'placeholder' && !isPlaceholderPositionNo(item.positionNo)) {
           return false;
         }
@@ -517,7 +541,15 @@ export function PositionNumbersView({
         if (catA !== catB) return catA - catB;
         return a.positionNo.localeCompare(b.positionNo, 'th', { numeric: true });
       });
-  }, [selectedSchoolItems, groupTab, posSearch, posStatusFilter, outgoingTransferLookup, recordByCode]);
+  }, [
+    selectedSchoolItems,
+    groupTab,
+    posSearch,
+    posStatusFilter,
+    outgoingTransferLookup,
+    incomingTransferLookup,
+    recordByCode,
+  ]);
 
   const parsedPayrollPreview = useMemo<PayrollCsvParseResult | null>(() => {
     if (!payrollCsvText.trim()) return null;
@@ -1585,11 +1617,13 @@ export function PositionNumbersView({
                 return (
                   <div className="grid grid-cols-2 gap-2.5 border-t border-[#E5E7EB] pt-3 sm:grid-cols-3 lg:grid-cols-6 text-xs tabular-nums">
                     {cards.map((cell) => {
-                      const matched = cell.reg === cell.exp;
-                      const shortage = cell.exp - cell.reg;
-                      const over = cell.reg - cell.exp;
+                      const hasDelta = cell.delta !== 0;
+                      const afterTransferTarget = Math.max(0, cell.exp + cell.delta);
+                      const effectiveTarget = hasDelta ? afterTransferTarget : cell.exp;
+                      const matched = cell.reg === effectiveTarget;
+                      const shortage = effectiveTarget - cell.reg;
+                      const over = cell.reg - effectiveTarget;
                       const changedByOverride = cell.rawExp !== null && cell.rawExp !== cell.exp;
-                      const afterTransfer = Math.max(0, cell.reg + cell.delta);
                       const cardTone = matched
                         ? 'border-[#86EFAC] bg-[#F0FDF4]'
                         : cell.isVacantCard && shortage > 0
@@ -1613,11 +1647,13 @@ export function PositionNumbersView({
                             {cell.label}
                           </div>
                           <div className={`mt-0.5 font-mono-num text-base font-bold ${valueTone}`}>
-                            {formatNumber(cell.reg)} / {formatNumber(cell.exp)}
+                            {formatNumber(cell.reg)} / {formatNumber(effectiveTarget)}
                           </div>
                           <div className={`mt-0.5 text-[11px] font-medium ${valueTone}`}>
                             {matched
-                              ? 'ครบตามยอด'
+                              ? hasDelta
+                                ? 'ครบตามยอดหลังโอน'
+                                : 'ครบตามยอด'
                               : shortage > 0
                                 ? `ขาด ${formatNumber(shortage)} เลขที่`
                                 : `เกิน ${formatNumber(over)} เลขที่`}
@@ -1627,13 +1663,13 @@ export function PositionNumbersView({
                               ตารางปรับ: {formatNumber(cell.rawExp!)} → {formatNumber(cell.exp)}
                             </div>
                           )}
-                          {cell.delta !== 0 && (
+                          {hasDelta && (
                             <div
                               className={`mt-0.5 font-mono-num text-[10px] font-semibold ${
                                 cell.delta < 0 ? 'text-[#B45309]' : 'text-[#0F766E]'
                               }`}
                             >
-                              หลังโอน: {formatNumber(afterTransfer)} ({formatSigned(cell.delta)})
+                              เป้าหลังโอน: {formatNumber(afterTransferTarget)} ({formatSigned(cell.delta)})
                             </div>
                           )}
                         </div>
@@ -1771,6 +1807,10 @@ export function PositionNumbersView({
                   <span className="h-3 w-3 rounded border border-[#93C5FD] bg-[#DBEAFE]" aria-hidden="true" />
                   <span>ตัดโอนออกแล้ว</span>
                 </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-3 w-3 rounded border border-[#6EE7B7] bg-[#D1FAE5]" aria-hidden="true" />
+                  <span>รับโอนเข้าแล้ว</span>
+                </span>
                 <span className="ml-auto text-[#6B7280]">แสดงเฉพาะเลขที่ตำแหน่ง (ไม่แสดงชื่อบุคคล)</span>
               </div>
             </div>
@@ -1780,10 +1820,10 @@ export function PositionNumbersView({
               <div className="p-8 text-center text-sm text-[#6B7280]">
                 กำลังโหลดข้อมูลทะเบียนตำแหน่งเลขที่จาก Supabase...
               </div>
-            ) : posStatusFilter === 'incoming' ? (
+            ) : posStatusFilter === 'incoming' && visibleItems.length === 0 ? (
               <div className="p-6 text-center text-xs text-[#4B5563]">
                 {incomingTransfersForScope.length > 0
-                  ? `แสดงรายการรับโอนเข้า ${formatNumber(incomingTransfersForScope.length)} รายการในกล่องสีเขียวด้านบนแล้ว`
+                  ? `แสดงรายการรับโอนเข้า ${formatNumber(incomingTransfersForScope.length)} รายการในกล่องสีเขียวด้านบนแล้ว (รายการที่ยังไม่ได้ผูกแถวเลขที่ในทะเบียน)`
                   : 'ยังไม่มีรายการรับโอนเข้าสำหรับหน่วยงานที่เลือกในงวดนี้'}
               </div>
             ) : visibleItems.length === 0 ? (
@@ -1842,6 +1882,7 @@ export function PositionNumbersView({
                     {visibleItems.map((item, idx) => {
                       const isEditing = editingId === item.id && editDraft !== null;
                       const txOut = findOutgoingTransferForItem(outgoingTransferLookup, item);
+                      const txIn = findIncomingTransferForItem(incomingTransferLookup, item);
                       const transferType = mapPositionItemToTransferType(item);
                       const isPlaceholder = isPlaceholderPositionNo(item.positionNo);
 
@@ -2013,11 +2054,13 @@ export function PositionNumbersView({
                           className={
                             txOut
                               ? 'bg-[#EFF6FF] hover:bg-[#DBEAFE]/60'
-                              : item.status === 'vacant'
-                                ? 'bg-[#FEF3C7]/75 hover:bg-[#FDE68A]/70'
-                                : idx % 2 === 1
-                                  ? 'bg-[#F8FAFC] hover:bg-[#F1F5F9]'
-                                  : 'bg-white hover:bg-[#F8FAFC]'
+                              : txIn
+                                ? 'bg-[#ECFDF5] hover:bg-[#D1FAE5]/70'
+                                : item.status === 'vacant'
+                                  ? 'bg-[#FEF3C7]/75 hover:bg-[#FDE68A]/70'
+                                  : idx % 2 === 1
+                                    ? 'bg-[#F8FAFC] hover:bg-[#F1F5F9]'
+                                    : 'bg-white hover:bg-[#F8FAFC]'
                           }
                         >
                           <td className="px-3 py-2.5 text-center font-mono-num text-[#6B7280] tabular-nums">
@@ -2077,6 +2120,13 @@ export function PositionNumbersView({
                                   → {txOut.toSchoolName}
                                 </div>
                               </div>
+                            ) : txIn ? (
+                              <div className="inline-block rounded border border-[#6EE7B7] bg-[#D1FAE5] px-2 py-1 text-[11px] font-bold text-[#065F46]">
+                                รับโอนเข้าแล้ว
+                                <div className="font-normal text-[#047857]">
+                                  ← จาก {txIn.fromSchoolName}
+                                </div>
+                              </div>
                             ) : item.status === 'vacant' ? (
                               <span className="inline-block rounded border border-[#F59E0B] bg-[#FDE68A] px-2 py-0.5 text-[11px] font-bold text-[#78350F]">
                                 ตำแหน่งว่าง
@@ -2121,6 +2171,7 @@ export function PositionNumbersView({
                                         fromSchoolCode: item.schoolCode,
                                         positionType: transferType,
                                         positionNo: item.positionNo,
+                                        positionItemId: item.id,
                                       })
                                     }
                                     title={`ตัดโอนตำแหน่งเลขที่ ${item.positionNo}`}
