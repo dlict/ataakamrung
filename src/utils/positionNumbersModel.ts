@@ -982,3 +982,68 @@ export function revertTransferMoveInPositions(
 
   return { nextItems, revertedIds };
 }
+
+export interface InternalTransferSyncEntry<T extends TransferMoveDescriptor & { id: string }> {
+  transfer: T;
+  matchedIds: string[];
+  reason?: string;
+}
+
+export function classifyInternalTransferSync<T extends TransferMoveDescriptor & { id: string }>(
+  items: readonly SchoolPositionItem[],
+  transfers: readonly T[]
+): {
+  readyToMove: InternalTransferSyncEntry<T>[];
+  alreadyMoved: InternalTransferSyncEntry<T>[];
+  needsSelection: InternalTransferSyncEntry<T>[];
+} {
+  const readyToMove: InternalTransferSyncEntry<T>[] = [];
+  const alreadyMoved: InternalTransferSyncEntry<T>[] = [];
+  const needsSelection: InternalTransferSyncEntry<T>[] = [];
+
+  for (const t of transfers) {
+    const scope = t.transferScope ?? 'internal';
+    if (
+      scope !== 'internal' ||
+      !t.fromSchoolCode ||
+      !t.toSchoolCode ||
+      t.fromSchoolCode === EXTERNAL_DISTRICT_CODE ||
+      t.toSchoolCode === EXTERNAL_DISTRICT_CODE ||
+      t.fromSchoolCode === t.toSchoolCode
+    ) {
+      continue;
+    }
+
+    const fromIndices = matchPositionIndicesAtSchool(items, t.fromSchoolCode, t);
+    if (fromIndices.length > 0) {
+      readyToMove.push({
+        transfer: t,
+        matchedIds: fromIndices.map((idx) => items[idx].id),
+      });
+      continue;
+    }
+
+    const toIndices = matchPositionIndicesAtSchool(items, t.toSchoolCode, t);
+    if (toIndices.length > 0) {
+      alreadyMoved.push({
+        transfer: t,
+        matchedIds: toIndices.map((idx) => items[idx].id),
+      });
+      continue;
+    }
+
+    const hasIdentifiers =
+      (t.movedPositionIds?.length ?? 0) > 0 ||
+      (t.directPayNumbers?.length ?? 0) > 0 ||
+      (t.positionNumbers?.length ?? 0) > 0;
+    needsSelection.push({
+      transfer: t,
+      matchedIds: [],
+      reason: hasIdentifiers
+        ? 'ไม่พบแถวเลขที่ตำแหน่งที่ระบุในโรงเรียนต้นทางหรือปลายทาง'
+        : 'ยังไม่ได้ระบุตำแหน่งเลขที่ / เลขที่จ่ายตรงที่จะย้าย',
+    });
+  }
+
+  return { readyToMove, alreadyMoved, needsSelection };
+}

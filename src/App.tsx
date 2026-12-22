@@ -574,6 +574,58 @@ export default function App() {
     }
   }
 
+  async function handleSyncPendingTransfers(
+    transferIds?: string[]
+  ): Promise<{ ok: boolean; movedCount?: number; error?: string }> {
+    if (!isStaffAuthenticated) {
+      setIsStaffAuthOpen(true);
+      return { ok: false, error: 'กรุณาเข้าสู่โหมดเจ้าหน้าที่ก่อนซิงค์การตัดโอน' };
+    }
+    const filterSet = transferIds && transferIds.length > 0 ? new Set(transferIds) : null;
+    let workingItems = positionNumbersRef.current;
+    let totalMoved = 0;
+    const prevTransfers = periodTransfers;
+    const updatedTransfers = periodTransfers.map((tx) => {
+      if (filterSet && !filterSet.has(tx.id)) return tx;
+      if ((tx.transferScope ?? 'internal') !== 'internal') return tx;
+      const { nextItems, movedIds } = applyTransferMoveToPositions(workingItems, tx);
+      if (movedIds.length === 0) return tx;
+      workingItems = nextItems;
+      totalMoved += movedIds.length;
+      const mergedIds = Array.from(new Set([...(tx.movedPositionIds ?? []), ...movedIds]));
+      return { ...tx, movedPositionIds: mergedIds };
+    });
+
+    if (totalMoved === 0) {
+      return { ok: true, movedCount: 0 };
+    }
+
+    const txSave = await persistPeriodTransfersFromRegistry(updatedTransfers, {
+      action_type: 'position_move',
+      summary: `ซิงค์ย้ายแถวตำแหน่งจากรายการตัดโอนเดิมจำนวน ${totalMoved} อัตรา`,
+      details: { totalMoved, transferIds: transferIds ?? null },
+    });
+    if (!txSave.ok) {
+      return { ok: false, error: txSave.error || 'อัปเดตรายการตัดโอนไม่สำเร็จ' };
+    }
+
+    const posSave = await handleReplacePositionNumbers(workingItems, {
+      action_type: 'position_move',
+      summary: `ย้ายทะเบียนเลขที่ตำแหน่งที่ค้างอยู่ ${totalMoved} อัตรา ไปยังโรงเรียนปลายทาง`,
+      details: { totalMoved, transferIds: transferIds ?? null },
+    });
+    if (!posSave.ok) {
+      await persistPeriodTransfersFromRegistry(prevTransfers);
+      return {
+        ok: false,
+        error: posSave.error || 'บันทึกการย้ายแถวตำแหน่งไปยังโรงเรียนปลายทางไม่สำเร็จ',
+      };
+    }
+
+    positionNumbersRef.current = workingItems;
+    return { ok: true, movedCount: totalMoved };
+  }
+
   async function handleRegisterInboundPositions(payload: InboundRegisterPositionsPayload) {
     if (!isStaffAuthenticated) {
       setIsStaffAuthOpen(true);
@@ -1294,6 +1346,7 @@ export default function App() {
                 onImportPayrollPositions={handleImportPayrollPositions}
                 onQuickTransferFromPosition={(preset) => setQuickTransferPreset(preset)}
                 onGoToOverallTransfers={() => setActiveTab('overall-meeting')}
+                onSyncPendingTransfers={handleSyncPendingTransfers}
                 onOpenSetup={() => setIsSetupOpen(true)}
                 preferredSchoolCode={positionRegistryFocusCode}
                 onConsumePreferredSchool={() => setPositionRegistryFocusCode(null)}

@@ -26,6 +26,7 @@ import {
   buildIncomingTransferLookup,
   buildMissingJ18ScaffoldItems,
   buildOutgoingTransferLookup,
+  classifyInternalTransferSync,
   computeSchoolPositionReconciliation,
   DEFAULT_TITLES_BY_CATEGORY,
   DISTRICT_OFFICE_CODE,
@@ -80,6 +81,9 @@ interface PositionNumbersViewProps {
     positionItemId?: string;
   }) => void;
   onGoToOverallTransfers: () => void;
+  onSyncPendingTransfers?: (
+    transferIds?: string[]
+  ) => Promise<{ ok: boolean; movedCount?: number; error?: string }>;
   onOpenSetup: () => void;
   preferredSchoolCode?: string | null;
   onConsumePreferredSchool?: () => void;
@@ -154,6 +158,7 @@ export function PositionNumbersView({
   onImportPayrollPositions,
   onQuickTransferFromPosition,
   onGoToOverallTransfers,
+  onSyncPendingTransfers,
   onOpenSetup,
   preferredSchoolCode = null,
   onConsumePreferredSchool,
@@ -163,6 +168,12 @@ export function PositionNumbersView({
   const [schoolSearch, setSchoolSearch] = useState('');
   const [schoolFilterMode, setSchoolFilterMode] = useState<SchoolFilterMode>('all');
   const [selectedSchoolCode, setSelectedSchoolCode] = useState<string>('all');
+  const [syncingPending, setSyncingPending] = useState(false);
+  const [syncFeedback, setSyncFeedback] = useState<{
+    kind: 'success' | 'error';
+    message: string;
+    focusSchoolCode?: string;
+  } | null>(null);
 
   const [groupTab, setGroupTab] = useState<PositionCategoryGroup>('all');
   const [posSearch, setPosSearch] = useState('');
@@ -229,7 +240,73 @@ export function PositionNumbersView({
   const [isQuickVacantOpen, setIsQuickVacantOpen] = useState(false);
   const [quickVacantRows, setQuickVacantRows] = useState<QuickVacantDraftRow[]>([]);
   const [quickVacantSearch, setQuickVacantSearch] = useState('');
+  const [quickVacantFilter, setQuickVacantFilter] = useState<'all' | 'active' | 'skipped'>('all');
   const [quickVacantError, setQuickVacantError] = useState('');
+  const skippedStorageKey = `mhs1_skipped_quick_vacant_v1::${periodLabel || 'default'}`;
+  const [skippedQuickVacantKeys, setSkippedQuickVacantKeys] = useState<Set<string>>(() => {
+    try {
+      const raw = window.localStorage.getItem(skippedStorageKey);
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? new Set(parsed.filter((x): x is string => typeof x === 'string'))
+        : new Set();
+    } catch {
+      return new Set();
+    }
+  });
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(skippedStorageKey);
+      if (!raw) {
+        setSkippedQuickVacantKeys(new Set());
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      setSkippedQuickVacantKeys(
+        Array.isArray(parsed)
+          ? new Set(parsed.filter((x): x is string => typeof x === 'string'))
+          : new Set()
+      );
+    } catch {
+      setSkippedQuickVacantKeys(new Set());
+    }
+  }, [skippedStorageKey]);
+
+  function persistSkippedQuickVacantKeys(next: Set<string>) {
+    setSkippedQuickVacantKeys(next);
+    try {
+      if (next.size === 0) {
+        window.localStorage.removeItem(skippedStorageKey);
+      } else {
+        window.localStorage.setItem(skippedStorageKey, JSON.stringify(Array.from(next)));
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  function toggleSkipQuickVacantRow(rowKey: string) {
+    const next = new Set(skippedQuickVacantKeys);
+    if (next.has(rowKey)) {
+      next.delete(rowKey);
+    } else {
+      next.add(rowKey);
+      setQuickVacantRows((prev) =>
+        prev.map((row) =>
+          row.rowKey === rowKey ? { ...row, positionNo: '', directPayNo: '' } : row
+        )
+      );
+    }
+    setQuickVacantError('');
+    persistSkippedQuickVacantKeys(next);
+  }
+
+  function restoreAllSkippedQuickVacantRows() {
+    setQuickVacantError('');
+    persistSkippedQuickVacantKeys(new Set());
+  }
 
   const recordByCode = useMemo(
     () => new Map(records.map((r) => [r.school_code, r])),
@@ -391,8 +468,18 @@ export function PositionNumbersView({
         }
       }
     }
-    return { schoolsCount, extraVacantUnregistered, missingSlots };
-  }, [records, simOverrides, effectiveRecordByCode, itemsBySchoolCode, schoolNotes]);
+    const activeMissingCount = missingSlots.filter(
+      (slot) => !skippedQuickVacantKeys.has(slot.rowKey)
+    ).length;
+    const skippedMissingCount = missingSlots.length - activeMissingCount;
+    return {
+      schoolsCount,
+      extraVacantUnregistered,
+      activeMissingCount,
+      skippedMissingCount,
+      missingSlots,
+    };
+  }, [records, simOverrides, effectiveRecordByCode, itemsBySchoolCode, schoolNotes, skippedQuickVacantKeys]);
 
   const isDistrictOfficeSelected = selectedSchoolCode === DISTRICT_OFFICE_CODE;
   const selectedRecord =
@@ -484,6 +571,49 @@ export function PositionNumbersView({
     if (selectedSchoolCode === 'all') return transfers;
     return transferAdjMap.get(selectedSchoolCode)?.incoming ?? [];
   }, [selectedSchoolCode, transfers, transferAdjMap]);
+
+  const transferSyncStatus = useMemo(
+    () => classifyInternalTransferSync(positionNumbers, transfers),
+    [positionNumbers, transfers]
+  );
+
+  const transferSyncById = useMemo(() => {
+    const map = new Map<string, 'ready' | 'moved' | 'needs_selection'>();
+    for (const e of transferSyncStatus.readyToMove) map.set(e.transfer.id, 'ready');
+    for (const e of transferSyncStatus.alreadyMoved) map.set(e.transfer.id, 'moved');
+    for (const e of transferSyncStatus.needsSelection) map.set(e.transfer.id, 'needs_selection');
+    return map;
+  }, [transferSyncStatus]);
+
+  async function handleRunPendingSync(transferIds?: string[], focusSchoolCode?: string) {
+    if (!onSyncPendingTransfers) return;
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return;
+    }
+    setSyncingPending(true);
+    setSyncFeedback(null);
+    try {
+      const res = await onSyncPendingTransfers(transferIds);
+      if (!res.ok) {
+        setSyncFeedback({
+          kind: 'error',
+          message: res.error || 'ซิงค์ย้ายแถวตำแหน่งไม่สำเร็จ',
+        });
+        return;
+      }
+      setSyncFeedback({
+        kind: 'success',
+        message:
+          (res.movedCount ?? 0) > 0
+            ? `ย้ายแถวตำแหน่งเข้าโรงเรียนปลายทางเรียบร้อยแล้ว ${formatNumber(res.movedCount ?? 0)} อัตรา`
+            : 'ข้อมูลปัจจุบันตรงกันแล้ว ไม่มีรายการค้างย้ายเพิ่มเติม',
+        focusSchoolCode,
+      });
+    } finally {
+      setSyncingPending(false);
+    }
+  }
 
   const groupTabCounts = useMemo(() => {
     const counts: Record<PositionCategoryGroup, number> = {
@@ -868,6 +998,7 @@ export function PositionNumbersView({
       return;
     }
     setQuickVacantSearch('');
+    setQuickVacantFilter('all');
     setQuickVacantError('');
     setQuickVacantRows(
       syncedMismatchSummary.missingSlots.map((slot) => ({
@@ -903,7 +1034,14 @@ export function PositionNumbersView({
         .filter(Boolean)
     );
     const payCountsInBatch = new Map<string, number>();
+    let activeCount = 0;
+    let skippedCount = 0;
     for (const row of quickVacantRows) {
+      if (skippedQuickVacantKeys.has(row.rowKey)) {
+        skippedCount += 1;
+        continue;
+      }
+      activeCount += 1;
       const cleanPay = row.directPayNo.trim().toLowerCase();
       if (cleanPay) {
         payCountsInBatch.set(cleanPay, (payCountsInBatch.get(cleanPay) ?? 0) + 1);
@@ -912,6 +1050,7 @@ export function PositionNumbersView({
     const conflicts = new Set<string>();
     let filledCount = 0;
     for (const row of quickVacantRows) {
+      if (skippedQuickVacantKeys.has(row.rowKey)) continue;
       const cleanPos = row.positionNo.trim();
       const cleanPay = row.directPayNo.trim();
       if (cleanPos || cleanPay) {
@@ -925,13 +1064,19 @@ export function PositionNumbersView({
       }
     }
     const q = quickVacantSearch.trim().toLowerCase();
+    const byTab = quickVacantRows.filter((row) => {
+      const isSkipped = skippedQuickVacantKeys.has(row.rowKey);
+      if (quickVacantFilter === 'active' && isSkipped) return false;
+      if (quickVacantFilter === 'skipped' && !isSkipped) return false;
+      return true;
+    });
     const visibleRows = q
-      ? quickVacantRows.filter((row) =>
+      ? byTab.filter((row) =>
           `${row.schoolName} ${row.schoolCode} ${row.district} ${row.note}`.toLowerCase().includes(q)
         )
-      : quickVacantRows;
-    return { conflicts, filledCount, visibleRows };
-  }, [quickVacantRows, positionNumbers, quickVacantSearch]);
+      : byTab;
+    return { conflicts, filledCount, activeCount, skippedCount, visibleRows };
+  }, [quickVacantRows, positionNumbers, quickVacantSearch, quickVacantFilter, skippedQuickVacantKeys]);
 
   function handleSaveQuickVacantBatch() {
     if (!isStaffAuthenticated) {
@@ -939,7 +1084,9 @@ export function PositionNumbersView({
       return;
     }
     const filled = quickVacantRows.filter(
-      (r) => r.positionNo.trim() !== '' || r.directPayNo.trim() !== ''
+      (r) =>
+        !skippedQuickVacantKeys.has(r.rowKey) &&
+        (r.positionNo.trim() !== '' || r.directPayNo.trim() !== '')
     );
     if (filled.length === 0) {
       setQuickVacantError('กรุณากรอกเลขที่ตำแหน่ง หรือเลขจ่ายตรง อย่างน้อย 1 แถว');
@@ -1107,16 +1254,25 @@ export function PositionNumbersView({
             <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]" aria-hidden="true" />
             <span>
               เชื่อมโยงยอดล่าสุดจาก <strong>ตารางอัตรากำลัง</strong> แล้ว ({formatNumber(syncedMismatchSummary.schoolsCount)} โรงเรียนที่มีการปรับตัวเลขจำลอง)
-              {syncedMismatchSummary.extraVacantUnregistered > 0 ? (
+              {syncedMismatchSummary.activeMissingCount > 0 ? (
                 <>
                   {' '}· มีตำแหน่งว่างปรับเพิ่มที่ยังไม่ลงทะเบียนเลขที่{' '}
                   <strong className="rounded bg-[#FDE68A] px-1.5 py-0.5 text-[#78350F]">
-                    {formatNumber(syncedMismatchSummary.extraVacantUnregistered)} อัตรา
+                    {formatNumber(syncedMismatchSummary.activeMissingCount)} อัตรา
                   </strong>
+                  {syncedMismatchSummary.skippedMissingCount > 0 && (
+                    <span className="ml-1.5 text-xs text-[#92400E]">
+                      (ข้ามไว้ {formatNumber(syncedMismatchSummary.skippedMissingCount)} อัตรา)
+                    </span>
+                  )}
                   <span className="ml-1.5 text-xs text-[#92400E] underline">
                     คลิกเพื่อกรอกเลขที่ตำแหน่งและเลขจ่ายตรง
                   </span>
                 </>
+              ) : syncedMismatchSummary.skippedMissingCount > 0 ? (
+                <span className="ml-1.5 text-xs text-[#92400E]">
+                  · ข้ามการกรอกไว้ {formatNumber(syncedMismatchSummary.skippedMissingCount)} อัตรา
+                </span>
               ) : null}
             </span>
           </div>
@@ -1128,11 +1284,17 @@ export function PositionNumbersView({
               <button
                 type="button"
                 onClick={openQuickVacantBatchModal}
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#B45309] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#92400E] whitespace-nowrap shrink-0"
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                  syncedMismatchSummary.activeMissingCount > 0
+                    ? 'bg-[#B45309] text-white hover:bg-[#92400E]'
+                    : 'border border-[#D97706] bg-white text-[#92400E] hover:bg-[#FEF3C7]'
+                }`}
               >
                 <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
-                  กรอกเลขที่ตำแหน่งทันที ({formatNumber(syncedMismatchSummary.extraVacantUnregistered)})
+                  {syncedMismatchSummary.activeMissingCount > 0
+                    ? `กรอกเลขที่ตำแหน่งทันที (${formatNumber(syncedMismatchSummary.activeMissingCount)})`
+                    : `ดูรายการที่ข้ามไว้ (${formatNumber(syncedMismatchSummary.skippedMissingCount)})`}
                 </span>
               </button>
             )}
@@ -1681,6 +1843,125 @@ export function PositionNumbersView({
             </div>
           )}
 
+          {/* Pending / Unmoved Internal Transfers Reconcile Banner */}
+          {(transferSyncStatus.readyToMove.length > 0 || syncFeedback) && (
+            <div
+              className={`rounded-lg border p-4 space-y-2.5 ${
+                transferSyncStatus.readyToMove.length > 0
+                  ? 'border-[#F59E0B] bg-[#FFFBEB]'
+                  : syncFeedback?.kind === 'error'
+                    ? 'border-[#FCA5A5] bg-[#FEF2F2]'
+                    : 'border-[#86EFAC] bg-[#F0FDF4]'
+              }`}
+            >
+              {transferSyncStatus.readyToMove.length > 0 && (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-[#92400E]">
+                        พบรายการตัดโอนเดิมที่ยังไม่ได้ย้ายแถวตำแหน่ง ({formatNumber(transferSyncStatus.readyToMove.length)} รายการ)
+                      </h3>
+                      <p className="text-xs text-[#B45309]">
+                        แถวตำแหน่งเลขที่ยังอยู่ที่โรงเรียนต้นทาง สามารถกดซิงค์เพื่อย้ายไปโรงเรียนปลายทางให้ตรงกันได้ทันที
+                      </p>
+                    </div>
+                    {onSyncPendingTransfers && (
+                      <button
+                        type="button"
+                        disabled={syncingPending || saving}
+                        onClick={() =>
+                          handleRunPendingSync(
+                            transferSyncStatus.readyToMove.map((e) => e.transfer.id),
+                            transferSyncStatus.readyToMove.length === 1
+                              ? transferSyncStatus.readyToMove[0].transfer.toSchoolCode
+                              : undefined
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-md bg-[#1E3A8A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap shrink-0"
+                      >
+                        <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {syncingPending
+                            ? 'กำลังย้ายตำแหน่ง...'
+                            : isStaffAuthenticated
+                              ? `ซิงค์ย้ายทั้งหมด (${formatNumber(transferSyncStatus.readyToMove.length)})`
+                              : 'เข้าสู่โหมดเจ้าหน้าที่เพื่อซิงค์'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="divide-y divide-[#FDE68A] rounded border border-[#FCD34D] bg-white">
+                    {transferSyncStatus.readyToMove.map(({ transfer: t, matchedIds }) => (
+                      <div
+                        key={`sync-ready-${t.id}`}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="font-semibold text-[#111827]">
+                            {t.fromSchoolName} → {t.toSchoolName}
+                            <span className="ml-2 font-mono-num text-[11px] font-medium text-[#B45309]">
+                              ({formatNumber(matchedIds.length)} อัตรา)
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#4B5563]">
+                            {t.positionNumbers && t.positionNumbers.length > 0 && (
+                              <span className="font-mono-num font-semibold text-[#111827]">
+                                เลขที่: {t.positionNumbers.join(', ')}
+                              </span>
+                            )}
+                            {t.directPayNumbers && t.directPayNumbers.length > 0 && (
+                              <span className="ml-1.5 font-mono-num text-[#6B7280]">
+                                (จ่ายตรง: {t.directPayNumbers.join(', ')})
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        {onSyncPendingTransfers && (
+                          <button
+                            type="button"
+                            disabled={syncingPending || saving}
+                            onClick={() => handleRunPendingSync([t.id], t.toSchoolCode)}
+                            className="rounded border border-[#1E3A8A] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-semibold text-[#1E3A8A] hover:bg-[#DBEAFE] disabled:opacity-50 whitespace-nowrap shrink-0"
+                          >
+                            ย้ายรายการนี้ →
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {syncFeedback && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span
+                    className={
+                      syncFeedback.kind === 'error'
+                        ? 'font-semibold text-[#B91C1C]'
+                        : 'font-semibold text-[#15803D]'
+                    }
+                  >
+                    {syncFeedback.message}
+                  </span>
+                  {syncFeedback.kind === 'success' && syncFeedback.focusSchoolCode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSchoolCode(syncFeedback.focusSchoolCode!);
+                        setPosStatusFilter('all');
+                        setPosSearch('');
+                        setSyncFeedback(null);
+                      }}
+                      className="font-semibold text-[#1E3A8A] hover:underline whitespace-nowrap shrink-0"
+                    >
+                      ไปดูที่โรงเรียนปลายทาง →
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Incoming Transfers Banner (linked from อัตรากำลังภาพรวม) */}
           {incomingTransfersForScope.length > 0 && (
             <div className="rounded-lg border border-[#A7F3D0] bg-[#ECFDF5]/60 p-4 space-y-2.5">
@@ -1702,36 +1983,54 @@ export function PositionNumbersView({
                 </button>
               </div>
               <div className="divide-y divide-[#D1FAE5] rounded border border-[#A7F3D0] bg-white">
-                {incomingTransfersForScope.map((t) => (
-                  <div key={`in-card-${t.id}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="font-medium text-[#111827]">
-                        <span className="font-semibold text-[#0F766E]">
-                          +{formatNumber(t.quantity)} {TRANSFER_POSITION_LABELS[t.positionType]}
-                        </span>
-                        {selectedSchoolCode === 'all' && (
-                          <span className="ml-1.5 text-[#1E3A8A]">→ {t.toSchoolName}</span>
-                        )}
-                        <span className="ml-1.5 text-[#4B5563]">← จาก {t.fromSchoolName}</span>
-                      </div>
-                      {(t.positionNumbers?.length || t.directPayNumbers?.length || t.note) && (
-                        <div className="text-[11px] text-[#4B5563]">
-                          {t.positionNumbers && t.positionNumbers.length > 0 && (
-                            <span className="font-mono-num font-semibold text-[#111827]">
-                              ตำแหน่งเลขที่: {t.positionNumbers.join(', ')}
+                {incomingTransfersForScope.map((t) => {
+                  const syncState = transferSyncById.get(t.id);
+                  return (
+                    <div key={`in-card-${t.id}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 font-medium text-[#111827]">
+                          <span className="font-semibold text-[#0F766E]">
+                            +{formatNumber(t.quantity)} {TRANSFER_POSITION_LABELS[t.positionType]}
+                          </span>
+                          {selectedSchoolCode === 'all' && (
+                            <span className="text-[#1E3A8A]">→ {t.toSchoolName}</span>
+                          )}
+                          <span className="text-[#4B5563]">← จาก {t.fromSchoolName}</span>
+                          {syncState === 'moved' && (
+                            <span className="rounded border border-[#86EFAC] bg-[#DCFCE7] px-1.5 py-0.5 text-[10px] font-semibold text-[#15803D]">
+                              ย้ายแถวแล้ว
                             </span>
                           )}
-                          {t.directPayNumbers && t.directPayNumbers.length > 0 && (
-                            <span className="ml-1.5 font-mono-num text-[#6B7280]">
-                              (จ่ายตรง: {t.directPayNumbers.join(', ')})
+                          {syncState === 'ready' && (
+                            <span className="rounded border border-[#FCD34D] bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-semibold text-[#92400E]">
+                              ค้างย้าย (อยู่ต้นทาง)
                             </span>
                           )}
-                          {t.note && <span className="ml-2">· {t.note}</span>}
+                          {syncState === 'needs_selection' && (
+                            <span className="rounded border border-[#CBD5E1] bg-[#F1F5F9] px-1.5 py-0.5 text-[10px] font-semibold text-[#475569]">
+                              ยังไม่ระบุเลขที่
+                            </span>
+                          )}
                         </div>
-                      )}
+                        {(t.positionNumbers?.length || t.directPayNumbers?.length || t.note) && (
+                          <div className="text-[11px] text-[#4B5563]">
+                            {t.positionNumbers && t.positionNumbers.length > 0 && (
+                              <span className="font-mono-num font-semibold text-[#111827]">
+                                ตำแหน่งเลขที่: {t.positionNumbers.join(', ')}
+                              </span>
+                            )}
+                            {t.directPayNumbers && t.directPayNumbers.length > 0 && (
+                              <span className="ml-1.5 font-mono-num text-[#6B7280]">
+                                (จ่ายตรง: {t.directPayNumbers.join(', ')})
+                              </span>
+                            )}
+                            {t.note && <span className="ml-2">· {t.note}</span>}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -2647,27 +2946,60 @@ export function PositionNumbersView({
 
             {/* Search & progress bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] bg-[#F9FAFB] px-5 py-3">
-              <div className="relative w-full max-w-sm">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]"
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  value={quickVacantSearch}
-                  onChange={(e) => setQuickVacantSearch(e.target.value)}
-                  placeholder="ค้นหาโรงเรียน / อำเภอ / หมายเหตุ..."
-                  className="h-9 w-full rounded-md border border-[#D1D5DB] bg-white pl-8 pr-3 text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
-                />
+              <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+                <div className="relative w-full sm:w-72">
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={quickVacantSearch}
+                    onChange={(e) => setQuickVacantSearch(e.target.value)}
+                    placeholder="ค้นหาโรงเรียน / อำเภอ / หมายเหตุ..."
+                    className="h-9 w-full rounded-md border border-[#D1D5DB] bg-white pl-8 pr-3 text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                  />
+                </div>
+                <div className="inline-flex items-center rounded-md border border-[#D1D5DB] bg-white p-0.5 text-xs">
+                  {(
+                    [
+                      { id: 'all', label: `ทั้งหมด (${formatNumber(quickVacantRows.length)})` },
+                      { id: 'active', label: `รอกรอก (${formatNumber(quickVacantMeta.activeCount)})` },
+                      { id: 'skipped', label: `ไม่กรอก (${formatNumber(quickVacantMeta.skippedCount)})` },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setQuickVacantFilter(opt.id)}
+                      className={`rounded px-2.5 py-1 font-medium whitespace-nowrap ${
+                        quickVacantFilter === opt.id
+                          ? 'bg-[#1E3A8A] text-white'
+                          : 'text-[#4B5563] hover:bg-[#F3F4F6]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="flex items-center gap-3 text-xs sm:text-sm text-[#374151] tabular-nums">
+              <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm text-[#374151] tabular-nums">
                 <span>
                   กรอกแล้ว{' '}
                   <strong className="rounded bg-[#FDE68A] px-1.5 py-0.5 font-bold text-[#78350F]">
                     {formatNumber(quickVacantMeta.filledCount)}
                   </strong>{' '}
-                  / {formatNumber(quickVacantRows.length)} แถว
+                  / {formatNumber(quickVacantMeta.activeCount)} แถว
                 </span>
+                {quickVacantMeta.skippedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={restoreAllSkippedQuickVacantRows}
+                    className="text-xs font-medium text-[#1E3A8A] hover:underline whitespace-nowrap"
+                  >
+                    คืนค่าที่ข้ามไว้ทั้งหมด ({formatNumber(quickVacantMeta.skippedCount)})
+                  </button>
+                )}
                 {quickVacantMeta.conflicts.size > 0 && (
                   <span className="font-semibold text-[#B91C1C]">
                     เลขที่จ่ายตรงซ้ำ {formatNumber(quickVacantMeta.conflicts.size)} แถว
@@ -2691,40 +3023,46 @@ export function PositionNumbersView({
                     <th className="min-w-[200px] border-b border-[#E5E7EB] px-3 py-2.5">
                       โรงเรียน / อำเภอ
                     </th>
-                    <th className="w-32 border-b border-[#E5E7EB] px-3 py-2.5">ตำแหน่ง</th>
-                    <th className="min-w-[160px] border-b border-[#E5E7EB] px-3 py-2.5">
+                    <th className="w-28 border-b border-[#E5E7EB] px-3 py-2.5">ตำแหน่ง</th>
+                    <th className="min-w-[155px] border-b border-[#E5E7EB] px-3 py-2.5">
                       เลขที่ตำแหน่ง (จ.18)
                     </th>
-                    <th className="min-w-[155px] border-b border-[#E5E7EB] px-3 py-2.5">
+                    <th className="min-w-[150px] border-b border-[#E5E7EB] px-3 py-2.5">
                       เลขจ่ายตรง (7 หลัก)
                     </th>
-                    <th className="min-w-[240px] border-b border-[#E5E7EB] px-3 py-2.5">
+                    <th className="min-w-[220px] border-b border-[#E5E7EB] px-3 py-2.5">
                       หมายเหตุ (ดึงจากตารางอัตรากำลัง)
+                    </th>
+                    <th className="w-28 border-b border-[#E5E7EB] px-3 py-2.5 text-center whitespace-nowrap">
+                      จัดการ
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E5E7EB]">
                   {quickVacantMeta.visibleRows.map((row, idx) => {
-                    const isConflict = quickVacantMeta.conflicts.has(row.rowKey);
-                    const hasValue = Boolean(row.positionNo.trim() || row.directPayNo.trim());
+                    const isSkipped = skippedQuickVacantKeys.has(row.rowKey);
+                    const isConflict = !isSkipped && quickVacantMeta.conflicts.has(row.rowKey);
+                    const hasValue = !isSkipped && Boolean(row.positionNo.trim() || row.directPayNo.trim());
                     return (
                       <tr
                         key={row.rowKey}
                         className={
-                          isConflict
-                            ? 'bg-[#FEF2F2]'
-                            : hasValue
-                              ? 'bg-[#FEF3C7]/45'
-                              : idx % 2 === 1
-                                ? 'bg-[#F9FAFB]/70'
-                                : 'bg-white'
+                          isSkipped
+                            ? 'bg-[#F3F4F6]/85 text-[#6B7280]'
+                            : isConflict
+                              ? 'bg-[#FEF2F2]'
+                              : hasValue
+                                ? 'bg-[#FEF3C7]/45'
+                                : idx % 2 === 1
+                                  ? 'bg-[#F9FAFB]/70'
+                                  : 'bg-white'
                         }
                       >
                         <td className="px-3 py-2 text-center font-mono-num text-xs text-[#6B7280] tabular-nums">
                           {idx + 1}
                         </td>
                         <td className="px-3 py-2">
-                          <div className="font-medium text-[#111827]">
+                          <div className={`font-medium ${isSkipped ? 'line-through text-[#6B7280]' : 'text-[#111827]'}`}>
                             {row.schoolName}
                             {row.totalSlots > 1 && (
                               <span className="ml-1.5 rounded bg-[#FDE68A] px-1.5 py-0.5 text-[10px] font-bold text-[#78350F]">
@@ -2737,13 +3075,20 @@ export function PositionNumbersView({
                           </div>
                         </td>
                         <td className="px-3 py-2 whitespace-nowrap">
-                          <span className="rounded bg-[#FEF3C7] border border-[#FCD34D] px-2 py-0.5 text-xs font-semibold text-[#92400E]">
-                            ครู (ว่าง)
-                          </span>
+                          {isSkipped ? (
+                            <span className="rounded bg-[#E5E7EB] border border-[#D1D5DB] px-2 py-0.5 text-xs font-semibold text-[#4B5563]">
+                              ไม่กรอก
+                            </span>
+                          ) : (
+                            <span className="rounded bg-[#FEF3C7] border border-[#FCD34D] px-2 py-0.5 text-xs font-semibold text-[#92400E]">
+                              ครู (ว่าง)
+                            </span>
+                          )}
                         </td>
                         <td className="px-3 py-2">
                           <input
                             type="text"
+                            disabled={isSkipped}
                             value={row.positionNo}
                             onChange={(e) =>
                               updateQuickVacantRow(row.rowKey, 'positionNo', e.target.value)
@@ -2752,19 +3097,25 @@ export function PositionNumbersView({
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
                                 e.preventDefault();
-                                const nextEl = document.querySelector<HTMLInputElement>(
-                                  `input[data-quick-pos-idx="${idx + 1}"]`
-                                );
-                                nextEl?.focus();
+                                for (let next = idx + 1; next < quickVacantMeta.visibleRows.length; next += 1) {
+                                  const nextEl = document.querySelector<HTMLInputElement>(
+                                    `input[data-quick-pos-idx="${next}"]:not(:disabled)`
+                                  );
+                                  if (nextEl) {
+                                    nextEl.focus();
+                                    break;
+                                  }
+                                }
                               }
                             }}
-                            placeholder="เช่น 123456"
-                            className="h-9 w-full rounded-md border border-[#D1D5DB] bg-white px-2.5 font-mono-num text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                            placeholder={isSkipped ? 'ข้ามการกรอก' : 'เช่น 123456'}
+                            className="h-9 w-full rounded-md border border-[#D1D5DB] bg-white px-2.5 font-mono-num text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none disabled:bg-[#F3F4F6] disabled:text-[#9CA3AF]"
                           />
                         </td>
                         <td className="px-3 py-2">
                           <input
                             type="text"
+                            disabled={isSkipped}
                             value={row.directPayNo}
                             onChange={(e) =>
                               updateQuickVacantRow(row.rowKey, 'directPayNo', e.target.value)
@@ -2772,14 +3123,19 @@ export function PositionNumbersView({
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
                                 e.preventDefault();
-                                const nextEl = document.querySelector<HTMLInputElement>(
-                                  `input[data-quick-pos-idx="${idx + 1}"]`
-                                );
-                                nextEl?.focus();
+                                for (let next = idx + 1; next < quickVacantMeta.visibleRows.length; next += 1) {
+                                  const nextEl = document.querySelector<HTMLInputElement>(
+                                    `input[data-quick-pos-idx="${next}"]:not(:disabled)`
+                                  );
+                                  if (nextEl) {
+                                    nextEl.focus();
+                                    break;
+                                  }
+                                }
                               }
                             }}
-                            placeholder="เช่น 1234567"
-                            className={`h-9 w-full rounded-md border px-2.5 font-mono-num text-xs sm:text-sm text-[#111827] focus:outline-none ${
+                            placeholder={isSkipped ? 'ข้ามการกรอก' : 'เช่น 1234567'}
+                            className={`h-9 w-full rounded-md border px-2.5 font-mono-num text-xs sm:text-sm text-[#111827] focus:outline-none disabled:bg-[#F3F4F6] disabled:text-[#9CA3AF] ${
                               isConflict
                                 ? 'border-[#DC2626] bg-white focus:border-[#B91C1C]'
                                 : 'border-[#D1D5DB] bg-white focus:border-[#1E3A8A]'
@@ -2794,21 +3150,39 @@ export function PositionNumbersView({
                         <td className="px-3 py-2">
                           <input
                             type="text"
+                            disabled={isSkipped}
                             value={row.note}
                             onChange={(e) =>
                               updateQuickVacantRow(row.rowKey, 'note', e.target.value)
                             }
                             placeholder="หมายเหตุ (ดึงจากตารางอัตโนมัติ)"
-                            className="h-9 w-full rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm text-[#374151] focus:border-[#1E3A8A] focus:outline-none"
+                            className="h-9 w-full rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs sm:text-sm text-[#374151] focus:border-[#1E3A8A] focus:outline-none disabled:bg-[#F3F4F6] disabled:text-[#9CA3AF]"
                           />
+                        </td>
+                        <td className="px-3 py-2 text-center whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => toggleSkipQuickVacantRow(row.rowKey)}
+                            className={`inline-flex h-8 items-center justify-center rounded-md border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                              isSkipped
+                                ? 'border-[#93C5FD] bg-[#EFF6FF] text-[#1E3A8A] hover:bg-[#DBEAFE]'
+                                : 'border-[#D1D5DB] bg-white text-[#4B5563] hover:border-[#9CA3AF] hover:bg-[#F3F4F6] hover:text-[#111827]'
+                            }`}
+                          >
+                            {isSkipped ? 'กรอกใหม่' : 'ไม่กรอก'}
+                          </button>
                         </td>
                       </tr>
                     );
                   })}
                   {quickVacantMeta.visibleRows.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="px-4 py-8 text-center text-sm text-[#6B7280]">
-                        ไม่พบโรงเรียนที่ตรงกับคำค้นหา
+                      <td colSpan={7} className="px-4 py-8 text-center text-sm text-[#6B7280]">
+                        {quickVacantFilter === 'skipped'
+                          ? 'ยังไม่มีแถวที่เลือก "ไม่กรอก"'
+                          : quickVacantFilter === 'active'
+                            ? 'ไม่มีแถวที่รอกรอกเหลืออยู่แล้ว'
+                            : 'ไม่พบโรงเรียนที่ตรงกับคำค้นหา'}
                       </td>
                     </tr>
                   )}
@@ -2819,7 +3193,7 @@ export function PositionNumbersView({
             {/* Footer */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E7EB] bg-white px-5 py-3.5">
               <div className="text-xs text-[#6B7280]">
-                กด <kbd className="rounded border border-[#D1D5DB] bg-[#F3F4F6] px-1.5 py-0.5 text-[11px] font-medium">Enter</kbd> เพื่อเลื่อนลงแถวถัดไปได้ทันที · แถวที่เว้นว่างไว้จะไม่ถูกบันทึก
+                กด <kbd className="rounded border border-[#D1D5DB] bg-[#F3F4F6] px-1.5 py-0.5 text-[11px] font-medium">Enter</kbd> เพื่อเลื่อนลงแถวถัดไป · กด <strong>ไม่กรอก</strong> เพื่อข้ามและซ่อนจากยอดแจ้งเตือน (กด <strong>กรอกใหม่</strong> คืนได้ตลอด)
               </div>
               <div className="flex items-center gap-2">
                 <button
