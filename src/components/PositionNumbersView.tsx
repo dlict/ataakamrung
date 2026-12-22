@@ -186,6 +186,7 @@ export function PositionNumbersView({
     majorSubject: string;
     note: string;
   } | null>(null);
+  const [editError, setEditError] = useState('');
 
   // Two-step delete confirm
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -580,19 +581,20 @@ export function PositionNumbersView({
       setAddError('กรุณาระบุตำแหน่งเลขที่');
       return;
     }
-    const duplicate = positionNumbers.some(
-      (p) =>
-        (trimmedPayNo && p.directPayNo && p.directPayNo.trim() === trimmedPayNo) ||
-        (p.schoolCode === targetCode &&
-          p.positionNo.trim().toLowerCase() === trimmedPosNo.toLowerCase())
-    );
-    if (duplicate) {
-      setAddError(`ตำแหน่งเลขที่ "${trimmedPosNo}" หรือเลขที่จ่ายตรง "${trimmedPayNo}" มีอยู่แล้วใน${targetName}`);
+    const duplicatePay = trimmedPayNo
+      ? positionNumbers.find(
+          (p) => (p.directPayNo ?? '').trim().toLowerCase() === trimmedPayNo.toLowerCase()
+        )
+      : undefined;
+    if (duplicatePay) {
+      setAddError(
+        `เลขที่จ่ายตรง "${trimmedPayNo}" ซ้ำกับรายการที่มีอยู่แล้วใน${duplicatePay.schoolName} (ตำแหน่งเลขที่ ${duplicatePay.positionNo})`
+      );
       return;
     }
 
     const newItem: SchoolPositionItem = {
-      id: trimmedPayNo ? `pay-${trimmedPayNo}` : makeUuid(),
+      id: makeUuid(),
       schoolCode: targetCode,
       schoolName: targetName,
       unitType: isDistrict ? 'district_office' : 'school',
@@ -662,6 +664,7 @@ export function PositionNumbersView({
       return;
     }
     setEditingId(item.id);
+    setEditError('');
     setEditDraft({
       directPayNo: item.directPayNo ?? '',
       positionNo: item.positionNo,
@@ -681,11 +684,28 @@ export function PositionNumbersView({
     }
     if (!editDraft) return;
     const trimmedPosNo = editDraft.positionNo.trim();
-    if (!trimmedPosNo) return;
+    const trimmedPayNo = editDraft.directPayNo.trim();
+    if (!trimmedPosNo) {
+      setEditError('กรุณาระบุตำแหน่งเลขที่');
+      return;
+    }
+    if (trimmedPayNo) {
+      const duplicatePay = positionNumbers.find(
+        (x) =>
+          x.id !== original.id &&
+          (x.directPayNo ?? '').trim().toLowerCase() === trimmedPayNo.toLowerCase()
+      );
+      if (duplicatePay) {
+        setEditError(
+          `เลขที่จ่ายตรง "${trimmedPayNo}" ซ้ำกับ${duplicatePay.schoolName} (ตำแหน่งเลขที่ ${duplicatePay.positionNo})`
+        );
+        return;
+      }
+    }
 
     const updatedItem: SchoolPositionItem = {
       ...original,
-      directPayNo: editDraft.directPayNo.trim(),
+      directPayNo: trimmedPayNo,
       positionNo: trimmedPosNo,
       category: editDraft.category,
       status: editDraft.status,
@@ -709,6 +729,7 @@ export function PositionNumbersView({
     );
     setEditingId(null);
     setEditDraft(null);
+    setEditError('');
   }
 
   function handleDeletePosition(item: SchoolPositionItem) {
@@ -844,12 +865,16 @@ export function PositionNumbersView({
   }
 
   const quickVacantMeta = useMemo(() => {
-    const existingSet = new Set(positionNumbers.map((p) => p.positionNo.trim().toLowerCase()));
-    const countsInBatch = new Map<string, number>();
+    const existingPaySet = new Set(
+      positionNumbers
+        .map((p) => (p.directPayNo ?? '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const payCountsInBatch = new Map<string, number>();
     for (const row of quickVacantRows) {
-      const cleanPos = row.positionNo.trim().toLowerCase();
-      if (cleanPos) {
-        countsInBatch.set(cleanPos, (countsInBatch.get(cleanPos) ?? 0) + 1);
+      const cleanPay = row.directPayNo.trim().toLowerCase();
+      if (cleanPay) {
+        payCountsInBatch.set(cleanPay, (payCountsInBatch.get(cleanPay) ?? 0) + 1);
       }
     }
     const conflicts = new Set<string>();
@@ -860,9 +885,9 @@ export function PositionNumbersView({
       if (cleanPos || cleanPay) {
         filledCount += 1;
       }
-      if (cleanPos) {
-        const lower = cleanPos.toLowerCase();
-        if (existingSet.has(lower) || (countsInBatch.get(lower) ?? 0) > 1) {
+      if (cleanPay) {
+        const lowerPay = cleanPay.toLowerCase();
+        if (existingPaySet.has(lowerPay) || (payCountsInBatch.get(lowerPay) ?? 0) > 1) {
           conflicts.add(row.rowKey);
         }
       }
@@ -897,7 +922,7 @@ export function PositionNumbersView({
     }
     if (quickVacantMeta.conflicts.size > 0) {
       setQuickVacantError(
-        `พบเลขที่ตำแหน่งซ้ำกับที่มีอยู่แล้วหรือซ้ำกันในรายการ (${quickVacantMeta.conflicts.size} แถว)`
+        `พบเลขที่จ่ายตรงซ้ำกับที่มีอยู่แล้วหรือซ้ำกันในรายการ (${quickVacantMeta.conflicts.size} แถว)`
       );
       return;
     }
@@ -1831,12 +1856,16 @@ export function PositionNumbersView({
                                 type="text"
                                 autoFocus
                                 value={editDraft.positionNo}
-                                onChange={(e) =>
-                                  setEditDraft({ ...editDraft, positionNo: e.target.value })
-                                }
+                                onChange={(e) => {
+                                  setEditError('');
+                                  setEditDraft({ ...editDraft, positionNo: e.target.value });
+                                }}
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter') saveInlineEdit(item);
-                                  else if (e.key === 'Escape') setEditingId(null);
+                                  else if (e.key === 'Escape') {
+                                    setEditingId(null);
+                                    setEditError('');
+                                  }
                                 }}
                                 placeholder="ตำแหน่งเลขที่ จ.18"
                                 className="h-7 w-32 rounded border border-[#1E3A8A] bg-white px-2 font-mono-num text-xs text-[#111827] focus:outline-none"
@@ -1844,12 +1873,27 @@ export function PositionNumbersView({
                               <input
                                 type="text"
                                 value={editDraft.directPayNo}
-                                onChange={(e) =>
-                                  setEditDraft({ ...editDraft, directPayNo: e.target.value })
-                                }
+                                onChange={(e) => {
+                                  setEditError('');
+                                  setEditDraft({ ...editDraft, directPayNo: e.target.value });
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') saveInlineEdit(item);
+                                  else if (e.key === 'Escape') {
+                                    setEditingId(null);
+                                    setEditError('');
+                                  }
+                                }}
                                 placeholder="จ่ายตรง 7 หลัก"
-                                className="h-7 w-32 rounded border border-[#D1D5DB] bg-white px-2 font-mono-num text-[11px] text-[#374151] focus:outline-none"
+                                className={`h-7 w-32 rounded border bg-white px-2 font-mono-num text-[11px] text-[#374151] focus:outline-none ${
+                                  editError ? 'border-[#DC2626]' : 'border-[#D1D5DB]'
+                                }`}
                               />
+                              {editError && (
+                                <div className="max-w-[180px] text-[10px] leading-tight font-medium text-[#B91C1C]">
+                                  {editError}
+                                </div>
+                              )}
                             </td>
                             <td className="px-2 py-2">
                               <select
@@ -1950,6 +1994,7 @@ export function PositionNumbersView({
                                   onClick={() => {
                                     setEditingId(null);
                                     setEditDraft(null);
+                                    setEditError('');
                                   }}
                                   aria-label="ยกเลิก"
                                   className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D1D5DB] bg-white text-[#4B5563] hover:bg-[#F3F4F6]"
@@ -2574,7 +2619,7 @@ export function PositionNumbersView({
                 </span>
                 {quickVacantMeta.conflicts.size > 0 && (
                   <span className="font-semibold text-[#B91C1C]">
-                    เลขที่ซ้ำ {formatNumber(quickVacantMeta.conflicts.size)} แถว
+                    เลขที่จ่ายตรงซ้ำ {formatNumber(quickVacantMeta.conflicts.size)} แถว
                   </span>
                 )}
               </div>
@@ -2663,17 +2708,8 @@ export function PositionNumbersView({
                               }
                             }}
                             placeholder="เช่น 123456"
-                            className={`h-9 w-full rounded-md border px-2.5 font-mono-num text-xs sm:text-sm text-[#111827] focus:outline-none ${
-                              isConflict
-                                ? 'border-[#DC2626] bg-white focus:border-[#B91C1C]'
-                                : 'border-[#D1D5DB] bg-white focus:border-[#1E3A8A]'
-                            }`}
+                            className="h-9 w-full rounded-md border border-[#D1D5DB] bg-white px-2.5 font-mono-num text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
                           />
-                          {isConflict && (
-                            <div className="mt-0.5 text-[11px] font-medium text-[#B91C1C]">
-                              เลขที่ตำแหน่งซ้ำ
-                            </div>
-                          )}
                         </td>
                         <td className="px-3 py-2">
                           <input
@@ -2692,8 +2728,17 @@ export function PositionNumbersView({
                               }
                             }}
                             placeholder="เช่น 1234567"
-                            className="h-9 w-full rounded-md border border-[#D1D5DB] bg-white px-2.5 font-mono-num text-xs sm:text-sm text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                            className={`h-9 w-full rounded-md border px-2.5 font-mono-num text-xs sm:text-sm text-[#111827] focus:outline-none ${
+                              isConflict
+                                ? 'border-[#DC2626] bg-white focus:border-[#B91C1C]'
+                                : 'border-[#D1D5DB] bg-white focus:border-[#1E3A8A]'
+                            }`}
                           />
+                          {isConflict && (
+                            <div className="mt-0.5 text-[11px] font-medium text-[#B91C1C]">
+                              เลขที่จ่ายตรงซ้ำ
+                            </div>
+                          )}
                         </td>
                         <td className="px-3 py-2">
                           <input

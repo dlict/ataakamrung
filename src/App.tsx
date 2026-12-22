@@ -510,19 +510,21 @@ export default function App() {
     };
 
     const meta = mapTypeToRegistry(payload.positionType);
-    const existingSet = new Set(
+    const existingPayNoSet = new Set(
       positionNumbers
-        .filter((p) => p.schoolCode === payload.schoolCode)
-        .map((p) => p.positionNo.trim())
+        .map((p) => (p.directPayNo ?? '').trim().toLowerCase())
+        .filter(Boolean)
     );
     const nowIso = new Date().toISOString();
     const newItems: SchoolPositionItem[] = [];
 
     payload.positionNumbers.forEach((rawNo, idx) => {
       const cleanNo = rawNo.trim();
-      if (!cleanNo || existingSet.has(cleanNo)) return;
-      existingSet.add(cleanNo);
+      if (!cleanNo) return;
       const directPayNo = (payload.directPayNumbers[idx] ?? '').trim();
+      const lowerPay = directPayNo.toLowerCase();
+      if (lowerPay && existingPayNoSet.has(lowerPay)) return;
+      if (lowerPay) existingPayNoSet.add(lowerPay);
       const id =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()

@@ -383,20 +383,35 @@ export function parsePayrollPositionNumbersCsv(
     }
 
     const effectivePositionNo = positionNo || directPayNo;
-    const dedupKey = directPayNo
-      ? `pay::${directPayNo}`
-      : `pos::${currentUnit.schoolCode}::${effectivePositionNo.toLowerCase()}`;
-    if (seenKeys.has(dedupKey)) continue;
-    seenKeys.add(dedupKey);
+    if (directPayNo) {
+      const dedupKey = `pay::${directPayNo.toLowerCase()}`;
+      if (seenKeys.has(dedupKey)) continue;
+      seenKeys.add(dedupKey);
+    }
 
     const rankParts: string[] = [];
     if (rankCol) rankParts.push(rankCol);
     if (witthayathana && witthayathana !== rankCol) rankParts.push(witthayathana);
     const academicRank = rankParts.join(' · ');
 
-    const id = directPayNo
-      ? `pay-${directPayNo}`
-      : `pos-${currentUnit.schoolCode}-${effectivePositionNo}`.slice(0, 64);
+    let id: string;
+    if (directPayNo) {
+      id = `pay-${directPayNo}`;
+    } else {
+      const basePosKey = `pos::${currentUnit.schoolCode}::${effectivePositionNo.toLowerCase()}`;
+      let occ = 1;
+      let candidateKey = `${basePosKey}#${occ}`;
+      while (seenKeys.has(candidateKey)) {
+        occ += 1;
+        candidateKey = `${basePosKey}#${occ}`;
+      }
+      seenKeys.add(candidateKey);
+      id = (
+        occ === 1
+          ? `pos-${currentUnit.schoolCode}-${effectivePositionNo}`
+          : `pos-${currentUnit.schoolCode}-${effectivePositionNo}-${occ}`
+      ).slice(0, 64);
+    }
 
     if (status === 'vacant') vacantCount += 1;
     else occupiedCount += 1;

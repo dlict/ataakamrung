@@ -1133,9 +1133,16 @@ function sanitizePositionNumbers(
         : 'school';
     const directPayNo = sanitizeText(obj.directPayNo ?? obj.direct_pay_no, 32);
     const positionNo = sanitizeText(obj.positionNo ?? obj.position_no, 80);
-    const id =
+    let id =
       sanitizeText(obj.id, 64) ||
       (directPayNo ? `pay-${directPayNo}` : schoolCode && positionNo ? `pos-${schoolCode}-${positionNo}` : '');
+    if (!sanitizeText(obj.id, 64) && !directPayNo && id && seenIds.has(id)) {
+      let occ = 2;
+      while (seenIds.has(`${id}-${occ}`.slice(0, 64))) {
+        occ += 1;
+      }
+      id = `${id}-${occ}`.slice(0, 64);
+    }
     const catRaw = sanitizeText(obj.category, 32);
     const category = ALLOWED_POSITION_CATEGORIES.has(catRaw)
       ? (catRaw as SanitizedPositionNumberItem['category'])
@@ -3165,6 +3172,18 @@ export function createApiApp(): Express {
 
       const body = (req.body ?? {}) as Record<string, unknown>;
       const items = sanitizePositionNumbers(body.items);
+      const seenPayNos = new Set<string>();
+      for (const item of items) {
+        const payKey = (item.directPayNo || '').trim().toLowerCase();
+        if (!payKey) continue;
+        if (seenPayNos.has(payKey)) {
+          res.status(400).json({
+            error: `ไม่สามารถบันทึกได้: พบเลขที่จ่ายตรงซ้ำ (${item.directPayNo})`,
+          });
+          return;
+        }
+        seenPayNos.add(payKey);
+      }
       const updatedAt = new Date().toISOString();
       const client = getSupabaseClient()!;
 
@@ -3219,15 +3238,15 @@ export function createApiApp(): Express {
         return;
       }
 
-      // Deduplicate incoming rows by directPayNo (if present) else schoolCode::positionNo
+      // Deduplicate incoming rows ONLY by non-empty directPayNo (positionNo may repeat)
       const dedupedIncoming: SanitizedPositionNumberItem[] = [];
-      const seenIncomingKeys = new Set<string>();
+      const seenIncomingPayNos = new Set<string>();
       for (const item of incoming) {
-        const key = item.directPayNo
-          ? `pay::${item.directPayNo}`
-          : `pos::${item.schoolCode}::${item.positionNo.toLowerCase()}`;
-        if (seenIncomingKeys.has(key)) continue;
-        seenIncomingKeys.add(key);
+        const payKey = (item.directPayNo || '').trim().toLowerCase();
+        if (payKey) {
+          if (seenIncomingPayNos.has(payKey)) continue;
+          seenIncomingPayNos.add(payKey);
+        }
         dedupedIncoming.push(item);
       }
 
@@ -3251,34 +3270,55 @@ export function createApiApp(): Express {
         const kept = currentItems.filter((x) => !importedUnits.has(x.schoolCode));
         finalItems = [...kept, ...dedupedIncoming];
       } else {
+        const makeMergeKeyCounter = () => {
+          const posOcc = new Map<string, number>();
+          return (item: SanitizedPositionNumberItem): string => {
+            const payKey = (item.directPayNo || '').trim().toLowerCase();
+            if (payKey) return `pay::${payKey}`;
+            const base = `pos::${item.schoolCode}::${item.positionNo.toLowerCase()}`;
+            const occ = (posOcc.get(base) ?? 0) + 1;
+            posOcc.set(base, occ);
+            return `${base}#${occ}`;
+          };
+        };
+
+        const incomingKeyOf = makeMergeKeyCounter();
         const incomingByKey = new Map<string, SanitizedPositionNumberItem>();
         for (const item of dedupedIncoming) {
-          const key = item.directPayNo
-            ? `pay::${item.directPayNo}`
-            : `pos::${item.schoolCode}::${item.positionNo.toLowerCase()}`;
-          incomingByKey.set(key, item);
+          incomingByKey.set(incomingKeyOf(item), item);
         }
+
+        const existingKeyOf = makeMergeKeyCounter();
         const merged: SanitizedPositionNumberItem[] = [];
         const matchedKeys = new Set<string>();
+        const usedPayNos = new Set<string>();
         for (const existing of currentItems) {
-          const key = existing.directPayNo
-            ? `pay::${existing.directPayNo}`
-            : `pos::${existing.schoolCode}::${existing.positionNo.toLowerCase()}`;
+          const key = existingKeyOf(existing);
           const replacement = incomingByKey.get(key);
           if (replacement) {
             matchedKeys.add(key);
-            merged.push({
+            const nextItem = {
               ...replacement,
               id: existing.id,
               note: existing.note,
               majorSubject: existing.majorSubject,
-            });
+            };
+            const pKey = (nextItem.directPayNo || '').trim().toLowerCase();
+            if (pKey) usedPayNos.add(pKey);
+            merged.push(nextItem);
           } else {
+            const pKey = (existing.directPayNo || '').trim().toLowerCase();
+            if (pKey) usedPayNos.add(pKey);
             merged.push(existing);
           }
         }
         for (const [key, item] of incomingByKey.entries()) {
-          if (!matchedKeys.has(key)) merged.push(item);
+          if (!matchedKeys.has(key)) {
+            const pKey = (item.directPayNo || '').trim().toLowerCase();
+            if (pKey && usedPayNos.has(pKey)) continue;
+            if (pKey) usedPayNos.add(pKey);
+            merged.push(item);
+          }
         }
         finalItems = merged;
       }
