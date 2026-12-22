@@ -247,49 +247,71 @@ export default function App() {
     };
   }, [selectedPeriodId]);
 
-  // Keep periodTransfers, periodSimOverrides & periodSchoolNotes synced for the active period across tabs
-  useEffect(() => {
-    if (!selectedPeriodId) {
+  // Keep periodTransfers, periodSimOverrides & periodSchoolNotes synced in real time for the active period
+  const refreshOverallState = useCallback(async (periodId: string) => {
+    if (!periodId) {
       setPeriodTransfers([]);
       setPeriodSimOverrides({});
       setPeriodSchoolNotes({});
       return;
     }
-    let active = true;
-    fetch(`/api/overall-state/${encodeURIComponent(selectedPeriodId)}`)
-      .then((res) =>
-        res.ok
-          ? parseJsonResponse<{
-              sim_overrides?: Record<string, OverallSimulationOverride>;
-              ui_settings?: {
-                transfers?: PositionTransfer[];
-                schoolNotes?: Record<string, string>;
-              };
-            }>(res)
-          : null
-      )
-      .then((data) => {
-        if (!active || !data) return;
-        const list = data.ui_settings?.transfers;
-        setPeriodTransfers(Array.isArray(list) ? list : []);
-        const overrides = data.sim_overrides;
-        setPeriodSimOverrides(
-          overrides && typeof overrides === 'object' && !Array.isArray(overrides)
-            ? overrides
-            : {}
-        );
-        const notes = data.ui_settings?.schoolNotes;
-        setPeriodSchoolNotes(
-          notes && typeof notes === 'object' && !Array.isArray(notes) ? notes : {}
-        );
-      })
-      .catch(() => {
-        // Non-fatal
-      });
-    return () => {
-      active = false;
+    try {
+      const res = await fetch(`/api/overall-state/${encodeURIComponent(periodId)}`);
+      if (!res.ok) return;
+      const data = await parseJsonResponse<{
+        sim_overrides?: Record<string, OverallSimulationOverride>;
+        ui_settings?: {
+          transfers?: PositionTransfer[];
+          schoolNotes?: Record<string, string>;
+        };
+      }>(res);
+      const list = data.ui_settings?.transfers;
+      setPeriodTransfers(Array.isArray(list) ? list : []);
+      const overrides = data.sim_overrides;
+      setPeriodSimOverrides(
+        overrides && typeof overrides === 'object' && !Array.isArray(overrides)
+          ? overrides
+          : {}
+      );
+      const notes = data.ui_settings?.schoolNotes;
+      setPeriodSchoolNotes(
+        notes && typeof notes === 'object' && !Array.isArray(notes) ? notes : {}
+      );
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshOverallState(selectedPeriodId);
+  }, [selectedPeriodId, refreshOverallState]);
+
+  useEffect(() => {
+    if (!selectedPeriodId) return;
+    if (activeTab !== 'workload' && activeTab !== 'position-numbers') return;
+
+    refreshOverallState(selectedPeriodId);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        refreshOverallState(selectedPeriodId);
+      }
     };
-  }, [selectedPeriodId]);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshOverallState(selectedPeriodId);
+      }
+    }, 10000);
+
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.clearInterval(intervalId);
+    };
+  }, [activeTab, selectedPeriodId, refreshOverallState]);
 
   const computedSchoolsForTransfers = useMemo(() => {
     const adjMap = buildTransferAdjustmentsMap(periodTransfers);
@@ -1187,6 +1209,8 @@ export default function App() {
                   onOpenSetup={() => setIsSetupOpen(true)}
                   isStaffAuthenticated={isStaffAuthenticated}
                   onRequireStaffAuth={() => setIsStaffAuthOpen(true)}
+                  transfers={periodTransfers}
+                  simOverrides={periodSimOverrides}
                 />
               </div>
             )}

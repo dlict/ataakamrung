@@ -534,7 +534,7 @@ async function checkSupabaseStatus(): Promise<SupabaseStatus> {
       configured: true,
       tablesReady: false,
       mode: 'preview',
-      message: `Project ID ใน SUPABASE_URL (${cfg.urlProjectRef}) ไม่ตรงกับคีย์ (${cfg.jwtRef}) กรุณาตรวจสอบว่าทั้งสองค่ามาจากโปรเจกต์เดียวกัน`,
+      message: 'Project ID ใน SUPABASE_URL ไม่ตรงกับคีย์ กรุณาตรวจสอบว่าทั้งสองค่ามาจากโปรเจกต์เดียวกัน',
       diagnostic: {
         urlValid: cfg.urlValid,
         urlNote: cfg.urlNote,
@@ -675,9 +675,7 @@ async function checkSupabaseStatus(): Promise<SupabaseStatus> {
       configured: true,
       tablesReady: false,
       mode: 'preview',
-      message: `ไม่สามารถเชื่อมต่อไปยัง SUPABASE_URL ได้: ${
-        err instanceof Error ? err.message : 'Network error'
-      }`,
+      message: safeErrorMessage(err, 'ไม่สามารถเชื่อมต่อไปยังฐานข้อมูล Supabase ได้'),
       diagnostic: {
         urlValid: cfg.urlValid,
         urlNote: cfg.urlNote,
@@ -1346,14 +1344,49 @@ async function savePositionItemsToSupabase(
   };
 }
 
+function safeErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error) {
+    console.error(`[API Error] ${fallback}:`, err.message);
+  } else if (err) {
+    console.error(`[API Error] ${fallback}:`, String(err));
+  }
+  return fallback;
+}
+
+const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeJsonValue(value: unknown, depth = 0): unknown {
+  if (depth > 8) return null;
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  if (typeof value === 'string') return value.slice(0, 2000);
+  if (Array.isArray(value)) {
+    return value.slice(0, 500).map((item) => sanitizeJsonValue(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    const entries = Object.entries(value as Record<string, unknown>).slice(0, 500);
+    for (const [k, v] of entries) {
+      if (FORBIDDEN_JSON_KEYS.has(k)) continue;
+      if (k.length > 128) continue;
+      out[k] = sanitizeJsonValue(v, depth + 1);
+    }
+    return out;
+  }
+  return null;
+}
+
 function sanitizeLogDetails(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   try {
-    const serialized = JSON.stringify(raw);
+    const cleaned = sanitizeJsonValue(raw, 0);
+    if (!cleaned || typeof cleaned !== 'object' || Array.isArray(cleaned)) return {};
+    const serialized = JSON.stringify(cleaned);
     if (serialized.length > 16000) {
       return { note: 'รายละเอียดถูกย่อเนื่องจากขนาดข้อมูล' };
     }
-    return JSON.parse(serialized) as Record<string, unknown>;
+    return cleaned as Record<string, unknown>;
   } catch {
     return {};
   }
@@ -1611,7 +1644,7 @@ export function createApiApp(): Express {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบสถานะสิทธิ์ได้',
+        error: safeErrorMessage(err, 'ไม่สามารถตรวจสอบสถานะสิทธิ์ได้'),
       });
     }
   });
@@ -1650,7 +1683,7 @@ export function createApiApp(): Express {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ตั้งค่ารหัสผ่านเจ้าหน้าที่ไม่สำเร็จ',
+        error: safeErrorMessage(err, 'ตั้งค่ารหัสผ่านเจ้าหน้าที่ไม่สำเร็จ'),
       });
     }
   });
@@ -1700,7 +1733,7 @@ export function createApiApp(): Express {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'เข้าสู่ระบบเจ้าหน้าที่ไม่สำเร็จ',
+        error: safeErrorMessage(err, 'เข้าสู่ระบบเจ้าหน้าที่ไม่สำเร็จ'),
       });
     }
   });
@@ -1746,7 +1779,7 @@ export function createApiApp(): Express {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'สำรองข้อมูลไม่สำเร็จ',
+        error: safeErrorMessage(err, 'สำรองข้อมูลไม่สำเร็จ'),
       });
     }
   });
@@ -1760,7 +1793,7 @@ export function createApiApp(): Express {
         configured: false,
         tablesReady: false,
         mode: 'preview',
-        message: err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการตรวจสอบสถานะ',
+        message: safeErrorMessage(err, 'เกิดข้อผิดพลาดในการตรวจสอบสถานะ'),
       });
     }
   });
@@ -1801,7 +1834,7 @@ export function createApiApp(): Express {
       res.json({ mode: 'supabase', periods: data ?? [] });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดรายการงวดข้อมูลได้',
+        error: safeErrorMessage(err, 'ไม่สามารถโหลดรายการงวดข้อมูลได้'),
       });
     }
   });
@@ -1833,7 +1866,7 @@ export function createApiApp(): Express {
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถลบข้อมูลทั้งหมดได้',
+        error: safeErrorMessage(err, 'ไม่สามารถลบข้อมูลทั้งหมดได้'),
       });
     }
   });
@@ -1868,7 +1901,7 @@ export function createApiApp(): Express {
       res.json({ mode: 'supabase', records: data ?? [] });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลโรงเรียนได้',
+        error: safeErrorMessage(err, 'ไม่สามารถโหลดข้อมูลโรงเรียนได้'),
       });
     }
   });
@@ -2047,7 +2080,7 @@ export function createApiApp(): Express {
       res.status(201).json({ period: periodRow });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'บันทึกข้อมูลลง Supabase ไม่สำเร็จ',
+        error: safeErrorMessage(err, 'บันทึกข้อมูลลง Supabase ไม่สำเร็จ'),
       });
     }
   });
@@ -2080,7 +2113,7 @@ export function createApiApp(): Express {
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ลบงวดข้อมูลไม่สำเร็จ',
+        error: safeErrorMessage(err, 'ลบงวดข้อมูลไม่สำเร็จ'),
       });
     }
   });
@@ -2117,7 +2150,7 @@ export function createApiApp(): Express {
       res.json({ ok: true, deletedYear: year });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ลบข้อมูลรายปีไม่สำเร็จ',
+        error: safeErrorMessage(err, 'ลบข้อมูลรายปีไม่สำเร็จ'),
       });
     }
   });
@@ -2183,7 +2216,7 @@ export function createApiApp(): Express {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลนักเรียนแยกชั้นได้',
+        error: safeErrorMessage(err, 'ไม่สามารถโหลดข้อมูลนักเรียนแยกชั้นได้'),
       });
     }
   });
@@ -2240,7 +2273,7 @@ export function createApiApp(): Express {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'นำเข้าข้อมูลเริ่มต้น SchoolMIS ไม่สำเร็จ',
+        error: safeErrorMessage(err, 'นำเข้าข้อมูลเริ่มต้น SchoolMIS ไม่สำเร็จ'),
       });
     }
   });
@@ -2317,7 +2350,7 @@ export function createApiApp(): Express {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'บันทึกข้อมูลนักเรียนแยกชั้นลง Supabase ไม่สำเร็จ',
+        error: safeErrorMessage(err, 'บันทึกข้อมูลนักเรียนแยกชั้นลง Supabase ไม่สำเร็จ'),
       });
     }
   });
@@ -2349,7 +2382,7 @@ export function createApiApp(): Express {
       res.json({ ok: true, deletedId: id });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ลบข้อมูลโรงเรียนไม่สำเร็จ',
+        error: safeErrorMessage(err, 'ลบข้อมูลโรงเรียนไม่สำเร็จ'),
       });
     }
   });
@@ -2379,7 +2412,7 @@ export function createApiApp(): Express {
       res.json({ ok: true, deletedSemester: semester || 'all' });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ลบข้อมูลนักเรียนแยกชั้นไม่สำเร็จ',
+        error: safeErrorMessage(err, 'ลบข้อมูลนักเรียนแยกชั้นไม่สำเร็จ'),
       });
     }
   });
@@ -2423,7 +2456,7 @@ export function createApiApp(): Express {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดการตั้งค่าและค่าจำลองได้',
+        error: safeErrorMessage(err, 'ไม่สามารถโหลดการตั้งค่าและค่าจำลองได้'),
       });
     }
   });
@@ -2467,7 +2500,7 @@ export function createApiApp(): Express {
       res.json({ ok: true, ready: true, updated_at: updatedAt });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'บันทึกสถานะลง Supabase ไม่สำเร็จ',
+        error: safeErrorMessage(err, 'บันทึกสถานะลง Supabase ไม่สำเร็จ'),
       });
     }
   });
@@ -2528,7 +2561,7 @@ export function createApiApp(): Express {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'บันทึกรายการตัดโอนลง Supabase ไม่สำเร็จ',
+        error: safeErrorMessage(err, 'บันทึกรายการตัดโอนลง Supabase ไม่สำเร็จ'),
       });
     }
   });
@@ -2562,7 +2595,7 @@ export function createApiApp(): Express {
       res.json({ mode: 'supabase', ready: true, rounds: data ?? [] });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดรายการรอบประชุมได้',
+        error: safeErrorMessage(err, 'ไม่สามารถโหลดรายการรอบประชุมได้'),
       });
     }
   });
@@ -2599,7 +2632,7 @@ export function createApiApp(): Express {
       res.json({ mode: 'supabase', ready: true, round: data });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดรายละเอียดรอบประชุมได้',
+        error: safeErrorMessage(err, 'ไม่สามารถโหลดรายละเอียดรอบประชุมได้'),
       });
     }
   });
@@ -2710,7 +2743,7 @@ export function createApiApp(): Express {
       res.json({ ok: true, ready: true, round: inserted });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'บันทึกรอบการประชุมลง Supabase ไม่สำเร็จ',
+        error: safeErrorMessage(err, 'บันทึกรอบการประชุมลง Supabase ไม่สำเร็จ'),
       });
     }
   });
@@ -2756,7 +2789,7 @@ export function createApiApp(): Express {
       res.json({ ok: true, round: data });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ปรับสถานะล็อกรอบประชุมไม่สำเร็จ',
+        error: safeErrorMessage(err, 'ปรับสถานะล็อกรอบประชุมไม่สำเร็จ'),
       });
     }
   });
@@ -2810,13 +2843,13 @@ export function createApiApp(): Express {
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ลบรอบประชุมไม่สำเร็จ',
+        error: safeErrorMessage(err, 'ลบรอบประชุมไม่สำเร็จ'),
       });
     }
   });
 
-  // Activity Logs (Supabase-only)
-  app.get('/api/logs', async (req, res) => {
+  // Activity Logs (Supabase-only; staff auth required for reading and managing)
+  app.get('/api/logs', requireStaffAuth, async (req, res) => {
     try {
       const periodId = sanitizeText(req.query.periodId, 64);
       const limitRaw = Number(req.query.limit);
@@ -2857,7 +2890,7 @@ export function createApiApp(): Express {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดประวัติ Log ได้',
+        error: safeErrorMessage(err, 'ไม่สามารถโหลดประวัติ Log ได้'),
       });
     }
   });
@@ -2907,7 +2940,7 @@ export function createApiApp(): Express {
       res.status(201).json({ ok: true, ready: true, log: data });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'บันทึก Log ลง Supabase ไม่สำเร็จ',
+        error: safeErrorMessage(err, 'บันทึก Log ลง Supabase ไม่สำเร็จ'),
       });
     }
   });
@@ -2921,15 +2954,28 @@ export function createApiApp(): Express {
       }
 
       const client = getSupabaseClient()!;
+      const { count } = await client
+        .from('activity_logs')
+        .select('id', { count: 'exact', head: true });
+      const deletedCount = typeof count === 'number' ? count : 0;
+
       const { error } = await client.from('activity_logs').delete().not('id', 'is', null);
       if (error) {
         throw new Error(error.message);
       }
 
-      res.json({ ok: true });
+      // Always leave a tamper-evident audit entry recording that logs were cleared
+      await writeActivityLog(client, {
+        action_type: 'logs_cleared',
+        target_scope: 'system',
+        summary: `ล้างประวัติ Log ทั้งหมด (${deletedCount} รายการ)`,
+        details: { deletedCount, clearedAt: new Date().toISOString() },
+      });
+
+      res.json({ ok: true, deletedCount });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ล้างประวัติ Log ไม่สำเร็จ',
+        error: safeErrorMessage(err, 'ล้างประวัติ Log ไม่สำเร็จ'),
       });
     }
   });
@@ -2968,7 +3014,7 @@ export function createApiApp(): Express {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลแบบรายงานปริมาณงานได้',
+        error: safeErrorMessage(err, 'ไม่สามารถโหลดข้อมูลแบบรายงานปริมาณงานได้'),
       });
     }
   });
@@ -2985,14 +3031,30 @@ export function createApiApp(): Express {
       }
 
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const schoolsData =
+      const rawSchoolsData =
         body.schools_data && typeof body.schools_data === 'object' && !Array.isArray(body.schools_data)
           ? body.schools_data
-          : {};
-      const signoffMeta =
+          : null;
+      const rawSignoffMeta =
         body.signoff_meta && typeof body.signoff_meta === 'object' && !Array.isArray(body.signoff_meta)
           ? body.signoff_meta
-          : {};
+          : null;
+
+      if (body.schools_data !== undefined && !rawSchoolsData) {
+        res.status(400).json({ error: 'รูปแบบข้อมูล schools_data ไม่ถูกต้อง' });
+        return;
+      }
+      if (body.signoff_meta !== undefined && !rawSignoffMeta) {
+        res.status(400).json({ error: 'รูปแบบข้อมูล signoff_meta ไม่ถูกต้อง' });
+        return;
+      }
+
+      const schoolsData = rawSchoolsData
+        ? (sanitizeJsonValue(rawSchoolsData, 0) as Record<string, unknown>)
+        : {};
+      const signoffMeta = rawSignoffMeta
+        ? (sanitizeJsonValue(rawSignoffMeta, 0) as Record<string, unknown>)
+        : {};
 
       const serializedSize = JSON.stringify(schoolsData).length + JSON.stringify(signoffMeta).length;
       if (serializedSize > 5_000_000) {
@@ -3019,7 +3081,7 @@ export function createApiApp(): Express {
       res.json({ ok: true, ready: true, updated_at: updatedAt });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'บันทึกข้อมูลแบบรายงานปริมาณงานลง Supabase ไม่สำเร็จ',
+        error: safeErrorMessage(err, 'บันทึกข้อมูลแบบรายงานปริมาณงานลง Supabase ไม่สำเร็จ'),
       });
     }
   });
@@ -3085,7 +3147,7 @@ export function createApiApp(): Express {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลเลขที่ตำแหน่งได้',
+        error: safeErrorMessage(err, 'ไม่สามารถโหลดข้อมูลเลขที่ตำแหน่งได้'),
       });
     }
   });
@@ -3117,7 +3179,7 @@ export function createApiApp(): Express {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'บันทึกเลขที่ตำแหน่งลง Supabase ไม่สำเร็จ',
+        error: safeErrorMessage(err, 'บันทึกเลขที่ตำแหน่งลง Supabase ไม่สำเร็จ'),
       });
     }
   });
@@ -3268,7 +3330,7 @@ export function createApiApp(): Express {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'นำเข้าเลขที่ตำแหน่งจากบัญชีถือจ่ายไม่สำเร็จ',
+        error: safeErrorMessage(err, 'นำเข้าเลขที่ตำแหน่งจากบัญชีถือจ่ายไม่สำเร็จ'),
       });
     }
   });

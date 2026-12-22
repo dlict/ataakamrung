@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import type { SchoolStaffingRecord } from '../types/staffing';
+import { sanitizeSpreadsheetCell } from './formatters';
 import {
   buildExcelRoomFormula,
   computeRoomsForGrade,
@@ -45,6 +46,8 @@ export interface ExportWorkloadExcelParams {
   grades: GradeCountsMap;
   staffing: WorkloadStaffingInput;
   meta: WorkloadSignOffMeta;
+  transferSummaryLines?: string[];
+  simSummaryNote?: string;
 }
 
 export async function exportWorkloadExcel({
@@ -52,6 +55,8 @@ export async function exportWorkloadExcel({
   grades,
   staffing,
   meta,
+  transferSummaryLines = [],
+  simSummaryNote = '',
 }: ExportWorkloadExcelParams): Promise<void> {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'สพป.แม่ฮ่องสอน เขต 1';
@@ -536,9 +541,11 @@ export async function exportWorkloadExcel({
   sheet.mergeCells('G31:J31');
   sheet.getCell('G31').value = 'ลงชื่อ ..................................................';
   sheet.mergeCells('G32:J32');
-  sheet.getCell('G32').value = `(${meta.signerName})`;
+  sheet.getCell('G32').value = `(${sanitizeSpreadsheetCell(meta.signerName)})`;
   sheet.mergeCells('G33:J33');
-  sheet.getCell('G33').value = `ตำแหน่ง ${meta.signerPosition}\n${meta.signDate}`;
+  sheet.getCell('G33').value = sanitizeSpreadsheetCell(
+    `ตำแหน่ง ${meta.signerPosition}\n${meta.signDate}`
+  );
 
   for (let r = 29; r <= 33; r++) {
     for (let c = 7; c <= 10; c++) {
@@ -569,6 +576,35 @@ export async function exportWorkloadExcel({
   legendText.value = 'คือ แถบสูตรการคำนวณ ห้ามลบหรือแก้ไข';
   legendText.font = { name: FONT_NAME, size: baseFontSize, color: { argb: 'FF000000' } };
   legendText.alignment = { horizontal: 'left', vertical: 'middle' };
+
+  // Optional Transfer / Simulation Notes (Rows 36+)
+  const noteLines: string[] = [];
+  if (transferSummaryLines.length > 0) {
+    noteLines.push(
+      `หมายเหตุการตัดโอนตำแหน่งที่เชื่อมต่อ: ${transferSummaryLines.map((l) => sanitizeSpreadsheetCell(l)).join(' · ')}`
+    );
+  }
+  if (simSummaryNote.trim()) {
+    noteLines.push(sanitizeSpreadsheetCell(simSummaryNote.trim()));
+  }
+  if (noteLines.length > 0) {
+    sheet.getRow(35).height = 6;
+    noteLines.forEach((line, idx) => {
+      const rowIdx = 36 + idx;
+      sheet.mergeCells(`B${rowIdx}:J${rowIdx}`);
+      const noteCell = sheet.getCell(`B${rowIdx}`);
+      noteCell.value = sanitizeSpreadsheetCell(line);
+      noteCell.font = {
+        name: FONT_NAME,
+        size: Math.max(12, baseFontSize - 2),
+        italic: true,
+        color: { argb: 'FF374151' },
+      };
+      noteCell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+      const estimatedLines = Math.max(1, Math.ceil(line.length / 100));
+      sheet.getRow(rowIdx).height = Math.max(20, estimatedLines * (baseFontSize + 3));
+    });
+  }
 
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], {

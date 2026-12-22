@@ -107,3 +107,11 @@ export function formatVacantPositionsText(record: {
   if (v.teacher > 0) parts.push(`ครู ${formatNumber(v.teacher)}`);
   return parts.length > 0 ? `ว่าง ${parts.join(' · ')}` : '';
 }
+
+export function sanitizeSpreadsheetCell(value: string): string {
+  if (!value) return value;
+  if (/^[\s]*[=+\-@\t\r]/.test(value)) {
+    return `'${value}`;
+  }
+  return value;
+}

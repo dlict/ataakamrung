@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { sanitizeSpreadsheetCell } from './formatters';
 import {
   buildTransferAdjustmentsMap,
   EXTERNAL_DISTRICT_CODE,
@@ -659,10 +660,18 @@ export async function exportOverallStaffingExcel(
     if (withSpecial) {
       for (let i = 0; i < maxSpecialCols; i += 1) {
         const val = opts.specialItems?.[i];
-        setCell(specialAreaStartCol + i, val ? val : '—', val ? 'left' : 'center');
+        setCell(
+          specialAreaStartCol + i,
+          val ? sanitizeSpreadsheetCell(val) : '—',
+          val ? 'left' : 'center'
+        );
       }
     }
-    setCell(noteCol, opts.noteText ? opts.noteText : '—', opts.noteText ? 'left' : 'center');
+    setCell(
+      noteCol,
+      opts.noteText ? sanitizeSpreadsheetCell(opts.noteText) : '—',
+      opts.noteText ? 'left' : 'center'
+    );
   }
 
   for (const rowItem of displayRows) {
@@ -1053,21 +1062,25 @@ export async function exportOverallStaffingExcel(
       const vals: Array<[ExcelJS.CellValue, 'left' | 'center']> = [
         [idx + 1, 'center'],
         [
-          t.fromSchoolCode === EXTERNAL_DISTRICT_CODE
-            ? `[รับโอนจากเขตอื่น] ${t.fromSchoolName}`
-            : `${t.fromSchoolName} (${t.fromSchoolCode})`,
+          sanitizeSpreadsheetCell(
+            t.fromSchoolCode === EXTERNAL_DISTRICT_CODE
+              ? `[รับโอนจากเขตอื่น] ${t.fromSchoolName}`
+              : `${t.fromSchoolName} (${t.fromSchoolCode})`
+          ),
           'left',
         ],
         [
-          t.toSchoolCode === EXTERNAL_DISTRICT_CODE
-            ? `[โอนไปเขตอื่น] ${t.toSchoolName}`
-            : `${t.toSchoolName} (${t.toSchoolCode})`,
+          sanitizeSpreadsheetCell(
+            t.toSchoolCode === EXTERNAL_DISTRICT_CODE
+              ? `[โอนไปเขตอื่น] ${t.toSchoolName}`
+              : `${t.toSchoolName} (${t.toSchoolCode})`
+          ),
           'left',
         ],
         [TRANSFER_POSITION_LABELS[t.positionType], 'center'],
-        [posNosText, posParts.length > 0 ? 'left' : 'center'],
+        [sanitizeSpreadsheetCell(posNosText), posParts.length > 0 ? 'left' : 'center'],
         [t.quantity, 'center'],
-        [t.note || '—', t.note ? 'left' : 'center'],
+        [t.note ? sanitizeSpreadsheetCell(t.note) : '—', t.note ? 'left' : 'center'],
         [createdText, 'center'],
       ];
       vals.forEach(([val, align], cIdx) => {

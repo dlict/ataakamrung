@@ -1,4 +1,178 @@
 import type { SchoolStaffingRecord } from '../types/staffing';
+import {
+  computeOverallSchool,
+  EXTERNAL_DISTRICT_CODE,
+  TRANSFER_POSITION_LABELS,
+  type OverallSimulationOverride,
+  type PositionTransfer,
+  type SchoolTransferAdjustment,
+} from './overallStaffingModel';
+
+export interface TransferJ18Deltas {
+  director: number;
+  deputy: number;
+  teacher: number;
+  total: number;
+}
+
+export function computeTransferJ18Deltas(
+  transferAdj?: SchoolTransferAdjustment
+): TransferJ18Deltas {
+  if (!transferAdj) {
+    return { director: 0, deputy: 0, teacher: 0, total: 0 };
+  }
+  const director = (transferAdj.actual_director ?? 0) + (transferAdj.vacant_director ?? 0);
+  const deputy = (transferAdj.actual_deputy ?? 0) + (transferAdj.vacant_deputy ?? 0);
+  const teacher = (transferAdj.actual_teacher ?? 0) + (transferAdj.vacant_teacher ?? 0);
+  return {
+    director,
+    deputy,
+    teacher,
+    total: director + deputy + teacher,
+  };
+}
+
+export function computeEffectiveJ18Deltas(
+  school: SchoolStaffingRecord,
+  transferAdj?: SchoolTransferAdjustment,
+  simOverride?: OverallSimulationOverride
+): {
+  transfer: TransferJ18Deltas;
+  sim: TransferJ18Deltas;
+  total: TransferJ18Deltas;
+  criteriaTeacherDelta: number;
+} {
+  const baseDefault = {
+    j18Director: school.j18_paid_director,
+    j18Deputy: school.j18_paid_deputy,
+    j18Teacher: school.j18_paid_teacher,
+  };
+  const hasDirOverride = simOverride?.actual_director !== undefined;
+  const hasDepOverride = simOverride?.actual_deputy !== undefined;
+  const hasTeaOverride =
+    simOverride?.actual_teacher !== undefined ||
+    simOverride?.vacant_teacher !== undefined;
+
+  const simOnly = computeOverallSchool(school, simOverride, undefined, undefined);
+  const live = computeOverallSchool(school, simOverride, undefined, transferAdj);
+
+  const simDirectorBase = hasDirOverride
+    ? simOnly.actualDirector + simOnly.vacantDirector
+    : baseDefault.j18Director;
+  const simDeputyBase = hasDepOverride
+    ? simOnly.actualDeputy + simOnly.vacantDeputy
+    : baseDefault.j18Deputy;
+  const simTeacherBase = hasTeaOverride
+    ? simOnly.j18PaidTeacher
+    : baseDefault.j18Teacher;
+
+  const liveDirectorBase =
+    hasDirOverride || transferAdj
+      ? live.actualDirector + live.vacantDirector
+      : baseDefault.j18Director;
+  const liveDeputyBase =
+    hasDepOverride || transferAdj
+      ? live.actualDeputy + live.vacantDeputy
+      : baseDefault.j18Deputy;
+  const liveTeacherBase =
+    hasTeaOverride || transferAdj
+      ? live.j18PaidTeacher
+      : baseDefault.j18Teacher;
+
+  const sim: TransferJ18Deltas = {
+    director: simDirectorBase - baseDefault.j18Director,
+    deputy: simDeputyBase - baseDefault.j18Deputy,
+    teacher: simTeacherBase - baseDefault.j18Teacher,
+    total:
+      simDirectorBase -
+      baseDefault.j18Director +
+      (simDeputyBase - baseDefault.j18Deputy) +
+      (simTeacherBase - baseDefault.j18Teacher),
+  };
+
+  const transfer: TransferJ18Deltas = {
+    director: liveDirectorBase - simDirectorBase,
+    deputy: liveDeputyBase - simDeputyBase,
+    teacher: liveTeacherBase - simTeacherBase,
+    total:
+      liveDirectorBase -
+      simDirectorBase +
+      (liveDeputyBase - simDeputyBase) +
+      (liveTeacherBase - simTeacherBase),
+  };
+
+  const total: TransferJ18Deltas = {
+    director: liveDirectorBase - baseDefault.j18Director,
+    deputy: liveDeputyBase - baseDefault.j18Deputy,
+    teacher: liveTeacherBase - baseDefault.j18Teacher,
+    total:
+      liveDirectorBase -
+      baseDefault.j18Director +
+      (liveDeputyBase - baseDefault.j18Deputy) +
+      (liveTeacherBase - baseDefault.j18Teacher),
+  };
+
+  const criteriaTeacherDelta =
+    (simOverride?.criteria_teacher ?? school.criteria_teacher) - school.criteria_teacher;
+
+  return { transfer, sim, total, criteriaTeacherDelta };
+}
+
+export function isJ18TransferPosition(positionType: PositionTransfer['positionType']): boolean {
+  return (
+    positionType === 'actual_director' ||
+    positionType === 'vacant_director' ||
+    positionType === 'actual_deputy' ||
+    positionType === 'vacant_deputy' ||
+    positionType === 'actual_teacher' ||
+    positionType === 'vacant_teacher'
+  );
+}
+
+export function formatWorkloadTransferLine(
+  t: PositionTransfer,
+  direction: 'in' | 'out'
+): string {
+  const posLabel = TRANSFER_POSITION_LABELS[t.positionType] ?? t.positionType;
+  const isExternalIn =
+    direction === 'in' &&
+    (t.transferScope === 'inbound_external' || t.fromSchoolCode === EXTERNAL_DISTRICT_CODE);
+  const isExternalOut =
+    direction === 'out' &&
+    (t.transferScope === 'outbound_external' || t.toSchoolCode === EXTERNAL_DISTRICT_CODE);
+
+  const counterpart = isExternalIn
+    ? t.externalDistrictName?.trim() || t.fromSchoolName || 'เขตพื้นที่อื่น'
+    : isExternalOut
+      ? t.externalDistrictName?.trim() || t.toSchoolName || 'เขตพื้นที่อื่น'
+      : direction === 'in'
+        ? t.fromSchoolName || '-'
+        : t.toSchoolName || '-';
+
+  const posNums =
+    Array.isArray(t.positionNumbers) && t.positionNumbers.filter(Boolean).length > 0
+      ? ` (เลขที่ ${t.positionNumbers.filter(Boolean).join(', ')})`
+      : '';
+  const nonJ18Note = isJ18TransferPosition(t.positionType) ? '' : ' [ไม่รวมในยอด จ.18]';
+  const dirLabel = direction === 'in' ? 'รับโอนเข้า' : 'ตัดโอนออก';
+  const prepLabel = direction === 'in' ? 'จาก' : 'ไป';
+  const qtyNum = Math.max(0, Math.round(t.quantity));
+  return `${dirLabel} ${posLabel} จำนวน ${qtyNum} อัตรา ${prepLabel} ${counterpart}${posNums}${nonJ18Note}`;
+}
+
+export function buildTransferSummaryLines(
+  transferAdj?: SchoolTransferAdjustment
+): string[] {
+  if (!transferAdj) return [];
+  const lines: string[] = [];
+  for (const t of transferAdj.incoming) {
+    lines.push(formatWorkloadTransferLine(t, 'in'));
+  }
+  for (const t of transferAdj.outgoing) {
+    lines.push(formatWorkloadTransferLine(t, 'out'));
+  }
+  return lines;
+}
 
 export type GradeKey =
   | 'k0'
@@ -189,19 +363,28 @@ export function computeWorkloadTotals(grades: GradeCountsMap) {
 
 export function buildDefaultStaffingFromRecord(
   school: SchoolStaffingRecord,
-  deductRetire: boolean
+  deductRetire: boolean,
+  transferAdj?: SchoolTransferAdjustment,
+  simOverride?: OverallSimulationOverride
 ): WorkloadStaffingInput {
+  const deltas = computeEffectiveJ18Deltas(school, transferAdj, simOverride);
   const j18Director = Math.max(
     0,
-    school.j18_paid_director - (deductRetire ? school.retire_director : 0)
+    school.j18_paid_director +
+      deltas.total.director -
+      (deductRetire ? school.retire_director : 0)
   );
   const j18Deputy = Math.max(
     0,
-    school.j18_paid_deputy - (deductRetire ? school.retire_deputy : 0)
+    school.j18_paid_deputy +
+      deltas.total.deputy -
+      (deductRetire ? school.retire_deputy : 0)
   );
   const j18Teacher = Math.max(
     0,
-    school.j18_paid_teacher - (deductRetire ? school.retire_teacher : 0)
+    school.j18_paid_teacher +
+      deltas.total.teacher -
+      (deductRetire ? school.retire_teacher : 0)
   );
 
   return {
@@ -210,7 +393,7 @@ export function buildDefaultStaffingFromRecord(
     j18Teacher,
     criteriaDirector: school.criteria_director,
     criteriaDeputy: school.criteria_deputy,
-    criteriaTeacher: school.criteria_teacher,
+    criteriaTeacher: Math.max(0, simOverride?.criteria_teacher ?? school.criteria_teacher),
   };
 }
 

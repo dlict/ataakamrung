@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import type { SchoolStaffingRecord } from '../types/staffing';
+import { sanitizeSpreadsheetCell } from './formatters';
 import type { PositionTransfer } from './overallStaffingModel';
 import {
   buildOutgoingTransferLookup,
@@ -124,18 +125,23 @@ export async function exportPositionNumbersExcel(
     const txText = tx ? `ตัดโอนออก → ${tx.toSchoolName}` : 'ปกติ';
     const rowVals: Array<[string | number, 'left' | 'center']> = [
       [idx + 1, 'center'],
-      [item.schoolCode, 'center'],
-      [item.schoolName || rec?.school_name || item.schoolCode, 'left'],
-      [item.unitType === 'district_office' ? 'สพป.มส.1' : rec?.district ?? '—', 'center'],
-      [item.directPayNo || '—', 'center'],
-      [item.positionNo, 'center'],
+      [sanitizeSpreadsheetCell(item.schoolCode), 'center'],
+      [sanitizeSpreadsheetCell(item.schoolName || rec?.school_name || item.schoolCode), 'left'],
+      [
+        sanitizeSpreadsheetCell(
+          item.unitType === 'district_office' ? 'สพป.มส.1' : rec?.district ?? '—'
+        ),
+        'center',
+      ],
+      [item.directPayNo ? sanitizeSpreadsheetCell(item.directPayNo) : '—', 'center'],
+      [sanitizeSpreadsheetCell(item.positionNo), 'center'],
       [POSITION_CATEGORY_LABELS[item.category], 'left'],
       [item.status === 'vacant' ? 'ตำแหน่งว่าง' : 'มีผู้ครอง', 'center'],
-      [item.positionTitle || '—', 'left'],
-      [item.academicRank || '—', 'left'],
-      [item.majorSubject || '—', 'left'],
-      [txText, tx ? 'left' : 'center'],
-      [item.note || '—', 'left'],
+      [item.positionTitle ? sanitizeSpreadsheetCell(item.positionTitle) : '—', 'left'],
+      [item.academicRank ? sanitizeSpreadsheetCell(item.academicRank) : '—', 'left'],
+      [item.majorSubject ? sanitizeSpreadsheetCell(item.majorSubject) : '—', 'left'],
+      [sanitizeSpreadsheetCell(txText), tx ? 'left' : 'center'],
+      [item.note ? sanitizeSpreadsheetCell(item.note) : '—', 'left'],
     ];
 
     rowVals.forEach(([val, align], cIdx) => {
@@ -247,9 +253,9 @@ export async function exportPositionNumbersExcel(
       r.height = 22;
       const vals: Array<[string | number, 'left' | 'center']> = [
         [rec.seq_no, 'center'],
-        [rec.school_code, 'center'],
-        [rec.school_name, 'left'],
-        [rec.district, 'center'],
+        [sanitizeSpreadsheetCell(rec.school_code), 'center'],
+        [sanitizeSpreadsheetCell(rec.school_name), 'left'],
+        [sanitizeSpreadsheetCell(rec.district), 'center'],
         [`${cmp.directorRegistered}/${cmp.directorActual + cmp.directorVacant}`, 'center'],
         [`${cmp.deputyRegistered}/${cmp.deputyActual + cmp.deputyVacant}`, 'center'],
         [`${cmp.teacherOccupiedRegistered}/${cmp.teacherOccupiedJ18}`, 'center'],

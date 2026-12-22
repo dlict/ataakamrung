@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
+  ArrowRightLeft,
   Calculator,
   CalendarDays,
   Database,
@@ -33,6 +34,11 @@ import {
 import { decodeCsvFile } from '../utils/csvParser';
 import { formatNumber, formatSigned, getDiffLabel, getDiffToneClass } from '../utils/formatters';
 import {
+  buildTransferAdjustmentsMap,
+  type OverallSimulationOverride,
+  type PositionTransfer,
+} from '../utils/overallStaffingModel';
+import {
   breakdownToGradeCounts,
   normalizeSchoolName,
   parseSchoolMisCsv,
@@ -42,10 +48,14 @@ import {
   ALL_GRADES,
   autoComputeRoomsFromStudents,
   buildDefaultStaffingFromRecord,
+  buildTransferSummaryLines,
+  computeEffectiveJ18Deltas,
   computeRoomsForGrade,
   computeWorkloadTotals,
   createEmptyGradeCounts,
   formatSchoolFullName,
+  formatWorkloadTransferLine,
+  isJ18TransferPosition,
   LOWER_SECONDARY_GRADES,
   PRE_PRIMARY_GRADES,
   PRIMARY_GRADES,
@@ -75,6 +85,8 @@ interface WorkloadReportViewProps {
   onOpenSetup?: () => void;
   isStaffAuthenticated?: boolean;
   onRequireStaffAuth?: () => void;
+  transfers?: PositionTransfer[];
+  simOverrides?: Record<string, OverallSimulationOverride>;
 }
 
 function formatThaiTodayDate(): string {
@@ -145,6 +157,8 @@ export function WorkloadReportView({
   onOpenSetup,
   isStaffAuthenticated = false,
   onRequireStaffAuth,
+  transfers = [],
+  simOverrides = {},
 }: WorkloadReportViewProps) {
   const [schoolSearch, setSchoolSearch] = useState('');
   const [selectedCode, setSelectedCode] = useState<string>('');
@@ -345,6 +359,47 @@ export function WorkloadReportView({
       : createEmptyGradeCounts();
   const deductRetire = savedEntry?.deductRetire ?? false;
 
+  const transferAdjMap = useMemo(
+    () => buildTransferAdjustmentsMap(transfers),
+    [transfers]
+  );
+
+  const schoolTransferAdj = school ? transferAdjMap.get(school.school_code) : undefined;
+  const schoolSimOverride = school ? simOverrides[school.school_code] : undefined;
+
+  const effectiveDeltas = useMemo(
+    () =>
+      school
+        ? computeEffectiveJ18Deltas(school, schoolTransferAdj, schoolSimOverride)
+        : null,
+    [school, schoolTransferAdj, schoolSimOverride]
+  );
+
+  const transferSummaryLines = useMemo(
+    () => buildTransferSummaryLines(schoolTransferAdj),
+    [schoolTransferAdj]
+  );
+
+  const simSummaryNote = useMemo(() => {
+    if (!effectiveDeltas) return '';
+    const parts: string[] = [];
+    if (effectiveDeltas.sim.director !== 0) {
+      parts.push(`ผอ. ${formatSigned(effectiveDeltas.sim.director)}`);
+    }
+    if (effectiveDeltas.sim.deputy !== 0) {
+      parts.push(`รอง ผอ. ${formatSigned(effectiveDeltas.sim.deputy)}`);
+    }
+    if (effectiveDeltas.sim.teacher !== 0) {
+      parts.push(`ครูผู้สอน ${formatSigned(effectiveDeltas.sim.teacher)}`);
+    }
+    if (effectiveDeltas.criteriaTeacherDelta !== 0) {
+      parts.push(`ครูตามเกณฑ์ ${formatSigned(effectiveDeltas.criteriaTeacherDelta)}`);
+    }
+    return parts.length > 0
+      ? `หมายเหตุตัวเลขปรับจำลองจากตารางอัตรากำลัง: ${parts.join(' · ')}`
+      : '';
+  }, [effectiveDeltas]);
+
   const staffing: WorkloadStaffingInput = useMemo(() => {
     if (!school) {
       return {
@@ -356,12 +411,44 @@ export function WorkloadReportView({
         criteriaTeacher: 0,
       };
     }
-    const base = buildDefaultStaffingFromRecord(school, deductRetire);
+    const base = buildDefaultStaffingFromRecord(
+      school,
+      deductRetire,
+      schoolTransferAdj,
+      schoolSimOverride
+    );
+    const manual = savedEntry?.staffingOverride;
+    const totalDelta = effectiveDeltas?.total ?? { director: 0, deputy: 0, teacher: 0, total: 0 };
+    const criteriaDelta = effectiveDeltas?.criteriaTeacherDelta ?? 0;
+
     return {
-      ...base,
-      ...(savedEntry?.staffingOverride ?? {}),
+      j18Director:
+        manual?.j18Director !== undefined
+          ? Math.max(0, manual.j18Director + totalDelta.director)
+          : base.j18Director,
+      j18Deputy:
+        manual?.j18Deputy !== undefined
+          ? Math.max(0, manual.j18Deputy + totalDelta.deputy)
+          : base.j18Deputy,
+      j18Teacher:
+        manual?.j18Teacher !== undefined
+          ? Math.max(0, manual.j18Teacher + totalDelta.teacher)
+          : base.j18Teacher,
+      criteriaDirector: manual?.criteriaDirector ?? base.criteriaDirector,
+      criteriaDeputy: manual?.criteriaDeputy ?? base.criteriaDeputy,
+      criteriaTeacher:
+        manual?.criteriaTeacher !== undefined
+          ? Math.max(0, manual.criteriaTeacher + criteriaDelta)
+          : base.criteriaTeacher,
     };
-  }, [school, deductRetire, savedEntry?.staffingOverride]);
+  }, [
+    school,
+    deductRetire,
+    savedEntry?.staffingOverride,
+    schoolTransferAdj,
+    schoolSimOverride,
+    effectiveDeltas,
+  ]);
 
   const totals = useMemo(() => computeWorkloadTotals(grades), [grades]);
 
@@ -461,11 +548,24 @@ export function WorkloadReportView({
     rawValue: string
   ) {
     const val = Math.max(0, Number.parseInt(rawValue || '0', 10) || 0);
+    const totalDelta = effectiveDeltas?.total ?? { director: 0, deputy: 0, teacher: 0, total: 0 };
+    const criteriaDelta = effectiveDeltas?.criteriaTeacherDelta ?? 0;
+    const storedVal =
+      field === 'j18Director'
+        ? val - totalDelta.director
+        : field === 'j18Deputy'
+          ? val - totalDelta.deputy
+          : field === 'j18Teacher'
+            ? val - totalDelta.teacher
+            : field === 'criteriaTeacher'
+              ? val - criteriaDelta
+              : val;
+
     updateSchoolState((prev) => ({
       ...prev,
       staffingOverride: {
         ...(prev.staffingOverride ?? {}),
-        [field]: val,
+        [field]: storedVal,
       },
     }));
   }
@@ -495,6 +595,8 @@ export function WorkloadReportView({
         grades,
         staffing,
         meta,
+        transferSummaryLines,
+        simSummaryNote,
       });
     } finally {
       setExportingExcel(false);
@@ -782,16 +884,37 @@ export function WorkloadReportView({
               </select>
             </div>
 
-            <div className="text-xs text-[#4B5563]">
-              สถานะโรงเรียนนี้:{' '}
-              <span className={`font-semibold ${getDiffToneClass(school.diff_total)}`}>
-                {getDiffLabel(school.diff_total)}{' '}
-                {school.diff_total !== 0 ? formatSigned(school.diff_total) : ''}
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#4B5563]">
+              <span>
+                สถานะโรงเรียนนี้:{' '}
+                <span className={`font-semibold ${getDiffToneClass(diffTot)}`}>
+                  {getDiffLabel(diffTot)}{' '}
+                  {diffTot !== 0 ? formatSigned(diffTot) : ''}
+                </span>
+                <span className="ml-1.5 text-[#6B7280]">
+                  (ครู ว23: {getDiffLabel(diffTea)}{' '}
+                  {diffTea !== 0 ? formatSigned(diffTea) : ''})
+                </span>
               </span>
-              <span className="ml-1.5 text-[#6B7280]">
-                (ครู ว23: {getDiffLabel(school.diff_teacher)}{' '}
-                {school.diff_teacher !== 0 ? formatSigned(school.diff_teacher) : ''})
-              </span>
+              {effectiveDeltas && effectiveDeltas.transfer.total !== 0 && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-medium tabular-nums ${
+                    effectiveDeltas.transfer.total > 0
+                      ? 'border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E]'
+                      : 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]'
+                  }`}
+                >
+                  <ArrowRightLeft className="h-3 w-3" aria-hidden="true" />
+                  <span>
+                    ตัดโอน จ.18 {formatSigned(effectiveDeltas.transfer.total)}
+                  </span>
+                </span>
+              )}
+              {effectiveDeltas && effectiveDeltas.sim.total !== 0 && (
+                <span className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-[#EFF6FF] px-1.5 py-0.5 font-medium text-[#1E3A8A] tabular-nums">
+                  ปรับจำลอง {formatSigned(effectiveDeltas.sim.total)}
+                </span>
+              )}
             </div>
           </div>
         )}
@@ -833,15 +956,27 @@ export function WorkloadReportView({
                 </option>
               ) : (
                 filteredSchools.map((r) => {
+                  const adj = transferAdjMap.get(r.school_code);
+                  const ov = simOverrides[r.school_code];
+                  const d = computeEffectiveJ18Deltas(r, adj, ov);
+                  const liveDiffTotal =
+                    r.diff_total + d.total.total - d.criteriaTeacherDelta;
                   const statusSuffix =
-                    r.diff_total > 0
-                      ? `เกินเกณฑ์ +${r.diff_total}`
-                      : r.diff_total < 0
-                        ? `ต่ำกว่าเกณฑ์ ${r.diff_total}`
+                    liveDiffTotal > 0
+                      ? `เกินเกณฑ์ +${liveDiffTotal}`
+                      : liveDiffTotal < 0
+                        ? `ต่ำกว่าเกณฑ์ ${liveDiffTotal}`
                         : 'พอดีเกณฑ์';
+                  const transferTag =
+                    d.transfer.total !== 0
+                      ? ` · ตัดโอน ${formatSigned(d.transfer.total)}`
+                      : adj && (adj.inCount > 0 || adj.outCount > 0)
+                        ? ` · มีรายการตัดโอน`
+                        : '';
                   return (
                     <option key={r.school_code} value={r.school_code}>
-                      {r.seq_no}. {r.school_name} · {statusSuffix} · อ.{r.district}
+                      {r.seq_no}. {r.school_name} · {statusSuffix}
+                      {transferTag} · อ.{r.district}
                     </option>
                   );
                 })
@@ -1527,7 +1662,7 @@ export function WorkloadReportView({
               <tbody>
                 <tr className="h-[30px] print:h-[24px]">
                   <td className="px-2 py-0 text-left align-middle">ครูตาม จ.18</td>
-                  <td className="border border-black p-0 align-middle">
+                  <td className="relative border border-black p-0 align-middle">
                     <input
                       type="number"
                       min={0}
@@ -1540,11 +1675,23 @@ export function WorkloadReportView({
                       }
                       className="no-spinner h-full w-full bg-transparent px-2 py-0 text-center tabular-nums leading-none focus:bg-[#EFF6FF] focus:outline-none print:hidden"
                     />
+                    {effectiveDeltas && effectiveDeltas.total.director !== 0 && (
+                      <span
+                        title="รวมยอดปรับจากตัดโอน/ตารางอัตรากำลัง"
+                        className={`pointer-events-none absolute right-1 top-0.5 text-[10px] font-bold leading-none tabular-nums print:hidden ${
+                          effectiveDeltas.total.director > 0
+                            ? 'text-[#0F766E]'
+                            : 'text-[#B91C1C]'
+                        }`}
+                      >
+                        {formatSigned(effectiveDeltas.total.director)}
+                      </span>
+                    )}
                     <span className="hidden tabular-nums print:inline">
                       {formatNumber(staffing.j18Director)}
                     </span>
                   </td>
-                  <td className="border border-black p-0 align-middle">
+                  <td className="relative border border-black p-0 align-middle">
                     <input
                       type="number"
                       min={0}
@@ -1557,11 +1704,23 @@ export function WorkloadReportView({
                       }
                       className="no-spinner h-full w-full bg-transparent px-2 py-0 text-center tabular-nums leading-none focus:bg-[#EFF6FF] focus:outline-none print:hidden"
                     />
+                    {effectiveDeltas && effectiveDeltas.total.deputy !== 0 && (
+                      <span
+                        title="รวมยอดปรับจากตัดโอน/ตารางอัตรากำลัง"
+                        className={`pointer-events-none absolute right-1 top-0.5 text-[10px] font-bold leading-none tabular-nums print:hidden ${
+                          effectiveDeltas.total.deputy > 0
+                            ? 'text-[#0F766E]'
+                            : 'text-[#B91C1C]'
+                        }`}
+                      >
+                        {formatSigned(effectiveDeltas.total.deputy)}
+                      </span>
+                    )}
                     <span className="hidden tabular-nums print:inline">
                       {formatNumber(staffing.j18Deputy)}
                     </span>
                   </td>
-                  <td className="border border-black p-0 align-middle">
+                  <td className="relative border border-black p-0 align-middle">
                     <input
                       type="number"
                       min={0}
@@ -1574,12 +1733,36 @@ export function WorkloadReportView({
                       }
                       className="no-spinner h-full w-full bg-transparent px-2 py-0 text-center tabular-nums leading-none focus:bg-[#EFF6FF] focus:outline-none print:hidden"
                     />
+                    {effectiveDeltas && effectiveDeltas.total.teacher !== 0 && (
+                      <span
+                        title="รวมยอดปรับจากตัดโอน/ตารางอัตรากำลัง"
+                        className={`pointer-events-none absolute right-1 top-0.5 text-[10px] font-bold leading-none tabular-nums print:hidden ${
+                          effectiveDeltas.total.teacher > 0
+                            ? 'text-[#0F766E]'
+                            : 'text-[#B91C1C]'
+                        }`}
+                      >
+                        {formatSigned(effectiveDeltas.total.teacher)}
+                      </span>
+                    )}
                     <span className="hidden tabular-nums print:inline">
                       {formatNumber(staffing.j18Teacher)}
                     </span>
                   </td>
-                  <td className="border border-black bg-[#FFFF00] px-2 py-0 align-middle font-bold tabular-nums">
+                  <td className="relative border border-black bg-[#FFFF00] px-2 py-0 align-middle font-bold tabular-nums">
                     {formatNumber(j18Total)}
+                    {effectiveDeltas && effectiveDeltas.total.total !== 0 && (
+                      <span
+                        title="รวมยอดปรับสุทธิจากตัดโอน/ตารางอัตรากำลัง"
+                        className={`pointer-events-none absolute right-1 top-0.5 text-[10px] font-bold leading-none tabular-nums print:hidden ${
+                          effectiveDeltas.total.total > 0
+                            ? 'text-[#0F766E]'
+                            : 'text-[#B91C1C]'
+                        }`}
+                      >
+                        {formatSigned(effectiveDeltas.total.total)}
+                      </span>
+                    )}
                   </td>
                 </tr>
 
@@ -1659,6 +1842,61 @@ export function WorkloadReportView({
               </tbody>
             </table>
           </div>
+
+          {((schoolTransferAdj &&
+            (schoolTransferAdj.incoming.length > 0 ||
+              schoolTransferAdj.outgoing.length > 0)) ||
+            Boolean(simSummaryNote)) && (
+            <div className="mt-2.5 max-w-[540px] rounded-md border border-[#BFDBFE] bg-[#F8FAFC] px-3 py-2 text-[0.82em] leading-[1.4] text-[#1F2937] print:mt-1.5 print:max-w-none print:rounded-none print:border-0 print:bg-transparent print:px-0 print:py-0 print:text-[0.78em] print:text-[#111827]">
+              <div className="mb-1 flex items-center gap-1.5 font-semibold text-[#1E3A8A] print:mb-0.5 print:text-[#000000]">
+                <ArrowRightLeft className="h-3.5 w-3.5 shrink-0 print:hidden" aria-hidden="true" />
+                <span>รายการตัดโอนที่เชื่อมต่ออัตโนมัติ (เรียลไทม์)</span>
+              </div>
+              {schoolTransferAdj && (
+                <ul className="space-y-0.5 print:space-y-0">
+                  {schoolTransferAdj.incoming.map((t) => (
+                    <li
+                      key={`in-${t.id}`}
+                      className="flex items-start gap-1.5"
+                    >
+                      <span
+                        className={`mt-0.5 inline-block shrink-0 rounded px-1 py-0 text-[0.85em] font-semibold tabular-nums print:bg-transparent print:px-0 print:text-[#000000] ${
+                          isJ18TransferPosition(t.positionType)
+                            ? 'bg-[#CCFBF1] text-[#0F766E]'
+                            : 'bg-[#E5E7EB] text-[#4B5563]'
+                        }`}
+                      >
+                        +{t.quantity}
+                      </span>
+                      <span>{formatWorkloadTransferLine(t, 'in')}</span>
+                    </li>
+                  ))}
+                  {schoolTransferAdj.outgoing.map((t) => (
+                    <li
+                      key={`out-${t.id}`}
+                      className="flex items-start gap-1.5"
+                    >
+                      <span
+                        className={`mt-0.5 inline-block shrink-0 rounded px-1 py-0 text-[0.85em] font-semibold tabular-nums print:bg-transparent print:px-0 print:text-[#000000] ${
+                          isJ18TransferPosition(t.positionType)
+                            ? 'bg-[#FEE2E2] text-[#B91C1C]'
+                            : 'bg-[#E5E7EB] text-[#4B5563]'
+                        }`}
+                      >
+                        -{t.quantity}
+                      </span>
+                      <span>{formatWorkloadTransferLine(t, 'out')}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {simSummaryNote && (
+                <p className="mt-1 text-[0.95em] text-[#1E40AF] print:mt-0.5 print:text-[#374151]">
+                  {simSummaryNote}
+                </p>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Certification Signature Box (inline editable name, position, date) */}

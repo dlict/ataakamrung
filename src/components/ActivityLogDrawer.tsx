@@ -8,12 +8,14 @@ import {
   Download,
   History,
   List,
+  Lock,
   RefreshCw,
   Trash2,
   X,
 } from 'lucide-react';
 import type { ActivityLogEntry } from '../types/staffing';
 import { parseJsonResponse, staffFetch } from '../utils/api';
+import { sanitizeSpreadsheetCell } from '../utils/formatters';
 
 interface ActivityLogDrawerProps {
   isOpen: boolean;
@@ -53,6 +55,7 @@ const ACTION_LABELS: Record<string, { label: string; cls: string }> = {
   period_delete: { label: 'ลบงวดข้อมูล', cls: 'bg-[#FEE2E2] text-[#B91C1C]' },
   year_delete: { label: 'ลบข้อมูลรายปี', cls: 'bg-[#FEE2E2] text-[#B91C1C]' },
   periods_clear: { label: 'ล้างข้อมูลทั้งหมด', cls: 'bg-[#FEE2E2] text-[#B91C1C]' },
+  logs_cleared: { label: 'ล้างประวัติ Log', cls: 'bg-[#FEF3C7] text-[#92400E]' },
 };
 
 function getThaiDateKey(iso: string): string {
@@ -153,7 +156,7 @@ function matchesCategoryFilter(entry: ActivityLogEntry, filter: CategoryFilter):
 }
 
 function escapeCsvCell(value: string): string {
-  const safe = value.replace(/"/g, '""');
+  const safe = sanitizeSpreadsheetCell(value).replace(/"/g, '""');
   return `"${safe}"`;
 }
 
@@ -179,6 +182,11 @@ export function ActivityLogDrawer({
   const [errorMsg, setErrorMsg] = useState('');
 
   const fetchLogs = useCallback(async () => {
+    if (!isStaffAuthenticated) {
+      setLogs([]);
+      setErrorMsg('');
+      return;
+    }
     setLoading(true);
     setErrorMsg('');
     try {
@@ -186,12 +194,17 @@ export function ActivityLogDrawer({
         scopeFilter === 'period' && periodId
           ? `?periodId=${encodeURIComponent(periodId)}&limit=500`
           : '?limit=500';
-      const res = await fetch(`/api/logs${qs}`);
+      const res = await staffFetch(`/api/logs${qs}`);
       const data = await parseJsonResponse<{
         ready?: boolean;
         logs?: ActivityLogEntry[];
         error?: string;
       }>(res);
+      if (res.status === 401) {
+        setLogs([]);
+        onRequireStaffAuth?.();
+        return;
+      }
       if (!res.ok) {
         throw new Error(data.error || 'ไม่สามารถโหลดบันทึกการเปลี่ยนแปลงได้');
       }
@@ -204,7 +217,7 @@ export function ActivityLogDrawer({
     } finally {
       setLoading(false);
     }
-  }, [periodId, scopeFilter]);
+  }, [periodId, scopeFilter, isStaffAuthenticated, onRequireStaffAuth]);
 
   useEffect(() => {
     if (isOpen) {
@@ -361,8 +374,8 @@ export function ActivityLogDrawer({
       if (!res.ok) {
         throw new Error(data.error || 'ไม่สามารถล้าง Log ได้');
       }
-      setLogs([]);
       setConfirmClearLogs(false);
+      await fetchLogs();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'ล้าง Log ไม่สำเร็จ');
     } finally {
@@ -584,7 +597,29 @@ export function ActivityLogDrawer({
             </div>
           )}
 
-          {loading && logs.length === 0 ? (
+          {!isStaffAuthenticated ? (
+            <div className="flex flex-col items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-6 py-12 text-center">
+              <div className="mb-3 inline-flex h-11 w-11 items-center justify-center rounded-full bg-[#EFF6FF] text-[#1E3A8A]">
+                <Lock className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <p className="text-sm font-semibold text-[#111827]">
+                ประวัติการทำงานสงวนสิทธิ์เฉพาะเจ้าหน้าที่
+              </p>
+              <p className="mt-1 max-w-sm text-xs text-[#6B7280]">
+                เพื่อความปลอดภัยของบันทึกภายใน กรุณาเข้าสู่ระบบเจ้าหน้าที่ก่อนดูรายละเอียดหรือส่งออกประวัติการเปลี่ยนแปลง
+              </p>
+              {onRequireStaffAuth && (
+                <button
+                  type="button"
+                  onClick={onRequireStaffAuth}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-[#1E3A8A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1E40AF]"
+                >
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>เข้าสู่ระบบเจ้าหน้าที่</span>
+                </button>
+              )}
+            </div>
+          ) : loading && logs.length === 0 ? (
             <p className="py-10 text-center text-sm text-[#6B7280]">
               กำลังโหลดบันทึกการเปลี่ยนแปลงจาก Supabase...
             </p>
