@@ -283,7 +283,18 @@ export function OverviewView({
     const director = { male: 0, female: 0 };
     const deputy = { male: 0, female: 0 };
     const teacher = { male: 0, female: 0 };
-    const byDistrict = new Map<string, { male: number; female: number; total: number }>();
+    const byDistrict = new Map<
+      string,
+      {
+        schools: number;
+        male: number;
+        female: number;
+        total: number;
+        director: { male: number; female: number };
+        deputy: { male: number; female: number };
+        teacher: { male: number; female: number };
+      }
+    >();
 
     for (const r of records) {
       const u = staffUnitByNormName.get(normalizeSchoolName(r.school_name));
@@ -298,10 +309,25 @@ export function OverviewView({
       teacher.male += u.teacher.male;
       teacher.female += u.teacher.female;
       const dKey = r.district || 'ไม่ระบุ';
-      const prev = byDistrict.get(dKey) ?? { male: 0, female: 0, total: 0 };
+      const prev = byDistrict.get(dKey) ?? {
+        schools: 0,
+        male: 0,
+        female: 0,
+        total: 0,
+        director: { male: 0, female: 0 },
+        deputy: { male: 0, female: 0 },
+        teacher: { male: 0, female: 0 },
+      };
+      prev.schools += 1;
       prev.male += u.totalMale;
       prev.female += u.totalFemale;
       prev.total += u.totalMale + u.totalFemale;
+      prev.director.male += u.director.male;
+      prev.director.female += u.director.female;
+      prev.deputy.male += u.deputy.male;
+      prev.deputy.female += u.deputy.female;
+      prev.teacher.male += u.teacher.male;
+      prev.teacher.female += u.teacher.female;
       byDistrict.set(dKey, prev);
     }
 
@@ -1180,6 +1206,81 @@ export function OverviewView({
               );
             })}
           </div>
+
+          {staffGenderSummary.byDistrict.size > 0 && (
+            <div className="border-t border-[#E5E7EB] p-4 sm:px-6 sm:py-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#374151]">
+                  แยกตามอำเภอ (คลิกการ์ดเพื่อกรองอำเภอ)
+                </span>
+                {selectedDistrict !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectDistrict('all')}
+                    className="text-xs font-medium text-[#1E3A8A] hover:underline"
+                  >
+                    แสดงทุกอำเภอ
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {Array.from(staffGenderSummary.byDistrict.entries())
+                  .sort((a, b) => b[1].total - a[1].total)
+                  .map(([dist, info]) => {
+                    const isSelected = selectedDistrict === dist;
+                    const mPct = info.total > 0 ? (info.male / info.total) * 100 : 0;
+                    const fPct = info.total > 0 ? (info.female / info.total) * 100 : 0;
+
+                    return (
+                      <button
+                        key={dist}
+                        type="button"
+                        onClick={() => onSelectDistrict(isSelected ? 'all' : dist)}
+                        className={`flex flex-col rounded-lg border p-3.5 text-left transition-colors tabular-nums ${
+                          isSelected
+                            ? 'border-[#1E3A8A] bg-[#EFF6FF]/60 ring-1 ring-[#1E3A8A]'
+                            : 'border-[#E5E7EB] bg-[#F9FAFB]/50 hover:border-[#93C5FD] hover:bg-white'
+                        }`}
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-sm font-semibold text-[#111827]">
+                            อ.{dist}
+                          </span>
+                          <span className="font-mono-num text-xs text-[#6B7280] whitespace-nowrap">
+                            {formatNumber(info.total)} คน
+                          </span>
+                        </div>
+
+                        <div className="mt-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between text-sm font-mono-num">
+                            <span className="font-semibold text-[#1D4ED8]">
+                              ช {formatNumber(info.male)}{' '}
+                              <span className="text-[11px] font-normal text-[#6B7280]">
+                                ({mPct.toFixed(0)}%)
+                              </span>
+                            </span>
+                            <span className="font-semibold text-[#BE185D]">
+                              ญ {formatNumber(info.female)}{' '}
+                              <span className="text-[11px] font-normal text-[#6B7280]">
+                                ({fPct.toFixed(0)}%)
+                              </span>
+                            </span>
+                          </div>
+                          <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[#E5E7EB]">
+                            <div className="bg-[#2563EB]" style={{ width: `${mPct}%` }} />
+                            <div className="bg-[#EC4899]" style={{ width: `${fPct}%` }} />
+                          </div>
+                          <div className="text-[11px] text-[#6B7280]">
+                            {formatNumber(info.schools)} โรงเรียน
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
         </section>
       )}
 
