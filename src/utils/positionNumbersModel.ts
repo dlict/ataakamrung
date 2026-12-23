@@ -1,4 +1,5 @@
 import type { SchoolStaffingRecord } from '../types/staffing';
+import type { StaffGenderSummaryData, UnitStaffGenderRecord } from '../data/staffGender2569';
 import {
   EXTERNAL_DISTRICT_CODE,
   type OverallSimulationOverride,
@@ -266,9 +267,36 @@ export interface PayrollCsvParseSummary {
   sourcePeriod: string;
 }
 
+export function parseThaiPrefixGender(rawPrefix: string): 'male' | 'female' | 'vacant' | 'unknown' {
+  const s = (rawPrefix || '').replace(/\s+/g, '').toLowerCase();
+  if (!s || s === 'ว่าง') return 'vacant';
+  if (
+    s.includes('หญิง') ||
+    s.startsWith('นาง') ||
+    s.startsWith('น.ส.') ||
+    s.startsWith('นส.') ||
+    s.includes('ด.ญ.')
+  ) {
+    return 'female';
+  }
+  if (
+    s.startsWith('นาย') ||
+    s.includes('ว่าที่ร.ต') ||
+    s.includes('ร.ต.') ||
+    s.includes('สิบเอก') ||
+    s.includes('จ.ส.ต') ||
+    s.includes('ส.อ.') ||
+    s.includes('ด.ช.')
+  ) {
+    return 'male';
+  }
+  return 'unknown';
+}
+
 export interface PayrollCsvParseResult {
   items: SchoolPositionItem[];
   summary: PayrollCsvParseSummary;
+  genderSummary: StaffGenderSummaryData;
 }
 
 /**
@@ -310,6 +338,8 @@ export function parsePayrollPositionNumbersCsv(
   }
 
   let currentUnit: CurrentUnit | null = null;
+  let currentGenderUnit: UnitStaffGenderRecord | null = null;
+  const genderUnits: UnitStaffGenderRecord[] = [];
   const items: SchoolPositionItem[] = [];
   const seenKeys = new Set<string>();
   const matchedSchoolCodes = new Set<string>();
@@ -350,6 +380,24 @@ export function parsePayrollPositionNumbersCsv(
           };
         }
       }
+      currentGenderUnit = {
+        unitKey:
+          currentUnit.unitType === 'district_office'
+            ? 'district_office'
+            : normalizeSchoolMatchKey(currentUnit.schoolName),
+        schoolName: currentUnit.schoolName,
+        unitType: currentUnit.unitType,
+        director: { male: 0, female: 0 },
+        deputy: { male: 0, female: 0 },
+        teacher: { male: 0, female: 0 },
+        districtAdmin: { male: 0, female: 0 },
+        supervisor: { male: 0, female: 0 },
+        other: { male: 0, female: 0 },
+        totalMale: 0,
+        totalFemale: 0,
+        vacantCount: 0,
+      };
+      genderUnits.push(currentGenderUnit);
       continue;
     }
 
@@ -416,6 +464,23 @@ export function parsePayrollPositionNumbersCsv(
     if (status === 'vacant') vacantCount += 1;
     else occupiedCount += 1;
 
+    if (currentGenderUnit) {
+      const gender = parseThaiPrefixGender(col1);
+      if (gender === 'vacant') {
+        currentGenderUnit.vacantCount += 1;
+      } else if (gender === 'male' || gender === 'female') {
+        if (category === 'director') currentGenderUnit.director[gender] += 1;
+        else if (category === 'deputy') currentGenderUnit.deputy[gender] += 1;
+        else if (category === 'teacher') currentGenderUnit.teacher[gender] += 1;
+        else if (category === 'district_admin') currentGenderUnit.districtAdmin[gender] += 1;
+        else if (category === 'supervisor') currentGenderUnit.supervisor[gender] += 1;
+        else currentGenderUnit.other[gender] += 1;
+
+        if (gender === 'male') currentGenderUnit.totalMale += 1;
+        else currentGenderUnit.totalFemale += 1;
+      }
+    }
+
     if (currentUnit.unitType === 'district_office') {
       districtOfficeCount += 1;
     } else {
@@ -451,6 +516,10 @@ export function parsePayrollPositionNumbersCsv(
       districtOfficeCount,
       unmatchedUnits: Array.from(unmatchedUnitsSet),
       sourcePeriod: detectedPeriod,
+    },
+    genderSummary: {
+      sourcePeriod: detectedPeriod,
+      units: genderUnits,
     },
   };
 }
@@ -1083,3 +1152,88 @@ export function applyAllInternalTransferMoves<T extends TransferMoveDescriptor &
 
   return { items: working, movedCount, updatedTransfers };
 }
+
+export type PositionVerificationStatus = 'verified' | 'issue';
+export type PositionVerificationState = 'verified' | 'changed' | 'issue' | 'pending';
+
+export interface PositionVerificationRecord {
+  positionId: string;
+  status: PositionVerificationStatus;
+  verifiedAt: string;
+  verifiedBy: string;
+  note: string;
+  signature: string;
+}
+
+export function buildPositionVerificationSignature(
+  item: Pick<
+    SchoolPositionItem,
+    | 'schoolCode'
+    | 'positionNo'
+    | 'directPayNo'
+    | 'category'
+    | 'status'
+    | 'positionTitle'
+    | 'academicRank'
+  >
+): string {
+  return [
+    (item.schoolCode ?? '').trim(),
+    (item.positionNo ?? '').trim(),
+    (item.directPayNo ?? '').trim(),
+    (item.category ?? '').trim(),
+    (item.status ?? '').trim(),
+    (item.positionTitle ?? '').trim(),
+    (item.academicRank ?? '').trim(),
+  ].join('|');
+}
+
+export function getPositionVerificationState(
+  item: SchoolPositionItem,
+  verifications: Readonly<Record<string, PositionVerificationRecord>>
+): PositionVerificationState {
+  const rec = verifications[item.id];
+  if (!rec) return 'pending';
+  if (rec.status === 'issue') return 'issue';
+  const currentSig = buildPositionVerificationSignature(item);
+  if (rec.signature && rec.signature !== currentSig) {
+    return 'changed';
+  }
+  return 'verified';
+}
+
+export interface SchoolVerificationSummary {
+  total: number;
+  verified: number;
+  changed: number;
+  issue: number;
+  pending: number;
+  allCertified: boolean;
+}
+
+export function computeVerificationSummary(
+  items: readonly SchoolPositionItem[],
+  verifications: Readonly<Record<string, PositionVerificationRecord>>
+): SchoolVerificationSummary {
+  let verified = 0;
+  let changed = 0;
+  let issue = 0;
+  let pending = 0;
+  for (const item of items) {
+    const state = getPositionVerificationState(item, verifications);
+    if (state === 'verified') verified += 1;
+    else if (state === 'changed') changed += 1;
+    else if (state === 'issue') issue += 1;
+    else pending += 1;
+  }
+  const total = items.length;
+  return {
+    total,
+    verified,
+    changed,
+    issue,
+    pending,
+    allCertified: total > 0 && verified === total,
+  };
+}
+

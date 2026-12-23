@@ -3333,6 +3333,21 @@ export function createApiApp(): Express {
 
       const result = await savePositionItemsToSupabase(client, status, finalItems, updatedAt);
 
+      if (status.workloadStateReady && body.genderSummary && typeof body.genderSummary === 'object') {
+        const cleanGender = sanitizeStaffGenderSummary(body.genderSummary, sourcePeriod);
+        if (cleanGender.units.length > 0) {
+          await client.from('workload_report_states').upsert(
+            {
+              id: 'staff_gender_summary',
+              schools_data: cleanGender,
+              signoff_meta: { units: cleanGender.units.length, sourcePeriod: cleanGender.sourcePeriod },
+              updated_at: updatedAt,
+            },
+            { onConflict: 'id' }
+          );
+        }
+      }
+
       const schoolUnits = new Set(
         dedupedIncoming.filter((x) => x.unitType !== 'district_office').map((x) => x.schoolCode)
       );
@@ -3379,6 +3394,285 @@ export function createApiApp(): Express {
     } catch (err) {
       res.status(500).json({
         error: safeErrorMessage(err, 'นำเข้าเลขที่ตำแหน่งจากบัญชีถือจ่ายไม่สำเร็จ'),
+      });
+    }
+  });
+
+  // Position Verifications / Certifications (Supabase workload_report_states id='position_verifications')
+  function sanitizeVerificationMap(raw: unknown): Record<string, {
+    positionId: string;
+    status: 'verified' | 'issue';
+    verifiedAt: string;
+    verifiedBy: string;
+    note: string;
+    signature: string;
+  }> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, {
+      positionId: string;
+      status: 'verified' | 'issue';
+      verifiedAt: string;
+      verifiedBy: string;
+      note: string;
+      signature: string;
+    }> = {};
+    for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+      const positionId = sanitizeText(key, 80);
+      if (!positionId || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+      const obj = val as Record<string, unknown>;
+      const statusRaw = sanitizeText(obj.status, 20);
+      if (statusRaw !== 'verified' && statusRaw !== 'issue') continue;
+      out[positionId] = {
+        positionId,
+        status: statusRaw,
+        verifiedAt: sanitizeText(obj.verifiedAt, 64) || new Date().toISOString(),
+        verifiedBy: sanitizeText(obj.verifiedBy, 120),
+        note: sanitizeText(obj.note, 400),
+        signature: sanitizeText(obj.signature, 400),
+      };
+    }
+    return out;
+  }
+
+  app.get('/api/position-verifications', async (_req, res) => {
+    try {
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.workloadStateReady) {
+        res.json({
+          ready: false,
+          verifications: {},
+          updated_at: null,
+        });
+        return;
+      }
+
+      const client = getSupabaseClient()!;
+      const { data, error } = await client
+        .from('workload_report_states')
+        .select('schools_data, updated_at')
+        .eq('id', 'position_verifications')
+        .maybeSingle();
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      const rawObj =
+        data?.schools_data && typeof data.schools_data === 'object' && !Array.isArray(data.schools_data)
+          ? (data.schools_data as Record<string, unknown>)
+          : {};
+      res.json({
+        ready: true,
+        verifications: sanitizeVerificationMap(rawObj.items),
+        updated_at: data?.updated_at ?? null,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: safeErrorMessage(err, 'ไม่สามารถโหลดสถานะการรับรองตำแหน่งได้'),
+      });
+    }
+  });
+
+  app.post('/api/position-verifications/batch', requireStaffAuth, async (req, res) => {
+    try {
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.workloadStateReady) {
+        res.status(503).json({
+          ready: false,
+          error: 'ยังไม่ได้เชื่อมต่อตารางฐานข้อมูล Supabase สำหรับบันทึกการรับรองตำแหน่ง',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const updatesRaw = Array.isArray(body.updates) ? body.updates : [];
+      if (updatesRaw.length === 0) {
+        res.status(400).json({ error: 'ไม่มีรายการที่จะอัปเดตสถานะการรับรอง' });
+        return;
+      }
+
+      const client = getSupabaseClient()!;
+      const { data: existingRow, error: readErr } = await client
+        .from('workload_report_states')
+        .select('schools_data')
+        .eq('id', 'position_verifications')
+        .maybeSingle();
+
+      if (readErr) {
+        throw new Error(readErr.message);
+      }
+
+      const existingObj =
+        existingRow?.schools_data &&
+        typeof existingRow.schools_data === 'object' &&
+        !Array.isArray(existingRow.schools_data)
+          ? (existingRow.schools_data as Record<string, unknown>)
+          : {};
+      const nextMap = sanitizeVerificationMap(existingObj.items);
+      const nowIso = new Date().toISOString();
+
+      let verifiedCount = 0;
+      let issueCount = 0;
+      let clearedCount = 0;
+
+      for (const rawEntry of updatesRaw.slice(0, 5000)) {
+        if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
+        const entry = rawEntry as Record<string, unknown>;
+        const positionId = sanitizeText(entry.positionId, 80);
+        if (!positionId) continue;
+        const nextStatus = sanitizeText(entry.status, 20);
+        if (nextStatus === 'clear') {
+          if (nextMap[positionId]) {
+            delete nextMap[positionId];
+            clearedCount += 1;
+          }
+          continue;
+        }
+        if (nextStatus !== 'verified' && nextStatus !== 'issue') continue;
+        nextMap[positionId] = {
+          positionId,
+          status: nextStatus,
+          verifiedAt: nowIso,
+          verifiedBy: sanitizeText(entry.verifiedBy, 120) || 'เจ้าหน้าที่',
+          note: sanitizeText(entry.note, 400),
+          signature: sanitizeText(entry.signature, 400),
+        };
+        if (nextStatus === 'verified') verifiedCount += 1;
+        else issueCount += 1;
+      }
+
+      const totalCount = Object.keys(nextMap).length;
+      const { error: upErr } = await client.from('workload_report_states').upsert(
+        {
+          id: 'position_verifications',
+          schools_data: { items: nextMap },
+          signoff_meta: { count: totalCount },
+          updated_at: nowIso,
+        },
+        { onConflict: 'id' }
+      );
+      if (upErr) {
+        throw new Error(upErr.message);
+      }
+
+      const logRaw = body.logEntry;
+      if (logRaw && typeof logRaw === 'object' && !Array.isArray(logRaw)) {
+        const logObj = logRaw as Record<string, unknown>;
+        const actionType = sanitizeText(logObj.action_type, 64) || 'position_verify';
+        const summary = sanitizeText(logObj.summary, 500);
+        if (summary) {
+          const periodIdRaw = sanitizeText(logObj.period_id, 64);
+          await writeActivityLog(client, {
+            period_id: periodIdRaw && UUID_REGEX.test(periodIdRaw) ? periodIdRaw : null,
+            action_type: actionType,
+            target_scope: 'position_numbers',
+            school_code: sanitizeText(logObj.school_code, 32),
+            school_name: sanitizeText(logObj.school_name, 200),
+            summary,
+            details: {
+              ...sanitizeLogDetails(logObj.details),
+              verifiedCount,
+              issueCount,
+              clearedCount,
+            },
+          });
+        }
+      }
+
+      res.json({
+        ok: true,
+        ready: true,
+        verifications: nextMap,
+        updated_at: nowIso,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: safeErrorMessage(err, 'บันทึกสถานะการรับรองตำแหน่งลง Supabase ไม่สำเร็จ'),
+      });
+    }
+  });
+
+  function sanitizePair(raw: unknown): { male: number; female: number } {
+    const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    const toNonNegInt = (v: unknown) => {
+      const n = Math.round(Number(v));
+      return Number.isFinite(n) && n > 0 ? Math.min(n, 10000) : 0;
+    };
+    return {
+      male: toNonNegInt(obj.male),
+      female: toNonNegInt(obj.female),
+    };
+  }
+
+  function sanitizeStaffGenderSummary(raw: unknown, fallbackPeriod = '') {
+    const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    const sourcePeriod = sanitizeText(obj.sourcePeriod, 120) || fallbackPeriod || 'บัญชีถือจ่าย จ.18';
+    const rawUnits = Array.isArray(obj.units) ? obj.units : [];
+    const units = rawUnits.slice(0, 500).map((entry) => {
+      const u = entry && typeof entry === 'object' && !Array.isArray(entry) ? (entry as Record<string, unknown>) : {};
+      const unitType: 'school' | 'district_office' =
+        u.unitType === 'district_office' ? 'district_office' : 'school';
+      const director = sanitizePair(u.director);
+      const deputy = sanitizePair(u.deputy);
+      const teacher = sanitizePair(u.teacher);
+      const districtAdmin = sanitizePair(u.districtAdmin);
+      const supervisor = sanitizePair(u.supervisor);
+      const other = sanitizePair(u.other);
+      const totalMale =
+        director.male + deputy.male + teacher.male + districtAdmin.male + supervisor.male + other.male;
+      const totalFemale =
+        director.female +
+        deputy.female +
+        teacher.female +
+        districtAdmin.female +
+        supervisor.female +
+        other.female;
+      const vacantRaw = Math.round(Number(u.vacantCount));
+      const vacantCount = Number.isFinite(vacantRaw) && vacantRaw > 0 ? Math.min(vacantRaw, 10000) : 0;
+      return {
+        unitKey: sanitizeText(u.unitKey, 160),
+        schoolName: sanitizeText(u.schoolName, 200),
+        unitType,
+        director,
+        deputy,
+        teacher,
+        districtAdmin,
+        supervisor,
+        other,
+        totalMale,
+        totalFemale,
+        vacantCount,
+      };
+    }).filter((u) => u.unitKey && u.schoolName);
+    return { sourcePeriod, units };
+  }
+
+  app.get('/api/staff-gender-summary', async (_req, res) => {
+    try {
+      const status = await checkSupabaseStatus();
+      if (!status.tablesReady || !status.workloadStateReady) {
+        res.json({ ready: false, data: null, updated_at: null });
+        return;
+      }
+      const client = getSupabaseClient()!;
+      const { data, error } = await client
+        .from('workload_report_states')
+        .select('schools_data, updated_at')
+        .eq('id', 'staff_gender_summary')
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      if (!data?.schools_data) {
+        res.json({ ready: true, data: null, updated_at: null });
+        return;
+      }
+      res.json({
+        ready: true,
+        data: sanitizeStaffGenderSummary(data.schools_data),
+        updated_at: data.updated_at ?? null,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: safeErrorMessage(err, 'ไม่สามารถโหลดสรุปสัดส่วนข้าราชการชาย/หญิงได้'),
       });
     }
   });

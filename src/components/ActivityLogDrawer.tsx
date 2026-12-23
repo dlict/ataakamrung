@@ -52,6 +52,9 @@ const ACTION_LABELS: Record<string, { label: string; cls: string }> = {
   position_number_import: { label: 'นำเข้าตำแหน่งเลขที่', cls: 'bg-[#E0E7FF] text-[#3730A3]' },
   position_move: { label: 'ย้ายตำแหน่ง (ตัดโอน)', cls: 'bg-[#D1FAE5] text-[#065F46]' },
   position_move_undo: { label: 'คืนตำแหน่งที่ย้าย', cls: 'bg-[#FEE2E2] text-[#B91C1C]' },
+  position_verify: { label: 'รับรองตำแหน่ง', cls: 'bg-[#DCFCE7] text-[#15803D]' },
+  position_verify_issue: { label: 'แจ้งข้อสังเกตตำแหน่ง', cls: 'bg-[#FEF3C7] text-[#92400E]' },
+  position_verify_clear: { label: 'ยกเลิกรับรองตำแหน่ง', cls: 'bg-[#F3F4F6] text-[#374151]' },
   school_note_edit: { label: 'บันทึกหมายเหตุ', cls: 'bg-[#EFF6FF] text-[#1E3A8A]' },
   section_73_toggle: { label: 'เกณฑ์ข้อ 7.3', cls: 'bg-[#E0E7FF] text-[#3730A3]' },
   excel_export: { label: 'ส่งออก Excel', cls: 'bg-[#DCFCE7] text-[#166534]' },
@@ -160,6 +163,7 @@ function matchesCategoryFilter(entry: ActivityLogEntry, filter: CategoryFilter):
   if (filter === 'position_numbers') {
     return (
       entry.action_type.startsWith('position_number_') ||
+      entry.action_type.startsWith('position_verify') ||
       entry.action_type === 'position_move' ||
       entry.action_type === 'position_move_undo' ||
       entry.action_type === 'position_transfer' ||
@@ -321,7 +325,10 @@ export function ActivityLogDrawer({
             transferCount += 1;
           } else if (item.action_type === 'school_note_edit') {
             noteCount += 1;
-          } else if (item.action_type.startsWith('position_number_')) {
+          } else if (
+            item.action_type.startsWith('position_number_') ||
+            item.action_type.startsWith('position_verify')
+          ) {
             positionCount += 1;
           }
         }

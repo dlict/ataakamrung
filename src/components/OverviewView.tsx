@@ -35,9 +35,16 @@ import {
   computeOverallSchool,
   EXTERNAL_DISTRICT_CODE,
   TRANSFER_POSITION_LABELS,
+  type OverallSimulationOverride,
   type PositionTransfer,
 } from '../utils/overallStaffingModel';
+import {
+  STAFF_GENDER_BASELINE,
+  type StaffGenderSummaryData,
+  type UnitStaffGenderRecord,
+} from '../data/staffGender2569';
 import type { SchoolPositionItem } from '../utils/positionNumbersModel';
+import { normalizeSchoolName } from '../utils/schoolmisParser';
 import { DistrictComparisonChart } from './DistrictComparisonChart';
 import { DistrictPositionChart } from './DistrictPositionChart';
 import { SchoolDistributionCharts } from './SchoolDistributionCharts';
@@ -47,6 +54,7 @@ interface OverviewViewProps {
   records: SchoolStaffingRecord[];
   allDimensionRecords: SchoolStaffingRecord[];
   allPeriodRecords: SchoolStaffingRecord[];
+  rawPeriodRecords?: SchoolStaffingRecord[];
   summary: AggregateSummary;
   districtBreakdown: DistrictSummary[];
   periods: ReportPeriod[];
@@ -61,17 +69,89 @@ interface OverviewViewProps {
   onSelectSchool: (school: SchoolStaffingRecord) => void;
   onNavigateToSchools: () => void;
   transfers?: PositionTransfer[];
+  simOverrides?: Record<string, OverallSimulationOverride>;
   positionNumbers?: SchoolPositionItem[];
   studentBreakdowns?: SchoolStudentBreakdown[] | null;
   onNavigateToOverallTransfers?: () => void;
 }
 
 type PriorityMode = 'deficit' | 'surplus' | 'vacant' | 'vacant_director' | 'retiring';
+type PositionRoleFilter = 'all' | 'director' | 'deputy' | 'teacher';
+
+const ROLE_FILTER_OPTIONS: ReadonlyArray<{ id: PositionRoleFilter; label: string; shortLabel: string }> = [
+  { id: 'all', label: 'ทั้งหมด (ผอ./รอง/ครู)', shortLabel: 'รวม' },
+  { id: 'director', label: 'ผอ.', shortLabel: 'ผอ.' },
+  { id: 'deputy', label: 'รอง ผอ.', shortLabel: 'รอง ผอ.' },
+  { id: 'teacher', label: 'ครู', shortLabel: 'ครู' },
+];
+
+function getRoleMetrics(s: SchoolStaffingRecord, role: PositionRoleFilter) {
+  const vacantCounts = getVacantCounts(s);
+  if (role === 'director') {
+    const pct =
+      s.criteria_director > 0
+        ? Number(((s.diff_director / s.criteria_director) * 100).toFixed(1))
+        : 0;
+    return {
+      actual: s.actual_director,
+      criteria: s.criteria_director,
+      diff: s.diff_director,
+      diffPct: pct,
+      vacant: vacantCounts.director,
+      retire: s.retire_director,
+      deficitText: s.diff_director < 0 ? `ขาด ผอ. ${formatNumber(Math.abs(s.diff_director))}` : '',
+      surplusText: s.diff_director > 0 ? `เกิน ผอ. ${formatNumber(s.diff_director)}` : '',
+      vacantText: vacantCounts.director > 0 ? `ว่าง ผอ. ${formatNumber(vacantCounts.director)}` : '',
+    };
+  }
+  if (role === 'deputy') {
+    const pct =
+      s.criteria_deputy > 0
+        ? Number(((s.diff_deputy / s.criteria_deputy) * 100).toFixed(1))
+        : 0;
+    return {
+      actual: s.actual_deputy,
+      criteria: s.criteria_deputy,
+      diff: s.diff_deputy,
+      diffPct: pct,
+      vacant: vacantCounts.deputy,
+      retire: s.retire_deputy,
+      deficitText: s.diff_deputy < 0 ? `ขาด รอง ผอ. ${formatNumber(Math.abs(s.diff_deputy))}` : '',
+      surplusText: s.diff_deputy > 0 ? `เกิน รอง ผอ. ${formatNumber(s.diff_deputy)}` : '',
+      vacantText: vacantCounts.deputy > 0 ? `ว่าง รอง ${formatNumber(vacantCounts.deputy)}` : '',
+    };
+  }
+  if (role === 'teacher') {
+    return {
+      actual: s.actual_teacher,
+      criteria: s.criteria_teacher,
+      diff: s.diff_teacher,
+      diffPct: s.diff_teacher_pct,
+      vacant: vacantCounts.teacher,
+      retire: s.retire_teacher,
+      deficitText: s.diff_teacher < 0 ? `ขาด ครู ${formatNumber(Math.abs(s.diff_teacher))}` : '',
+      surplusText: s.diff_teacher > 0 ? `เกิน ครู ${formatNumber(s.diff_teacher)}` : '',
+      vacantText: vacantCounts.teacher > 0 ? `ว่าง ครู ${formatNumber(vacantCounts.teacher)}` : '',
+    };
+  }
+  return {
+    actual: s.actual_total,
+    criteria: s.criteria_total,
+    diff: s.diff_total,
+    diffPct: s.diff_teacher_pct,
+    vacant: vacantCounts.total,
+    retire: s.retire_total,
+    deficitText: formatDeficitPositionsText(s),
+    surplusText: formatSurplusPositionsText(s),
+    vacantText: formatVacantPositionsText(s),
+  };
+}
 
 export function OverviewView({
   records,
   allDimensionRecords,
   allPeriodRecords,
+  rawPeriodRecords,
   summary,
   districtBreakdown,
   periods,
@@ -86,12 +166,34 @@ export function OverviewView({
   onSelectSchool,
   onNavigateToSchools,
   transfers = [],
+  simOverrides = {},
   positionNumbers = [],
   studentBreakdowns = null,
   onNavigateToOverallTransfers,
 }: OverviewViewProps) {
   const [priorityMode, setPriorityMode] = useState<PriorityMode>('deficit');
+  const [roleFilter, setRoleFilter] = useState<PositionRoleFilter>('all');
   const [openTooltip, setOpenTooltip] = useState<'diff' | 'reality' | 'overall' | null>(null);
+  const [staffGenderData, setStaffGenderData] = useState<StaffGenderSummaryData>(
+    STAFF_GENDER_BASELINE
+  );
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/staff-gender-summary')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json: { data?: StaffGenderSummaryData | null } | null) => {
+        if (active && json?.data && Array.isArray(json.data.units) && json.data.units.length > 0) {
+          setStaffGenderData(json.data);
+        }
+      })
+      .catch(() => {
+        // Keep baseline anonymous counts on transient fetch error
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (
@@ -114,13 +216,177 @@ export function OverviewView({
     [allDimensionRecords]
   );
 
+  const { breakdownByCode, breakdownByName } = useMemo(() => {
+    const byCode = new Map<string, SchoolStudentBreakdown>();
+    const byName = new Map<string, SchoolStudentBreakdown>();
+    for (const b of studentBreakdowns ?? []) {
+      byCode.set(b.school_code, b);
+      byName.set(normalizeSchoolName(b.school_name), b);
+    }
+    return { breakdownByCode: byCode, breakdownByName: byName };
+  }, [studentBreakdowns]);
+
+  const genderSummary = useMemo(() => {
+    let male = 0;
+    let female = 0;
+    let matchedSchools = 0;
+    const byDistrict = new Map<string, { male: number; female: number; total: number }>();
+
+    for (const r of records) {
+      const bd =
+        breakdownByCode.get(r.school_code) ??
+        breakdownByName.get(normalizeSchoolName(r.school_name));
+      if (!bd) continue;
+      matchedSchools += 1;
+      const m = bd.total_male || 0;
+      const f = bd.total_female || 0;
+      male += m;
+      female += f;
+      const dKey = r.district || 'ไม่ระบุ';
+      const prev = byDistrict.get(dKey) ?? { male: 0, female: 0, total: 0 };
+      prev.male += m;
+      prev.female += f;
+      prev.total += m + f;
+      byDistrict.set(dKey, prev);
+    }
+    const total = male + female;
+    return {
+      male,
+      female,
+      total,
+      matchedSchools,
+      totalSchools: records.length,
+      malePct: total > 0 ? (male / total) * 100 : 0,
+      femalePct: total > 0 ? (female / total) * 100 : 0,
+      hasData: matchedSchools > 0 && total > 0,
+      byDistrict,
+    };
+  }, [records, breakdownByCode, breakdownByName]);
+
+  const { staffUnitByNormName, districtOfficeGender } = useMemo(() => {
+    const map = new Map<string, UnitStaffGenderRecord>();
+    let distUnit: UnitStaffGenderRecord | null = null;
+    for (const u of staffGenderData.units) {
+      if (u.unitType === 'district_office') {
+        distUnit = u;
+      } else {
+        map.set(normalizeSchoolName(u.schoolName), u);
+      }
+    }
+    return { staffUnitByNormName: map, districtOfficeGender: distUnit };
+  }, [staffGenderData]);
+
+  const staffGenderSummary = useMemo(() => {
+    let male = 0;
+    let female = 0;
+    let matchedSchools = 0;
+    const director = { male: 0, female: 0 };
+    const deputy = { male: 0, female: 0 };
+    const teacher = { male: 0, female: 0 };
+    const byDistrict = new Map<string, { male: number; female: number; total: number }>();
+
+    for (const r of records) {
+      const u = staffUnitByNormName.get(normalizeSchoolName(r.school_name));
+      if (!u) continue;
+      matchedSchools += 1;
+      male += u.totalMale;
+      female += u.totalFemale;
+      director.male += u.director.male;
+      director.female += u.director.female;
+      deputy.male += u.deputy.male;
+      deputy.female += u.deputy.female;
+      teacher.male += u.teacher.male;
+      teacher.female += u.teacher.female;
+      const dKey = r.district || 'ไม่ระบุ';
+      const prev = byDistrict.get(dKey) ?? { male: 0, female: 0, total: 0 };
+      prev.male += u.totalMale;
+      prev.female += u.totalFemale;
+      prev.total += u.totalMale + u.totalFemale;
+      byDistrict.set(dKey, prev);
+    }
+
+    const total = male + female;
+    const includeDistrictOffice =
+      selectedDistrict === 'all' &&
+      selectedSize === 'all' &&
+      selectedType === 'all' &&
+      selectedCriteriaFilter === 'all' &&
+      districtOfficeGender !== null;
+
+    const officeMale = includeDistrictOffice ? districtOfficeGender.totalMale : 0;
+    const officeFemale = includeDistrictOffice ? districtOfficeGender.totalFemale : 0;
+
+    return {
+      sourcePeriod: staffGenderData.sourcePeriod,
+      male,
+      female,
+      total,
+      matchedSchools,
+      totalSchools: records.length,
+      malePct: total > 0 ? (male / total) * 100 : 0,
+      femalePct: total > 0 ? (female / total) * 100 : 0,
+      director,
+      deputy,
+      teacher,
+      includeDistrictOffice,
+      officeMale,
+      officeFemale,
+      officeAdmin: districtOfficeGender?.districtAdmin ?? { male: 0, female: 0 },
+      officeSupervisor: districtOfficeGender?.supervisor ?? { male: 0, female: 0 },
+      grandMale: male + officeMale,
+      grandFemale: female + officeFemale,
+      hasData: matchedSchools > 0 && total > 0,
+      byDistrict,
+    };
+  }, [
+    records,
+    staffUnitByNormName,
+    staffGenderData.sourcePeriod,
+    districtOfficeGender,
+    selectedDistrict,
+    selectedSize,
+    selectedType,
+    selectedCriteriaFilter,
+  ]);
+
   const sizeBreakdown = useMemo(() => {
-    const map = new Map<string, { count: number; students: number; diff: number }>();
+    const map = new Map<
+      string,
+      {
+        count: number;
+        students: number;
+        male: number;
+        female: number;
+        staffMale: number;
+        staffFemale: number;
+        diff: number;
+      }
+    >();
     for (const r of records) {
       const key = r.school_size || 'ไม่ระบุ';
-      const prev = map.get(key) ?? { count: 0, students: 0, diff: 0 };
+      const prev = map.get(key) ?? {
+        count: 0,
+        students: 0,
+        male: 0,
+        female: 0,
+        staffMale: 0,
+        staffFemale: 0,
+        diff: 0,
+      };
       prev.count += 1;
       prev.students += r.students_count;
+      const bd =
+        breakdownByCode.get(r.school_code) ??
+        breakdownByName.get(normalizeSchoolName(r.school_name));
+      if (bd) {
+        prev.male += bd.total_male || 0;
+        prev.female += bd.total_female || 0;
+      }
+      const su = staffUnitByNormName.get(normalizeSchoolName(r.school_name));
+      if (su) {
+        prev.staffMale += su.totalMale;
+        prev.staffFemale += su.totalFemale;
+      }
       prev.diff += r.diff_total;
       map.set(key, prev);
     }
@@ -130,7 +396,7 @@ export function OverviewView({
       const ib = order.indexOf(b[0]);
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
     });
-  }, [records]);
+  }, [records, breakdownByCode, breakdownByName, staffUnitByNormName]);
 
   const featureBreakdown = useMemo(() => {
     const map = new Map<string, number>();
@@ -171,25 +437,69 @@ export function OverviewView({
     ];
   }, [records]);
 
+  const roleCounts = useMemo(() => {
+    let deficit = 0;
+    let surplus = 0;
+    let vacant = 0;
+    let retiring = 0;
+    for (const r of records) {
+      const m = getRoleMetrics(r, roleFilter);
+      if (m.diff < 0) deficit += 1;
+      else if (m.diff > 0) surplus += 1;
+      if (m.vacant > 0) vacant += 1;
+      if (m.retire > 0) retiring += 1;
+    }
+    return { deficit, surplus, vacant, retiring };
+  }, [records, roleFilter]);
+
+  const roleOptionCounts = useMemo(() => {
+    const countFor = (role: PositionRoleFilter) => {
+      let c = 0;
+      for (const r of records) {
+        const m = getRoleMetrics(r, role);
+        if (priorityMode === 'deficit' && m.diff < 0) c += 1;
+        else if (priorityMode === 'surplus' && m.diff > 0) c += 1;
+        else if (priorityMode === 'vacant' && m.vacant > 0) c += 1;
+        else if (priorityMode === 'vacant_director' && r.criteria_director > r.actual_director) c += 1;
+        else if (priorityMode === 'retiring' && m.retire > 0) c += 1;
+      }
+      return c;
+    };
+    return {
+      all: countFor('all'),
+      director: countFor('director'),
+      deputy: countFor('deputy'),
+      teacher: countFor('teacher'),
+    };
+  }, [records, priorityMode]);
+
   const prioritySchools = useMemo(() => {
     if (priorityMode === 'deficit') {
       return [...records]
-        .filter((r) => r.diff_total < 0)
-        .sort((a, b) => a.diff_total - b.diff_total || a.diff_teacher_pct - b.diff_teacher_pct)
-        .slice(0, 10);
+        .filter((r) => getRoleMetrics(r, roleFilter).diff < 0)
+        .sort((a, b) => {
+          const ma = getRoleMetrics(a, roleFilter);
+          const mb = getRoleMetrics(b, roleFilter);
+          return ma.diff - mb.diff || ma.diffPct - mb.diffPct;
+        })
+        .slice(0, roleFilter === 'all' ? 10 : 25);
     }
     if (priorityMode === 'surplus') {
       return [...records]
-        .filter((r) => r.diff_total > 0)
-        .sort((a, b) => b.diff_total - a.diff_total || b.diff_teacher_pct - b.diff_teacher_pct)
-        .slice(0, 10);
+        .filter((r) => getRoleMetrics(r, roleFilter).diff > 0)
+        .sort((a, b) => {
+          const ma = getRoleMetrics(a, roleFilter);
+          const mb = getRoleMetrics(b, roleFilter);
+          return mb.diff - ma.diff || mb.diffPct - ma.diffPct;
+        })
+        .slice(0, roleFilter === 'all' ? 10 : 25);
     }
     if (priorityMode === 'vacant') {
       return [...records]
-        .filter((r) => getVacantCounts(r).total > 0)
+        .filter((r) => getRoleMetrics(r, roleFilter).vacant > 0)
         .sort(
           (a, b) =>
-            getVacantCounts(b).total - getVacantCounts(a).total ||
+            getRoleMetrics(b, roleFilter).vacant - getRoleMetrics(a, roleFilter).vacant ||
             b.students_count - a.students_count
         );
     }
@@ -200,44 +510,72 @@ export function OverviewView({
         .slice(0, 10);
     }
     return [...records]
-      .filter((r) => r.retire_total > 0)
-      .sort((a, b) => b.retire_total - b.retire_total || a.post_retire_total - b.post_retire_total)
-      .slice(0, 10);
-  }, [records, priorityMode]);
+      .filter((r) => getRoleMetrics(r, roleFilter).retire > 0)
+      .sort(
+        (a, b) =>
+          getRoleMetrics(b, roleFilter).retire - getRoleMetrics(a, roleFilter).retire ||
+          a.post_retire_total - b.post_retire_total
+      )
+      .slice(0, roleFilter === 'all' ? 10 : 25);
+  }, [records, priorityMode, roleFilter]);
+
+  const activeRoleShortLabel =
+    ROLE_FILTER_OPTIONS.find((opt) => opt.id === roleFilter)?.shortLabel ?? 'รวม';
 
   const maxDistrictCriteria = useMemo(
     () => Math.max(1, ...districtBreakdown.map((d) => Math.max(d.criteriaTotal, d.actualTotal))),
     [districtBreakdown]
   );
 
-  const recordByCode = useMemo(() => {
+  const transferAdjMap = useMemo(
+    () => buildTransferAdjustmentsMap(transfers),
+    [transfers]
+  );
+
+  const baselineRecords = rawPeriodRecords ?? allPeriodRecords;
+
+  const rawRecordByCode = useMemo(() => {
     const map = new Map<string, SchoolStaffingRecord>();
-    for (const r of allPeriodRecords) {
+    for (const r of baselineRecords) {
       map.set(r.school_code, r);
     }
     return map;
-  }, [allPeriodRecords]);
+  }, [baselineRecords]);
 
   const transferInsights = useMemo(() => {
-    const adjMap = buildTransferAdjustmentsMap(transfers);
     const totalSeats = transfers.reduce((s, t) => s + Math.max(0, t.quantity), 0);
     const fromSchoolSet = new Set(transfers.map((t) => t.fromSchoolCode));
     const toSchoolSet = new Set(transfers.map((t) => t.toSchoolCode));
 
-    const preDeficitSchools = allPeriodRecords.filter((r) => r.diff_teacher < 0).length;
-    const postDeficitSchools = allPeriodRecords.filter((r) => {
-      const comp = computeOverallSchool(r, undefined, undefined, adjMap.get(r.school_code));
+    const preDeficitSchools = baselineRecords.filter((r) => r.diff_teacher < 0).length;
+    const postDeficitSchools = baselineRecords.filter((r) => {
+      const comp = computeOverallSchool(
+        r,
+        simOverrides[r.school_code],
+        undefined,
+        transferAdjMap.get(r.school_code)
+      );
       return comp.diffTeacher < 0;
     }).length;
 
     const routes = transfers.map((t) => {
-      const fromRec = recordByCode.get(t.fromSchoolCode);
-      const toRec = recordByCode.get(t.toSchoolCode);
+      const fromRec = rawRecordByCode.get(t.fromSchoolCode);
+      const toRec = rawRecordByCode.get(t.toSchoolCode);
       const fromPost = fromRec
-        ? computeOverallSchool(fromRec, undefined, undefined, adjMap.get(t.fromSchoolCode))
+        ? computeOverallSchool(
+            fromRec,
+            simOverrides[t.fromSchoolCode],
+            undefined,
+            transferAdjMap.get(t.fromSchoolCode)
+          )
         : null;
       const toPost = toRec
-        ? computeOverallSchool(toRec, undefined, undefined, adjMap.get(t.toSchoolCode))
+        ? computeOverallSchool(
+            toRec,
+            simOverrides[t.toSchoolCode],
+            undefined,
+            transferAdjMap.get(t.toSchoolCode)
+          )
         : null;
       return {
         transfer: t,
@@ -256,7 +594,7 @@ export function OverviewView({
       postDeficitSchools,
       routes,
     };
-  }, [transfers, allPeriodRecords, recordByCode]);
+  }, [transfers, baselineRecords, rawRecordByCode, transferAdjMap, simOverrides]);
 
   const postRetireMetrics = useMemo(() => {
     let retiringSchools = 0;
@@ -557,6 +895,39 @@ export function OverviewView({
           <p className="mt-2 text-sm text-[#4B5563] tabular-nums">
             {formatNumber(summary.totalStudents)} นักเรียน · {formatNumber(summary.totalClassrooms)} ห้องเรียน
           </p>
+          {genderSummary.hasData && (
+            <div className="mt-2 space-y-1 border-t border-[#F3F4F6] pt-2 text-xs tabular-nums">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                <span className="font-medium text-[#1D4ED8]">
+                  ชาย {formatNumber(genderSummary.male)}{' '}
+                  <span className="font-normal text-[#6B7280]">
+                    ({genderSummary.malePct.toFixed(1)}%)
+                  </span>
+                </span>
+                <span className="font-medium text-[#BE185D]">
+                  หญิง {formatNumber(genderSummary.female)}{' '}
+                  <span className="font-normal text-[#6B7280]">
+                    ({genderSummary.femalePct.toFixed(1)}%)
+                  </span>
+                </span>
+              </div>
+              <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[#F3F4F6]">
+                <div
+                  className="bg-[#2563EB]"
+                  style={{ width: `${genderSummary.malePct}%` }}
+                  title={`นักเรียนชาย ${formatNumber(genderSummary.male)} คน`}
+                />
+                <div
+                  className="bg-[#EC4899]"
+                  style={{ width: `${genderSummary.femalePct}%` }}
+                  title={`นักเรียนหญิง ${formatNumber(genderSummary.female)} คน`}
+                />
+              </div>
+              <div className="text-[10px] text-[#9CA3AF]">
+                ข้อมูลชาย/หญิงจาก SchoolMIS ({formatNumber(genderSummary.matchedSchools)}/{formatNumber(genderSummary.totalSchools)} แห่ง)
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="p-5 sm:border-b lg:border-b-0 border-[#E5E7EB]">
@@ -575,6 +946,39 @@ export function OverviewView({
               ตำแหน่งว่าง {formatNumber(summary.vacantTotal)} อัตรา
             </span>
           </p>
+          {staffGenderSummary.hasData && (
+            <div className="mt-2 space-y-1 border-t border-[#F3F4F6] pt-2 text-xs tabular-nums">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                <span className="font-medium text-[#1D4ED8]">
+                  ชาย {formatNumber(staffGenderSummary.male)}{' '}
+                  <span className="font-normal text-[#6B7280]">
+                    ({staffGenderSummary.malePct.toFixed(1)}%)
+                  </span>
+                </span>
+                <span className="font-medium text-[#BE185D]">
+                  หญิง {formatNumber(staffGenderSummary.female)}{' '}
+                  <span className="font-normal text-[#6B7280]">
+                    ({staffGenderSummary.femalePct.toFixed(1)}%)
+                  </span>
+                </span>
+              </div>
+              <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[#F3F4F6]">
+                <div
+                  className="bg-[#2563EB]"
+                  style={{ width: `${staffGenderSummary.malePct}%` }}
+                  title={`ข้าราชการชาย ${formatNumber(staffGenderSummary.male)} คน`}
+                />
+                <div
+                  className="bg-[#EC4899]"
+                  style={{ width: `${staffGenderSummary.femalePct}%` }}
+                  title={`ข้าราชการหญิง ${formatNumber(staffGenderSummary.female)} คน`}
+                />
+              </div>
+              <div className="text-[10px] text-[#9CA3AF]">
+                ข้าราชการในโรงเรียน ({formatNumber(staffGenderSummary.matchedSchools)}/{formatNumber(staffGenderSummary.totalSchools)} แห่ง)
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="relative p-5 sm:border-r lg:border-r-0 border-[#E5E7EB]">
@@ -671,6 +1075,113 @@ export function OverviewView({
           </p>
         </div>
       </section>
+
+      {/* Civil Servant Gender Breakdown Section (Anonymous Aggregated from Payroll J.18) */}
+      {staffGenderSummary.hasData && (
+        <section
+          aria-label="สรุปข้าราชการครูและบุคลากร แยกชาย หญิง"
+          className="rounded-lg border border-[#E5E7EB] bg-white"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F3F4F6] px-5 py-3.5 sm:px-6">
+            <div>
+              <h2 className="text-base font-semibold text-[#111827]">
+                ข้าราชการครูและบุคลากรทางการศึกษา (แยกชาย – หญิง)
+              </h2>
+              <p className="mt-0.5 text-xs text-[#6B7280]">
+                สรุปยอดรวมจากบัญชีถือจ่าย จ.18 ({staffGenderSummary.sourcePeriod}) · แสดงเฉพาะจำนวนรวม ไม่เก็บหรือแสดงข้อมูลส่วนบุคคล
+              </p>
+            </div>
+            <div className="text-xs font-mono-num text-[#374151] tabular-nums">
+              ในโรงเรียน{' '}
+              <strong className="text-[#1D4ED8]">
+                ชาย {formatNumber(staffGenderSummary.male)}
+              </strong>{' '}
+              ·{' '}
+              <strong className="text-[#BE185D]">
+                หญิง {formatNumber(staffGenderSummary.female)}
+              </strong>{' '}
+              (รวม {formatNumber(staffGenderSummary.total)} คน)
+              {staffGenderSummary.includeDistrictOffice && (
+                <span className="ml-2 text-[#6B7280]">
+                  · รวม สพป./ศน. ชาย {formatNumber(staffGenderSummary.grandMale)} / หญิง{' '}
+                  {formatNumber(staffGenderSummary.grandFemale)}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 divide-y divide-[#E5E7EB] sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x text-xs tabular-nums">
+            {[
+              {
+                key: 'dir',
+                label: 'ผู้อำนวยการสถานศึกษา',
+                male: staffGenderSummary.director.male,
+                female: staffGenderSummary.director.female,
+              },
+              {
+                key: 'dep',
+                label: 'รองผู้อำนวยการสถานศึกษา',
+                male: staffGenderSummary.deputy.male,
+                female: staffGenderSummary.deputy.female,
+              },
+              {
+                key: 'tea',
+                label: 'ครู / ครูผู้ช่วย',
+                male: staffGenderSummary.teacher.male,
+                female: staffGenderSummary.teacher.female,
+              },
+              {
+                key: 'office',
+                label: staffGenderSummary.includeDistrictOffice
+                  ? 'สพป. / ศึกษานิเทศก์'
+                  : 'รวมข้าราชการในโรงเรียน',
+                male: staffGenderSummary.includeDistrictOffice
+                  ? staffGenderSummary.officeMale
+                  : staffGenderSummary.male,
+                female: staffGenderSummary.includeDistrictOffice
+                  ? staffGenderSummary.officeFemale
+                  : staffGenderSummary.female,
+                sub: staffGenderSummary.includeDistrictOffice
+                  ? `ผู้บริหาร สพป. ช ${staffGenderSummary.officeAdmin.male}/ญ ${staffGenderSummary.officeAdmin.female} · ศน. ช ${staffGenderSummary.officeSupervisor.male}/ญ ${staffGenderSummary.officeSupervisor.female}`
+                  : `${formatNumber(staffGenderSummary.matchedSchools)} โรงเรียนตามตัวกรอง`,
+              },
+            ].map((item) => {
+              const sum = item.male + item.female;
+              const mPct = sum > 0 ? (item.male / sum) * 100 : 0;
+              const fPct = sum > 0 ? (item.female / sum) * 100 : 0;
+              return (
+                <div key={item.key} className="px-5 py-3.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-[#374151]">{item.label}</span>
+                    <span className="font-mono-num text-[#6B7280]">{formatNumber(sum)} คน</span>
+                  </div>
+                  <div className="flex items-center justify-between font-mono-num text-sm">
+                    <span className="font-semibold text-[#1D4ED8]">
+                      ช {formatNumber(item.male)}{' '}
+                      <span className="text-[11px] font-normal text-[#6B7280]">
+                        ({mPct.toFixed(0)}%)
+                      </span>
+                    </span>
+                    <span className="font-semibold text-[#BE185D]">
+                      ญ {formatNumber(item.female)}{' '}
+                      <span className="text-[11px] font-normal text-[#6B7280]">
+                        ({fPct.toFixed(0)}%)
+                      </span>
+                    </span>
+                  </div>
+                  <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[#F3F4F6]">
+                    <div className="bg-[#2563EB]" style={{ width: `${mPct}%` }} />
+                    <div className="bg-[#EC4899]" style={{ width: `${fPct}%` }} />
+                  </div>
+                  {'sub' in item && item.sub && (
+                    <div className="text-[10px] text-[#6B7280]">{item.sub}</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Vacant Positions Summary Panel (J.18 Paid minus Actual) */}
       <section
@@ -988,6 +1499,26 @@ export function OverviewView({
                       </span>
                       <span className="text-sm text-[#6B7280] tabular-nums">
                         {formatNumber(d.schools)} ร.ร. · {formatNumber(d.students)} นร.
+                        {(() => {
+                          const gd = genderSummary.byDistrict.get(d.district);
+                          const sd = staffGenderSummary.byDistrict.get(d.district);
+                          return (
+                            <>
+                              {gd && gd.total > 0 && (
+                                <span className="ml-1.5 text-xs">
+                                  (<span className="text-[#1D4ED8]">ช {formatNumber(gd.male)}</span> /{' '}
+                                  <span className="text-[#BE185D]">ญ {formatNumber(gd.female)}</span>)
+                                </span>
+                              )}
+                              {sd && sd.total > 0 && (
+                                <span className="ml-1.5 text-xs">
+                                  · ขรก. <span className="text-[#1D4ED8]">ช {formatNumber(sd.male)}</span> /{' '}
+                                  <span className="text-[#BE185D]">ญ {formatNumber(sd.female)}</span>
+                                </span>
+                              )}
+                            </>
+                          );
+                        })()}
                       </span>
                     </div>
                     <div className="flex items-baseline gap-2.5 font-mono-num text-sm">
@@ -1222,6 +1753,18 @@ export function OverviewView({
                     <span className="font-medium text-[#111827]">{size}</span>
                     <span className="ml-2 text-[#6B7280] tabular-nums">
                       {formatNumber(info.students)} นร.
+                      {info.male + info.female > 0 && (
+                        <span className="ml-1 text-xs">
+                          (<span className="text-[#1D4ED8]">ช {formatNumber(info.male)}</span> /{' '}
+                          <span className="text-[#BE185D]">ญ {formatNumber(info.female)}</span>)
+                        </span>
+                      )}
+                      {info.staffMale + info.staffFemale > 0 && (
+                        <span className="ml-1.5 text-xs">
+                          · ขรก. <span className="text-[#1D4ED8]">ช {formatNumber(info.staffMale)}</span> /{' '}
+                          <span className="text-[#BE185D]">ญ {formatNumber(info.staffFemale)}</span>
+                        </span>
+                      )}
                     </span>
                   </div>
                   <div className="flex items-center gap-4 font-mono-num">
@@ -1269,48 +1812,101 @@ export function OverviewView({
         id="priority-schools-section"
         className="rounded-lg border border-[#E5E7EB] bg-white"
       >
-        <div className="flex flex-col gap-3 border-b border-[#E5E7EB] p-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <div>
-            <h2 className="text-lg font-semibold text-[#111827]">
-              รายการโรงเรียนที่ควรติดตาม
-            </h2>
-            <p className="mt-0.5 text-sm text-[#6B7280]">
-              คลิกที่แถวเพื่อดูรายละเอียดอัตรากำลังครบทุกตำแหน่งของโรงเรียน
-            </p>
+        <div className="flex flex-col gap-3 border-b border-[#E5E7EB] p-5 sm:px-6">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div>
+              <h2 className="text-lg font-semibold text-[#111827]">
+                รายการโรงเรียนที่ควรติดตาม
+              </h2>
+              <p className="mt-0.5 text-sm text-[#6B7280]">
+                คลิกที่แถวเพื่อดูรายละเอียดอัตรากำลังครบทุกตำแหน่งของโรงเรียน · เชื่อมโยงเรียลไทม์กับตารางอัตรากำลังและรายการตัดโอน
+              </p>
+            </div>
+
+            <div
+              role="tablist"
+              aria-label="มุมมองโรงเรียนที่ควรติดตาม"
+              className="flex flex-wrap items-center gap-1 rounded-lg border border-[#CBD5E1] bg-[#EEF2F6] p-1"
+            >
+              {(
+                [
+                  { id: 'deficit', label: `ขาดแคลนมากที่สุด (${formatNumber(roleCounts.deficit)})` },
+                  { id: 'vacant', label: `มีตำแหน่งว่าง (${formatNumber(roleCounts.vacant)})` },
+                  { id: 'surplus', label: `เกินเกณฑ์มากที่สุด (${formatNumber(roleCounts.surplus)})` },
+                  { id: 'vacant_director', label: 'ว่างตำแหน่ง ผอ.' },
+                  { id: 'retiring', label: `มีผู้เกษียณ 1 ต.ค. (${formatNumber(roleCounts.retiring)})` },
+                ] as const
+              ).map((tab) => {
+                const active = priorityMode === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setPriorityMode(tab.id);
+                      if (tab.id === 'vacant_director') {
+                        setRoleFilter('director');
+                      }
+                    }}
+                    className={`rounded-md border px-3 py-1.5 text-sm font-semibold transition-all duration-150 whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white shadow-xs'
+                        : 'border-[#E2E8F0] bg-white text-[#1F2937] hover:border-[#93C5FD] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <div
-            role="tablist"
-            aria-label="มุมมองโรงเรียนที่ควรติดตาม"
-            className="flex flex-wrap items-center gap-1 rounded-lg border border-[#CBD5E1] bg-[#EEF2F6] p-1"
-          >
-            {(
-              [
-                { id: 'deficit', label: 'ขาดแคลนมากที่สุด' },
-                { id: 'vacant', label: `มีตำแหน่งว่าง (${formatNumber(summary.vacantSchools)})` },
-                { id: 'surplus', label: 'เกินเกณฑ์มากที่สุด' },
-                { id: 'vacant_director', label: 'ว่างตำแหน่ง ผอ.' },
-                { id: 'retiring', label: 'มีผู้เกษียณ 1 ต.ค.' },
-              ] as const
-            ).map((tab) => {
-              const active = priorityMode === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setPriorityMode(tab.id)}
-                  className={`rounded-md border px-3 py-1.5 text-sm font-semibold transition-all duration-150 whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white shadow-xs'
-                      : 'border-[#E2E8F0] bg-white text-[#1F2937] hover:border-[#93C5FD] hover:bg-[#EFF6FF] hover:text-[#1E3A8A]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-2 border-t border-[#F3F4F6] pt-3">
+            <span className="text-xs font-semibold text-[#4B5563]">แสดงตำแหน่ง:</span>
+            <div
+              role="group"
+              aria-label="เลือกตำแหน่งที่ต้องการแสดง"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {ROLE_FILTER_OPTIONS.map((opt) => {
+                const active = roleFilter === opt.id;
+                const count = roleOptionCounts[opt.id];
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setRoleFilter(opt.id);
+                      if (priorityMode === 'vacant_director' && opt.id !== 'director') {
+                        setPriorityMode('vacant');
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                        : 'border-[#D1D5DB] bg-white text-[#374151] hover:border-[#0F766E]/60 hover:bg-[#F0FDFA] hover:text-[#0F766E]'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    <span
+                      className={`font-mono-num text-[11px] ${
+                        active ? 'text-[#CCFBF1]' : 'text-[#6B7280]'
+                      }`}
+                    >
+                      ({formatNumber(count)})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {roleFilter !== 'all' && (
+              <span className="text-xs text-[#0F766E]">
+                กำลังคำนวณเฉพาะตำแหน่ง <strong>{activeRoleShortLabel}</strong>
+              </span>
+            )}
           </div>
         </div>
 
@@ -1328,23 +1924,36 @@ export function OverviewView({
                   <th className="hidden md:table-cell px-3 py-3 font-medium">ตำบล / อำเภอ</th>
                   <th className="hidden sm:table-cell px-3 py-3 font-medium">ขนาด</th>
                   <th className="px-3 py-3 text-right font-medium">นร.</th>
-                  <th className="px-3 py-3 text-right font-medium">คนครอง</th>
-                  <th className="px-3 py-3 text-right font-medium">เกณฑ์ ก.ค.ศ.</th>
-                  <th className="px-3 py-3 text-right font-medium">ขาด/เกิน</th>
-                  <th className="hidden lg:table-cell px-3 py-3 font-medium">
-                    จำแนกตำแหน่ง (ผอ./รอง/ครู)
+                  <th className="px-3 py-3 text-right font-medium">
+                    คนครอง{roleFilter !== 'all' ? ` (${activeRoleShortLabel})` : ''}
                   </th>
-                  <th className="px-3 py-3 font-medium whitespace-nowrap">ตำแหน่งว่าง (จ.18)</th>
+                  <th className="px-3 py-3 text-right font-medium">
+                    เกณฑ์ ก.ค.ศ.{roleFilter !== 'all' ? ` (${activeRoleShortLabel})` : ''}
+                  </th>
+                  <th className="px-3 py-3 text-right font-medium">
+                    ขาด/เกิน{roleFilter !== 'all' ? ` (${activeRoleShortLabel})` : ''}
+                  </th>
+                  <th className="hidden lg:table-cell px-3 py-3 font-medium">
+                    {roleFilter === 'all' ? 'จำแนกตำแหน่ง (ผอ./รอง/ครู)' : `สถานะ${activeRoleShortLabel}`}
+                  </th>
+                  <th className="px-3 py-3 font-medium whitespace-nowrap">
+                    ตำแหน่งว่าง{roleFilter !== 'all' ? ` (${activeRoleShortLabel} จ.18)` : ' (จ.18)'}
+                  </th>
                   <th className="hidden sm:table-cell py-3 pl-3 pr-6 text-right font-medium">
-                    อัตราจ้าง+พรก.
+                    {priorityMode === 'retiring'
+                      ? `เกษียณ${roleFilter !== 'all' ? ` (${activeRoleShortLabel})` : ''}`
+                      : roleFilter === 'director' || roleFilter === 'deputy'
+                        ? `เกษียณ (${activeRoleShortLabel})`
+                        : 'อัตราจ้าง+พรก.'}
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F3F4F6]">
                 {prioritySchools.map((s) => {
-                  const deficitText = formatDeficitPositionsText(s);
-                  const surplusText = formatSurplusPositionsText(s);
-                  const vacantText = formatVacantPositionsText(s);
+                  const m = getRoleMetrics(s, roleFilter);
+                  const deficitText = m.deficitText;
+                  const surplusText = m.surplusText;
+                  const vacantText = m.vacantText;
                   return (
                     <tr
                       key={s.school_code}
@@ -1355,13 +1964,39 @@ export function OverviewView({
                         {s.school_code}
                       </td>
                       <td className="px-3 py-3.5 font-medium text-[#111827]">
-                        <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span>{s.school_name}</span>
                           {s.is_flagged && (
-                            <span className="ml-1.5 text-[13px] font-normal text-[#6B7280]">
+                            <span className="text-[13px] font-normal text-[#6B7280]">
                               (มีสาขา/หมายเหตุ)
                             </span>
                           )}
+                          {(() => {
+                            const override = simOverrides[s.school_code];
+                            const isModified = Boolean(override && Object.keys(override).length > 0);
+                            const adj = transferAdjMap.get(s.school_code);
+                            const inCount = adj?.inCount ?? 0;
+                            const outCount = adj?.outCount ?? 0;
+                            return (
+                              <>
+                                {isModified && (
+                                  <span className="inline-flex items-center rounded border border-[#BFDBFE] bg-[#EFF6FF] px-1.5 py-0.5 text-[11px] font-medium text-[#1D4ED8] whitespace-nowrap">
+                                    ปรับล่าสุด
+                                  </span>
+                                )}
+                                {inCount > 0 && (
+                                  <span className="inline-flex items-center rounded border border-[#BBF7D0] bg-[#F0FDF4] px-1.5 py-0.5 text-[11px] font-medium text-[#15803D] whitespace-nowrap">
+                                    รับโอน +{formatNumber(inCount)}
+                                  </span>
+                                )}
+                                {outCount > 0 && (
+                                  <span className="inline-flex items-center rounded border border-[#FED7AA] bg-[#FFF7ED] px-1.5 py-0.5 text-[11px] font-medium text-[#C2410C] whitespace-nowrap">
+                                    โอนออก -{formatNumber(outCount)}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
                         <div className="mt-0.5 text-[13px] font-normal lg:hidden">
                           {deficitText && (
@@ -1372,7 +2007,9 @@ export function OverviewView({
                             <span className="font-medium text-[#0F766E]">{surplusText}</span>
                           )}
                           {!deficitText && !surplusText && (
-                            <span className="text-[#6B7280]">พอดีทุกตำแหน่ง</span>
+                            <span className="text-[#6B7280]">
+                              {roleFilter === 'all' ? 'พอดีทุกตำแหน่ง' : `พอดีเกณฑ์ ${activeRoleShortLabel}`}
+                            </span>
                           )}
                         </div>
                       </td>
@@ -1383,22 +2020,55 @@ export function OverviewView({
                         {s.school_size}
                       </td>
                       <td className="px-3 py-3.5 text-right font-mono-num text-[#111827]">
-                        {formatNumber(s.students_count)}
+                        <div>{formatNumber(s.students_count)}</div>
+                        {(() => {
+                          const bd =
+                            breakdownByCode.get(s.school_code) ??
+                            breakdownByName.get(normalizeSchoolName(s.school_name));
+                          if (!bd || bd.total_male + bd.total_female === 0) return null;
+                          return (
+                            <div className="mt-0.5 text-[11px] font-normal whitespace-nowrap">
+                              <span className="text-[#1D4ED8]">ช {formatNumber(bd.total_male)}</span>
+                              <span className="text-[#9CA3AF]"> / </span>
+                              <span className="text-[#BE185D]">ญ {formatNumber(bd.total_female)}</span>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="px-3 py-3.5 text-right font-mono-num text-[#111827]">
-                        {formatNumber(s.actual_total)}
+                        <div>{formatNumber(m.actual)}</div>
+                        {(() => {
+                          const su = staffUnitByNormName.get(normalizeSchoolName(s.school_name));
+                          if (!su) return null;
+                          const g =
+                            roleFilter === 'director'
+                              ? su.director
+                              : roleFilter === 'deputy'
+                                ? su.deputy
+                                : roleFilter === 'teacher'
+                                  ? su.teacher
+                                  : { male: su.totalMale, female: su.totalFemale };
+                          if (g.male + g.female === 0) return null;
+                          return (
+                            <div className="mt-0.5 text-[11px] font-normal whitespace-nowrap">
+                              <span className="text-[#1D4ED8]">ช {formatNumber(g.male)}</span>
+                              <span className="text-[#9CA3AF]"> / </span>
+                              <span className="text-[#BE185D]">ญ {formatNumber(g.female)}</span>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="px-3 py-3.5 text-right font-mono-num text-[#4B5563]">
-                        {formatNumber(s.criteria_total)}
+                        {formatNumber(m.criteria)}
                       </td>
                       <td
                         className={`px-3 py-3.5 text-right font-mono-num font-semibold ${getDiffToneClass(
-                          s.diff_total
+                          m.diff
                         )}`}
                       >
-                        {formatSigned(s.diff_total)}
+                        {formatSigned(m.diff)}
                         <span className="ml-1 font-normal text-[13px]">
-                          ({formatPercent(s.diff_teacher_pct)})
+                          ({formatPercent(m.diffPct)})
                         </span>
                       </td>
                       <td className="hidden lg:table-cell px-3 py-3.5 text-[13px]">
@@ -1409,7 +2079,9 @@ export function OverviewView({
                           <div className="font-medium text-[#0F766E]">{surplusText}</div>
                         )}
                         {!deficitText && !surplusText && (
-                          <span className="text-[#6B7280]">พอดีทุกตำแหน่ง</span>
+                          <span className="text-[#6B7280]">
+                            {roleFilter === 'all' ? 'พอดีทุกตำแหน่ง' : `พอดีเกณฑ์ ${activeRoleShortLabel}`}
+                          </span>
                         )}
                       </td>
                       <td className="px-3 py-3.5 text-[13px] whitespace-nowrap">
@@ -1420,7 +2092,19 @@ export function OverviewView({
                         )}
                       </td>
                       <td className="hidden sm:table-cell py-3.5 pl-3 pr-6 text-right font-mono-num text-[#4B5563]">
-                        {formatNumber(s.contract_teacher + s.royal_decree_teacher)}
+                        {priorityMode === 'retiring' ||
+                        roleFilter === 'director' ||
+                        roleFilter === 'deputy' ? (
+                          m.retire > 0 ? (
+                            <span className="font-semibold text-[#B45309]">
+                              {formatNumber(m.retire)}
+                            </span>
+                          ) : (
+                            <span className="text-[#9CA3AF]">—</span>
+                          )
+                        ) : (
+                          formatNumber(s.contract_teacher + s.royal_decree_teacher)
+                        )}
                       </td>
                     </tr>
                   );

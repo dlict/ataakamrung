@@ -379,6 +379,81 @@ export function computeOverallSchool(
   };
 }
 
+/**
+ * แปลง SchoolStaffingRecord ให้สะท้อนค่าปรับจำลองและรายการตัดโอนล่าสุดจากตารางอัตรากำลัง
+ * ใช้สำหรับหน้าภาพรวม (Overview) โดยไม่แก้ไขข้อมูลดิบต้นฉบับ
+ */
+export function applyLiveOverallToSchoolRecord(
+  r: SchoolStaffingRecord,
+  override?: OverallSimulationOverride,
+  transferAdj?: SchoolTransferAdjustment
+): SchoolStaffingRecord {
+  const hasOverride = Boolean(override && Object.keys(override).length > 0);
+  const hasTransfers = Boolean(
+    transferAdj && (transferAdj.outCount > 0 || transferAdj.inCount > 0)
+  );
+  if (!hasOverride && !hasTransfers) return r;
+
+  const c = computeOverallSchool(r, override, undefined, transferAdj);
+  const j18PaidDirector = c.actualDirector + c.vacantDirector;
+  const j18PaidDeputy = c.actualDeputy + c.vacantDeputy;
+  const j18PaidTeacher = c.j18PaidTeacher;
+  const j18PaidTotal = j18PaidDirector + j18PaidDeputy + j18PaidTeacher;
+
+  const actualTotal = c.adminActual + c.actualTeacher;
+  const criteriaDirector = c.criteriaDirector;
+  const criteriaDeputy = c.criteriaDeputy;
+  const criteriaTeacher = c.criteriaTeacher;
+  const criteriaTotal = c.criteriaAdmin + criteriaTeacher;
+
+  const diffDirector = j18PaidDirector - criteriaDirector;
+  const diffDeputy = j18PaidDeputy - criteriaDeputy;
+  const diffTeacher = c.diffTeacher;
+  const diffTotal = diffDirector + diffDeputy + diffTeacher;
+
+  const postRetireDirector = r.post_retire_director + (diffDirector - r.diff_director);
+  const postRetireDeputy = r.post_retire_deputy + (diffDeputy - r.diff_deputy);
+  const postRetireTeacher = r.post_retire_teacher + (diffTeacher - r.diff_teacher);
+  const postRetireTotal = postRetireDirector + postRetireDeputy + postRetireTeacher;
+  const postRetirePct =
+    criteriaTeacher > 0
+      ? Number(((postRetireTeacher / criteriaTeacher) * 100).toFixed(1))
+      : 0;
+
+  return {
+    ...r,
+    actual_director: c.actualDirector,
+    actual_deputy: c.actualDeputy,
+    actual_teacher: c.actualTeacher,
+    actual_total: actualTotal,
+
+    j18_paid_director: j18PaidDirector,
+    j18_paid_deputy: j18PaidDeputy,
+    j18_paid_teacher: j18PaidTeacher,
+    j18_paid_total: j18PaidTotal,
+
+    criteria_director: criteriaDirector,
+    criteria_deputy: criteriaDeputy,
+    criteria_teacher: criteriaTeacher,
+    criteria_total: criteriaTotal,
+
+    diff_director: diffDirector,
+    diff_deputy: diffDeputy,
+    diff_teacher: diffTeacher,
+    diff_total: diffTotal,
+    diff_teacher_pct: c.diffTeacherPct,
+
+    post_retire_director: postRetireDirector,
+    post_retire_deputy: postRetireDeputy,
+    post_retire_teacher: postRetireTeacher,
+    post_retire_total: postRetireTotal,
+    post_retire_pct: postRetirePct,
+
+    royal_decree_teacher: c.royalDecreeTeacher,
+    contract_teacher: c.contractTeacher,
+  };
+}
+
 export function combineComputedOverallSchools(
   items: readonly ComputedOverallSchool[]
 ): ComputedOverallSchool {

@@ -41,6 +41,7 @@ import {
 import { parseJsonResponse, setStaffAuthToken, staffFetch } from './utils/api';
 import { normalizeSchoolName } from './utils/schoolmisParser';
 import {
+  applyLiveOverallToSchoolRecord,
   buildTransferAdjustmentsMap,
   computeOverallSchool,
   TRANSFER_POSITION_LABELS,
@@ -305,7 +306,12 @@ export default function App() {
 
   useEffect(() => {
     if (!selectedPeriodId) return;
-    if (activeTab !== 'workload' && activeTab !== 'position-numbers') return;
+    if (
+      activeTab !== 'overview' &&
+      activeTab !== 'workload' &&
+      activeTab !== 'position-numbers'
+    )
+      return;
 
     refreshOverallState(selectedPeriodId);
 
@@ -437,6 +443,7 @@ export default function App() {
     replaceScope: 'all' | 'matching_units' | 'merge';
     sourcePeriod: string;
     sourceFilename: string;
+    genderSummary?: unknown;
   }): Promise<{ ok: boolean; importedCount?: number; totalCount?: number; error?: string }> {
     if (!isStaffAuthenticated) {
       setIsStaffAuthOpen(true);
@@ -823,6 +830,64 @@ export default function App() {
     [recordsBySizeAndType, selectedCriteriaFilter]
   );
 
+  // Real-time live records for Overview (merged with simulation overrides & transfers from ตารางอัตรากำลัง)
+  const effectiveOverviewRecords = useMemo(() => {
+    const adjMap = buildTransferAdjustmentsMap(periodTransfers);
+    return records.map((r) =>
+      applyLiveOverallToSchoolRecord(
+        r,
+        periodSimOverrides[r.school_code],
+        adjMap.get(r.school_code)
+      )
+    );
+  }, [records, periodTransfers, periodSimOverrides]);
+
+  const overviewRecordsBySizeAndType = useMemo(
+    () =>
+      effectiveOverviewRecords.filter((r) => {
+        if (selectedSize !== 'all' && r.school_size !== selectedSize) return false;
+        if (selectedType !== 'all' && r.school_type !== selectedType) return false;
+        return true;
+      }),
+    [effectiveOverviewRecords, selectedSize, selectedType]
+  );
+
+  const overviewRecordsByDimensions = useMemo(
+    () =>
+      overviewRecordsBySizeAndType.filter(
+        (r) => selectedDistrict === 'all' || r.district === selectedDistrict
+      ),
+    [overviewRecordsBySizeAndType, selectedDistrict]
+  );
+
+  const overviewCriteriaCounts = useMemo(
+    () => computeCriteriaStatusCounts(overviewRecordsByDimensions),
+    [overviewRecordsByDimensions]
+  );
+
+  const overviewFilteredRecords = useMemo(
+    () =>
+      overviewRecordsByDimensions.filter((r) =>
+        matchesCriteriaFilter(r, selectedCriteriaFilter)
+      ),
+    [overviewRecordsByDimensions, selectedCriteriaFilter]
+  );
+
+  const overviewSummary = useMemo(
+    () => computeSummaryFromRecords(overviewFilteredRecords),
+    [overviewFilteredRecords]
+  );
+
+  const overviewDistrictBreakdown = useMemo(
+    () =>
+      computeDistrictBreakdown(
+        overviewRecordsBySizeAndType.filter((r) =>
+          matchesCriteriaFilter(r, selectedCriteriaFilter)
+        )
+      ),
+    [overviewRecordsBySizeAndType, selectedCriteriaFilter]
+  );
+
   const currentPeriod = periods.find((p) => p.id === selectedPeriodId);
   const currentPeriodLabel = currentPeriod
     ? `${currentPeriod.month_label} ${currentPeriod.buddhist_year}`
@@ -1183,7 +1248,7 @@ export default function App() {
           onSelectType={setSelectedType}
           selectedCriteriaFilter={selectedCriteriaFilter}
           onSelectCriteriaFilter={setSelectedCriteriaFilter}
-          criteriaCounts={criteriaCounts}
+          criteriaCounts={activeTab === 'overview' ? overviewCriteriaCounts : criteriaCounts}
           onResetFilters={handleResetFilters}
           hasActiveFilters={hasActiveFilters}
           supabaseStatus={supabaseStatus}
@@ -1300,11 +1365,12 @@ export default function App() {
           <>
             {activeTab === 'overview' && (
               <OverviewView
-                records={filteredRecords}
-                allDimensionRecords={recordsByDimensions}
-                allPeriodRecords={records}
-                summary={summary}
-                districtBreakdown={districtBreakdown}
+                records={overviewFilteredRecords}
+                allDimensionRecords={overviewRecordsByDimensions}
+                allPeriodRecords={effectiveOverviewRecords}
+                rawPeriodRecords={records}
+                summary={overviewSummary}
+                districtBreakdown={overviewDistrictBreakdown}
                 periods={periods}
                 selectedPeriodId={selectedPeriodId}
                 selectedDistrict={selectedDistrict}
@@ -1317,7 +1383,8 @@ export default function App() {
                 onSelectSchool={setSelectedSchool}
                 onNavigateToSchools={() => setActiveTab('overall-meeting')}
                 transfers={periodTransfers}
-                positionNumbers={positionNumbers}
+                simOverrides={periodSimOverrides}
+                positionNumbers={effectivePositionNumbers}
                 studentBreakdowns={studentBreakdowns}
                 onNavigateToOverallTransfers={() => setActiveTab('overall-meeting')}
               />

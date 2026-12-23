@@ -1,12 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Edit3,
   FileSpreadsheet,
   History,
   Plus,
   Search,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -14,6 +19,7 @@ import {
 } from 'lucide-react';
 import { ActivityLogDrawer } from './ActivityLogDrawer';
 import type { SchoolStaffingRecord, SupabaseStatus } from '../types/staffing';
+import { parseJsonResponse, staffFetch } from '../utils/api';
 import { formatNumber, formatSigned } from '../utils/formatters';
 import {
   buildTransferAdjustmentsMap,
@@ -28,13 +34,16 @@ import {
   buildIncomingTransferLookup,
   buildMissingJ18ScaffoldItems,
   buildOutgoingTransferLookup,
+  buildPositionVerificationSignature,
   classifyInternalTransferSync,
   computeSchoolPositionReconciliation,
+  computeVerificationSummary,
   DEFAULT_TITLES_BY_CATEGORY,
   DISTRICT_OFFICE_CODE,
   DISTRICT_OFFICE_NAME,
   findIncomingTransferForItem,
   findOutgoingTransferForItem,
+  getPositionVerificationState,
   mapPositionItemToTransferType,
   parsePayrollPositionNumbersCsv,
   POSITION_CATEGORIES_ORDER,
@@ -45,6 +54,7 @@ import {
   type PositionCategory,
   type PositionCategoryGroup,
   type PositionStatus,
+  type PositionVerificationRecord,
   type SchoolPositionItem,
 } from '../utils/positionNumbersModel';
 import { exportPositionNumbersExcel } from '../utils/positionNumbersExcelExport';
@@ -76,6 +86,7 @@ interface PositionNumbersViewProps {
     replaceScope: 'all' | 'matching_units' | 'merge';
     sourcePeriod: string;
     sourceFilename: string;
+    genderSummary?: PayrollCsvParseResult['genderSummary'];
   }) => Promise<{ ok: boolean; importedCount?: number; totalCount?: number; error?: string }>;
   onQuickTransferFromPosition: (preset: {
     fromSchoolCode: string;
@@ -101,7 +112,11 @@ type PositionStatusFilter =
   | 'vacant'
   | 'transferred'
   | 'incoming'
-  | 'placeholder';
+  | 'placeholder'
+  | 'unverified'
+  | 'verified'
+  | 'verify_changed'
+  | 'verify_issue';
 
 function makeUuid(): string {
   return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -244,6 +259,61 @@ export function PositionNumbersView({
   // Quick batch vacant position entry modal (from amber sync banner)
   const [isQuickVacantOpen, setIsQuickVacantOpen] = useState(false);
   const [isLogOpen, setIsLogOpen] = useState(false);
+  const [showStaffingTable, setShowStaffingTable] = useState(true);
+  const [verifications, setVerifications] = useState<Record<string, PositionVerificationRecord>>({});
+  const [loadingVerifications, setLoadingVerifications] = useState(false);
+  const [savingVerification, setSavingVerification] = useState(false);
+  const [verificationNotice, setVerificationNotice] = useState<{
+    kind: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [verifierName, setVerifierName] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('mhs1_position_verifier_name_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [issueModal, setIssueModal] = useState<{
+    item: SchoolPositionItem;
+    note: string;
+  } | null>(null);
+  const [confirmClearVerifySchool, setConfirmClearVerifySchool] = useState(false);
+
+  const loadVerifications = useCallback(async () => {
+    setLoadingVerifications(true);
+    try {
+      const res = await fetch('/api/position-verifications');
+      if (!res.ok) return;
+      const data = await parseJsonResponse<{
+        ready?: boolean;
+        verifications?: Record<string, PositionVerificationRecord>;
+      }>(res);
+      if (data.verifications && typeof data.verifications === 'object') {
+        setVerifications(data.verifications);
+      }
+    } catch {
+      // Non-fatal: table remains usable
+    } finally {
+      setLoadingVerifications(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadVerifications();
+  }, [loadVerifications]);
+
+  useEffect(() => {
+    try {
+      if (verifierName.trim()) {
+        window.localStorage.setItem('mhs1_position_verifier_name_v1', verifierName.trim());
+      } else {
+        window.localStorage.removeItem('mhs1_position_verifier_name_v1');
+      }
+    } catch {
+      // ignore
+    }
+  }, [verifierName]);
   const [quickVacantRows, setQuickVacantRows] = useState<QuickVacantDraftRow[]>([]);
   const [quickVacantSearch, setQuickVacantSearch] = useState('');
   const [quickVacantFilter, setQuickVacantFilter] = useState<'all' | 'active' | 'skipped'>('all');
@@ -588,6 +658,289 @@ export function PositionNumbersView({
     [positionNumbers, transfers]
   );
 
+  const selectedComputedSchool = useMemo(() => {
+    if (!selectedRecord) return null;
+    return computeOverallSchool(
+      selectedRecord,
+      simOverrides[selectedRecord.school_code],
+      undefined,
+      transferAdjMap.get(selectedRecord.school_code)
+    );
+  }, [selectedRecord, simOverrides, transferAdjMap]);
+
+  const verificationSummaryBySchool = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeVerificationSummary>>();
+    for (const [code, list] of itemsBySchoolCode.entries()) {
+      map.set(code, computeVerificationSummary(list, verifications));
+    }
+    return map;
+  }, [itemsBySchoolCode, verifications]);
+
+  const scopeVerificationSummary = useMemo(
+    () => computeVerificationSummary(selectedSchoolItems, verifications),
+    [selectedSchoolItems, verifications]
+  );
+
+  const selectedVerificationByCategory = useMemo(() => {
+    const counts: Record<string, { verified: number; total: number; issue: number; changed: number }> = {
+      director: { verified: 0, total: 0, issue: 0, changed: 0 },
+      deputy: { verified: 0, total: 0, issue: 0, changed: 0 },
+      teacher_occ: { verified: 0, total: 0, issue: 0, changed: 0 },
+      teacher_vac: { verified: 0, total: 0, issue: 0, changed: 0 },
+      royal_decree: { verified: 0, total: 0, issue: 0, changed: 0 },
+      contract: { verified: 0, total: 0, issue: 0, changed: 0 },
+    };
+    for (const item of selectedSchoolItems) {
+      let bucket = '';
+      if (item.category === 'director') bucket = 'director';
+      else if (item.category === 'deputy') bucket = 'deputy';
+      else if (item.category === 'teacher') {
+        bucket = item.status === 'vacant' ? 'teacher_vac' : 'teacher_occ';
+      } else if (item.category === 'royal_decree') bucket = 'royal_decree';
+      else if (item.category === 'contract') bucket = 'contract';
+      if (!bucket || !counts[bucket]) continue;
+      counts[bucket].total += 1;
+      const st = getPositionVerificationState(item, verifications);
+      if (st === 'verified') counts[bucket].verified += 1;
+      else if (st === 'issue') counts[bucket].issue += 1;
+      else if (st === 'changed') counts[bucket].changed += 1;
+    }
+    return counts;
+  }, [selectedSchoolItems, verifications]);
+
+  function showVerificationNotice(kind: 'success' | 'error', message: string) {
+    setVerificationNotice({ kind, message });
+    window.setTimeout(() => {
+      setVerificationNotice((curr) => (curr?.message === message ? null : curr));
+    }, 4500);
+  }
+
+  async function postVerificationBatch(
+    updates: Array<{
+      positionId: string;
+      status: 'verified' | 'issue' | 'clear';
+      note?: string;
+      verifiedBy?: string;
+      signature?: string;
+    }>,
+    logEntry: {
+      action_type: 'position_verify' | 'position_verify_issue' | 'position_verify_clear';
+      school_code?: string;
+      school_name?: string;
+      summary: string;
+      details?: Record<string, unknown>;
+    }
+  ): Promise<boolean> {
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return false;
+    }
+    if (updates.length === 0) return false;
+    setSavingVerification(true);
+    try {
+      const res = await staffFetch('/api/position-verifications/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          updates,
+          logEntry: {
+            ...logEntry,
+            period_id: periodId || null,
+          },
+        }),
+      });
+      if (res.status === 401) {
+        onRequireStaffAuth?.();
+        showVerificationNotice('error', 'สิทธิ์เจ้าหน้าที่หมดอายุ กรุณาเข้าสู่ระบบใหม่');
+        return false;
+      }
+      const data = await parseJsonResponse<{
+        ok?: boolean;
+        verifications?: Record<string, PositionVerificationRecord>;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'บันทึกสถานะการรับรองไม่สำเร็จ');
+      }
+      if (data.verifications) {
+        setVerifications(data.verifications);
+      }
+      return true;
+    } catch (err) {
+      showVerificationNotice(
+        'error',
+        err instanceof Error ? err.message : 'บันทึกสถานะการรับรองไม่สำเร็จ'
+      );
+      return false;
+    } finally {
+      setSavingVerification(false);
+    }
+  }
+
+  async function handleToggleVerifyItem(item: SchoolPositionItem) {
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return;
+    }
+    const state = getPositionVerificationState(item, verifications);
+    const byName = verifierName.trim() || 'เจ้าหน้าที่';
+    const sig = buildPositionVerificationSignature(item);
+    if (state === 'verified') {
+      const ok = await postVerificationBatch(
+        [{ positionId: item.id, status: 'clear' }],
+        {
+          action_type: 'position_verify_clear',
+          school_code: item.schoolCode,
+          school_name: item.schoolName,
+          summary: `ยกเลิกการรับรองตำแหน่งเลขที่ ${item.positionNo} (${item.schoolName})`,
+          details: { positionId: item.id, positionNo: item.positionNo },
+        }
+      );
+      if (ok) {
+        showVerificationNotice('success', `ยกเลิกการรับรองเลขที่ ${item.positionNo} แล้ว`);
+      }
+    } else {
+      const ok = await postVerificationBatch(
+        [
+          {
+            positionId: item.id,
+            status: 'verified',
+            verifiedBy: byName,
+            note: '',
+            signature: sig,
+          },
+        ],
+        {
+          action_type: 'position_verify',
+          school_code: item.schoolCode,
+          school_name: item.schoolName,
+          summary: `${state === 'changed' ? 'รับรองซ้ำหลังแก้ไข' : 'รับรองความถูกต้อง'}ตำแหน่งเลขที่ ${item.positionNo} (${item.schoolName})${item.directPayNo ? ` · จ่ายตรง ${item.directPayNo}` : ''} โดย ${byName}`,
+          details: {
+            positionId: item.id,
+            positionNo: item.positionNo,
+            directPayNo: item.directPayNo || '',
+            verifiedBy: byName,
+            previousState: state,
+          },
+        }
+      );
+      if (ok) {
+        showVerificationNotice(
+          'success',
+          `${state === 'changed' ? 'รับรองซ้ำ' : 'รับรอง'}เลขที่ ${item.positionNo} เรียบร้อยแล้ว`
+        );
+      }
+    }
+  }
+
+  async function handleSaveIssueNote() {
+    if (!issueModal) return;
+    const { item, note } = issueModal;
+    const trimmed = note.trim();
+    if (!trimmed) return;
+    const byName = verifierName.trim() || 'เจ้าหน้าที่';
+    const sig = buildPositionVerificationSignature(item);
+    const ok = await postVerificationBatch(
+      [
+        {
+          positionId: item.id,
+          status: 'issue',
+          verifiedBy: byName,
+          note: trimmed,
+          signature: sig,
+        },
+      ],
+      {
+        action_type: 'position_verify_issue',
+        school_code: item.schoolCode,
+        school_name: item.schoolName,
+        summary: `แจ้งข้อสังเกตตำแหน่งเลขที่ ${item.positionNo} (${item.schoolName}): "${trimmed}"`,
+        details: {
+          positionId: item.id,
+          positionNo: item.positionNo,
+          note: trimmed,
+          verifiedBy: byName,
+        },
+      }
+    );
+    if (ok) {
+      setIssueModal(null);
+      showVerificationNotice('success', `บันทึกข้อสังเกตเลขที่ ${item.positionNo} แล้ว`);
+    }
+  }
+
+  async function handleBulkVerifyScope(targetItems: SchoolPositionItem[], scopeLabel: string) {
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return;
+    }
+    const candidates = targetItems.filter(
+      (item) => getPositionVerificationState(item, verifications) !== 'verified'
+    );
+    if (candidates.length === 0) {
+      showVerificationNotice('success', 'ตำแหน่งทั้งหมดในรายการนี้รับรองครบแล้วครับ');
+      return;
+    }
+    const byName = verifierName.trim() || 'เจ้าหน้าที่';
+    const ok = await postVerificationBatch(
+      candidates.map((item) => ({
+        positionId: item.id,
+        status: 'verified' as const,
+        verifiedBy: byName,
+        note: '',
+        signature: buildPositionVerificationSignature(item),
+      })),
+      {
+        action_type: 'position_verify',
+        school_code: selectedSchoolCode !== 'all' ? selectedSchoolCode : '',
+        school_name:
+          selectedSchoolCode === DISTRICT_OFFICE_CODE
+            ? DISTRICT_OFFICE_NAME
+            : selectedRecord?.school_name ?? '',
+        summary: `รับรองความถูกต้องแบบชุด ${candidates.length} ตำแหน่ง (${scopeLabel}) โดย ${byName}`,
+        details: { count: candidates.length, verifiedBy: byName, scopeLabel },
+      }
+    );
+    if (ok) {
+      showVerificationNotice(
+        'success',
+        `รับรองความถูกต้องเรียบร้อยแล้ว ${formatNumber(candidates.length)} ตำแหน่ง`
+      );
+    }
+  }
+
+  async function handleClearVerifyForScope(targetItems: SchoolPositionItem[], scopeLabel: string) {
+    if (!isStaffAuthenticated) {
+      onRequireStaffAuth?.();
+      return;
+    }
+    const candidates = targetItems.filter((item) => Boolean(verifications[item.id]));
+    if (candidates.length === 0) {
+      setConfirmClearVerifySchool(false);
+      return;
+    }
+    const ok = await postVerificationBatch(
+      candidates.map((item) => ({ positionId: item.id, status: 'clear' as const })),
+      {
+        action_type: 'position_verify_clear',
+        school_code: selectedSchoolCode !== 'all' ? selectedSchoolCode : '',
+        school_name:
+          selectedSchoolCode === DISTRICT_OFFICE_CODE
+            ? DISTRICT_OFFICE_NAME
+            : selectedRecord?.school_name ?? '',
+        summary: `ยกเลิกการรับรอง ${candidates.length} ตำแหน่ง (${scopeLabel})`,
+        details: { count: candidates.length, scopeLabel },
+      }
+    );
+    setConfirmClearVerifySchool(false);
+    if (ok) {
+      showVerificationNotice(
+        'success',
+        `ยกเลิกการรับรองแล้ว ${formatNumber(candidates.length)} ตำแหน่ง`
+      );
+    }
+  }
+
   const transferSyncById = useMemo(() => {
     const map = new Map<string, 'ready' | 'moved' | 'needs_selection'>();
     for (const e of transferSyncStatus.readyToMove) map.set(e.transfer.id, 'ready');
@@ -664,9 +1017,22 @@ export function PositionNumbersView({
         if (posStatusFilter === 'placeholder' && !isPlaceholderPositionNo(item.positionNo)) {
           return false;
         }
+        if (
+          posStatusFilter === 'unverified' ||
+          posStatusFilter === 'verified' ||
+          posStatusFilter === 'verify_changed' ||
+          posStatusFilter === 'verify_issue'
+        ) {
+          const vState = getPositionVerificationState(item, verifications);
+          if (posStatusFilter === 'unverified' && vState === 'verified') return false;
+          if (posStatusFilter === 'verified' && vState !== 'verified') return false;
+          if (posStatusFilter === 'verify_changed' && vState !== 'changed') return false;
+          if (posStatusFilter === 'verify_issue' && vState !== 'issue') return false;
+        }
         if (q) {
           const rec = recordByCode.get(item.schoolCode);
-          const hay = `${item.directPayNo ?? ''} ${item.positionNo} ${item.schoolCode} ${item.schoolName} ${rec?.district ?? ''} ${item.positionTitle} ${item.academicRank ?? ''} ${item.majorSubject} ${item.note}`.toLowerCase();
+          const vNote = verifications[item.id]?.note ?? '';
+          const hay = `${item.directPayNo ?? ''} ${item.positionNo} ${item.schoolCode} ${item.schoolName} ${rec?.district ?? ''} ${item.positionTitle} ${item.academicRank ?? ''} ${item.majorSubject} ${item.note} ${vNote}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -690,6 +1056,7 @@ export function PositionNumbersView({
     outgoingTransferLookup,
     incomingTransferLookup,
     recordByCode,
+    verifications,
   ]);
 
   const parsedPayrollPreview = useMemo<PayrollCsvParseResult | null>(() => {
@@ -1008,6 +1375,7 @@ export function PositionNumbersView({
           replaceScope: payrollReplaceScope,
           sourcePeriod: parsedPayrollPreview.summary.sourcePeriod,
           sourceFilename: payrollFilename || 'payroll.csv',
+          genderSummary: parsedPayrollPreview.genderSummary,
         });
         if (!res.ok) {
           setPayrollImportError(res.error || 'นำเข้าข้อมูลลง Supabase ไม่สำเร็จ');
@@ -1674,6 +2042,33 @@ export function PositionNumbersView({
                             รับเข้า +{inQty}
                           </span>
                         )}
+                        {(() => {
+                          const vSum = verificationSummaryBySchool.get(rec.school_code);
+                          if (!vSum || vSum.total === 0) return null;
+                          if (vSum.allCertified) {
+                            return (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-[#DCFCE7] px-1.5 py-0.5 font-semibold text-[#15803D]">
+                                <CheckCircle2 className="h-2.5 w-2.5" aria-hidden="true" />
+                                <span>รับรองครบ</span>
+                              </span>
+                            );
+                          }
+                          if (vSum.issue > 0 || vSum.changed > 0) {
+                            return (
+                              <span className="rounded bg-[#FEE2E2] px-1.5 py-0.5 font-semibold text-[#B91C1C]">
+                                ตรวจ {vSum.verified}/{vSum.total} · พบ {vSum.issue + vSum.changed}
+                              </span>
+                            );
+                          }
+                          if (vSum.verified > 0) {
+                            return (
+                              <span className="rounded bg-[#ECFDF5] px-1.5 py-0.5 font-semibold text-[#047857]">
+                                ตรวจ {vSum.verified}/{vSum.total}
+                              </span>
+                            );
+                          }
+                          return null;
+                        })()}
                       </div>
                     </div>
                     <div className="shrink-0 text-right font-mono-num text-xs tabular-nums">
@@ -1781,127 +2176,274 @@ export function PositionNumbersView({
                 </div>
               )}
 
-              {/* Category-by-category count vs live J.18 + Overall Transfer Adjustment */}
-              {(() => {
+              {/* Selected School Official Staffing Table (ตารางอัตรากำลังของโรงเรียนที่เลือกตรวจสอบ) */}
+              {selectedComputedSchool && (() => {
+                const c = selectedComputedSchool;
                 const adj = transferAdjMap.get(selectedRecord.school_code);
-                const rawR = selectedRawReconciliation;
-                const cards = [
+                const schoolNoteText = (schoolNotes[selectedRecord.school_code] ?? '').trim();
+                const dirReg = selectedReconciliation.directorRegistered;
+                const depReg = selectedReconciliation.deputyRegistered;
+                const teaOccReg = selectedReconciliation.teacherOccupiedRegistered;
+                const teaVacReg = selectedReconciliation.teacherVacantRegistered;
+                const royalReg = selectedReconciliation.royalDecreeRegistered;
+                const contractReg = selectedReconciliation.contractRegistered;
+                const coreCriteriaTotal = c.criteriaDirector + c.criteriaDeputy + c.criteriaTeacher;
+                const coreActualTotal = c.actualDirector + c.actualDeputy + c.actualTeacher;
+                const coreVacantTotal = c.vacantDirector + c.vacantDeputy + c.vacantTeacher;
+                const coreJ18Total = coreActualTotal + coreVacantTotal;
+                const coreRegTotal = dirReg + depReg + teaOccReg + teaVacReg;
+                const dirDiff = c.actualDirector + c.vacantDirector - c.criteriaDirector;
+                const depDiff = c.actualDeputy + c.vacantDeputy - c.criteriaDeputy;
+                const coreDiff = coreJ18Total - coreCriteriaTotal;
+
+                const dirVer = selectedVerificationByCategory.director;
+                const depVer = selectedVerificationByCategory.deputy;
+                const teaVer = {
+                  verified:
+                    selectedVerificationByCategory.teacher_occ.verified +
+                    selectedVerificationByCategory.teacher_vac.verified,
+                  total:
+                    selectedVerificationByCategory.teacher_occ.total +
+                    selectedVerificationByCategory.teacher_vac.total,
+                  issue:
+                    selectedVerificationByCategory.teacher_occ.issue +
+                    selectedVerificationByCategory.teacher_vac.issue,
+                  changed:
+                    selectedVerificationByCategory.teacher_occ.changed +
+                    selectedVerificationByCategory.teacher_vac.changed,
+                };
+                const royalVer = selectedVerificationByCategory.royal_decree;
+                const contractVer = selectedVerificationByCategory.contract;
+                const coreVer = {
+                  verified: dirVer.verified + depVer.verified + teaVer.verified,
+                  total: dirVer.total + depVer.total + teaVer.total,
+                  issue: dirVer.issue + depVer.issue + teaVer.issue,
+                  changed: dirVer.changed + depVer.changed + teaVer.changed,
+                };
+
+                const rows = [
                   {
-                    key: 'dir',
+                    key: 'director',
                     label: 'ผอ.สถานศึกษา',
-                    reg: selectedReconciliation.directorRegistered,
-                    exp: selectedReconciliation.directorActual + selectedReconciliation.directorVacant,
-                    rawExp: rawR ? rawR.directorActual + rawR.directorVacant : null,
+                    criteria: c.criteriaDirector as number | null,
+                    actual: c.actualDirector,
+                    vacant: c.vacantDirector as number | null,
+                    j18: c.actualDirector + c.vacantDirector,
                     delta: (adj?.actual_director ?? 0) + (adj?.vacant_director ?? 0),
-                    isVacantCard: false,
+                    diff: dirDiff as number | null,
+                    registered: dirReg,
+                    ver: dirVer,
                   },
                   {
-                    key: 'dep',
-                    label: 'รอง ผอ.',
-                    reg: selectedReconciliation.deputyRegistered,
-                    exp: selectedReconciliation.deputyActual + selectedReconciliation.deputyVacant,
-                    rawExp: rawR ? rawR.deputyActual + rawR.deputyVacant : null,
+                    key: 'deputy',
+                    label: 'รอง ผอ.สถานศึกษา',
+                    criteria: c.criteriaDeputy as number | null,
+                    actual: c.actualDeputy,
+                    vacant: c.vacantDeputy as number | null,
+                    j18: c.actualDeputy + c.vacantDeputy,
                     delta: (adj?.actual_deputy ?? 0) + (adj?.vacant_deputy ?? 0),
-                    isVacantCard: false,
+                    diff: depDiff as number | null,
+                    registered: depReg,
+                    ver: depVer,
                   },
                   {
-                    key: 'tea_occ',
-                    label: 'ครู (ครอง จ.18)',
-                    reg: selectedReconciliation.teacherOccupiedRegistered,
-                    exp: selectedReconciliation.teacherOccupiedJ18,
-                    rawExp: rawR ? rawR.teacherOccupiedJ18 : null,
-                    delta: adj?.actual_teacher ?? 0,
-                    isVacantCard: false,
-                  },
-                  {
-                    key: 'tea_vac',
-                    label: 'ครู (ว่าง จ.18)',
-                    reg: selectedReconciliation.teacherVacantRegistered,
-                    exp: selectedReconciliation.teacherVacantJ18,
-                    rawExp: rawR ? rawR.teacherVacantJ18 : null,
-                    delta: adj?.vacant_teacher ?? 0,
-                    isVacantCard: true,
+                    key: 'teacher',
+                    label: 'ครูผู้สอน (ข้าราชการครู)',
+                    criteria: c.criteriaTeacher as number | null,
+                    actual: c.actualTeacher,
+                    vacant: c.vacantTeacher as number | null,
+                    j18: c.j18PaidTeacher,
+                    delta: (adj?.actual_teacher ?? 0) + (adj?.vacant_teacher ?? 0),
+                    diff: c.diffTeacher as number | null,
+                    registered: teaOccReg + teaVacReg,
+                    ver: teaVer,
                   },
                   {
                     key: 'royal',
-                    label: 'พรก.',
-                    reg: selectedReconciliation.royalDecreeRegistered,
-                    exp: selectedReconciliation.royalDecreeJ18,
-                    rawExp: rawR ? rawR.royalDecreeJ18 : null,
+                    label: 'พนักงานราชการ (พรก.)',
+                    criteria: null,
+                    actual: c.royalDecreeTeacher,
+                    vacant: null,
+                    j18: c.royalDecreeTeacher,
                     delta: adj?.royal_decree_teacher ?? 0,
-                    isVacantCard: false,
+                    diff: null,
+                    registered: royalReg,
+                    ver: royalVer,
                   },
                   {
                     key: 'contract',
-                    label: 'อัตราจ้าง',
-                    reg: selectedReconciliation.contractRegistered,
-                    exp: selectedReconciliation.contractJ18,
-                    rawExp: rawR ? rawR.contractJ18 : null,
+                    label: 'ครูอัตราจ้าง',
+                    criteria: null,
+                    actual: c.contractTeacher,
+                    vacant: null,
+                    j18: c.contractTeacher,
                     delta: adj?.contract_teacher ?? 0,
-                    isVacantCard: false,
+                    diff: null,
+                    registered: contractReg,
+                    ver: contractVer,
                   },
                 ];
+
                 return (
-                  <div className="grid grid-cols-2 gap-2.5 border-t border-[#E5E7EB] pt-3 sm:grid-cols-3 lg:grid-cols-6 text-xs tabular-nums">
-                    {cards.map((cell) => {
-                      const hasDelta = cell.delta !== 0;
-                      const afterTransferTarget = Math.max(0, cell.exp + cell.delta);
-                      const effectiveTarget = hasDelta ? afterTransferTarget : cell.exp;
-                      const matched = cell.reg === effectiveTarget;
-                      const shortage = effectiveTarget - cell.reg;
-                      const over = cell.reg - effectiveTarget;
-                      const changedByOverride = cell.rawExp !== null && cell.rawExp !== cell.exp;
-                      const cardTone = matched
-                        ? 'border-[#86EFAC] bg-[#F0FDF4]'
-                        : cell.isVacantCard && shortage > 0
-                          ? 'border-[#F59E0B] bg-[#FEF3C7]'
-                          : over > 0
-                            ? 'border-[#FCD34D] bg-[#FFFBEB]'
-                            : 'border-[#93C5FD] bg-[#EFF6FF]';
-                      const valueTone = matched
-                        ? 'text-[#15803D]'
-                        : cell.isVacantCard && shortage > 0
-                          ? 'text-[#78350F]'
-                          : over > 0
-                            ? 'text-[#B45309]'
-                            : 'text-[#1E3A8A]';
-                      return (
-                        <div
-                          key={cell.key}
-                          className={`rounded-md border px-2.5 py-2 ${cardTone}`}
-                        >
-                          <div className={`text-[11px] font-semibold ${valueTone}`}>
-                            {cell.label}
+                  <div className="border-t border-[#E5E7EB] pt-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowStaffingTable((prev) => !prev)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1E3A8A] hover:underline"
+                      >
+                        {showStaffingTable ? (
+                          <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>ตารางอัตรากำลังของ{selectedRecord.school_name}</span>
+                        <span className="rounded bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-medium text-[#1E3A8A]">
+                          {c.sizeBracketLabel}
+                        </span>
+                      </button>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#4B5563] tabular-nums">
+                        {c.isModified && (
+                          <span className="rounded bg-[#EFF6FF] px-1.5 py-0.5 font-semibold text-[#1E3A8A]">
+                            มีค่าจำลองปรับล่าสุด
+                          </span>
+                        )}
+                        {c.transferOutCount > 0 && (
+                          <span className="rounded bg-[#FEF3C7] px-1.5 py-0.5 font-semibold text-[#92400E]">
+                            โอนออก -{c.transferOutCount}
+                          </span>
+                        )}
+                        {c.transferInCount > 0 && (
+                          <span className="rounded bg-[#CCFBF1] px-1.5 py-0.5 font-semibold text-[#0F766E]">
+                            รับเข้า +{c.transferInCount}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {showStaffingTable && (
+                      <div className="overflow-x-auto rounded-md border border-[#E5E7EB]">
+                        <table className="w-full table-auto border-collapse text-xs tabular-nums">
+                          <thead>
+                            <tr className="border-b border-[#E5E7EB] bg-[#F8FAFC] text-[#374151]">
+                              <th className="px-2.5 py-2 text-left font-semibold">ประเภทตำแหน่ง</th>
+                              <th className="px-2 py-2 text-right font-semibold whitespace-nowrap">ตามเกณฑ์</th>
+                              <th className="px-2 py-2 text-right font-semibold whitespace-nowrap">คนครองจริง</th>
+                              <th className="px-2 py-2 text-right font-semibold whitespace-nowrap">ตำแหน่งว่าง</th>
+                              <th className="px-2 py-2 text-right font-semibold whitespace-nowrap">รวม จ.18</th>
+                              <th className="px-2 py-2 text-right font-semibold whitespace-nowrap">ขาด/เกิน</th>
+                              <th className="px-2 py-2 text-right font-semibold whitespace-nowrap">เลขที่ลงทะเบียน</th>
+                              <th className="px-2 py-2 text-right font-semibold whitespace-nowrap">รับรองแล้ว</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#F1F5F9] bg-white">
+                            {rows.map((row) => {
+                              const expectedForReg = row.j18;
+                              const regMatches = row.registered === expectedForReg;
+                              const verComplete = row.ver.total > 0 && row.ver.verified === row.ver.total;
+                              const verHasFlag = row.ver.issue > 0 || row.ver.changed > 0;
+                              return (
+                                <tr key={row.key} className="hover:bg-[#F9FAFB]">
+                                  <td className="px-2.5 py-1.5 font-medium text-[#111827] whitespace-nowrap">
+                                    {row.label}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right font-mono-num text-[#374151]">
+                                    {row.criteria !== null ? formatNumber(row.criteria) : '—'}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right font-mono-num text-[#111827]">
+                                    {formatNumber(row.actual)}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right font-mono-num text-[#B45309]">
+                                    {row.vacant !== null ? formatNumber(row.vacant) : '—'}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right font-mono-num font-semibold text-[#111827]">
+                                    {formatNumber(row.j18)}
+                                    {row.delta !== 0 && (
+                                      <span
+                                        className={`ml-1 text-[10px] font-semibold ${
+                                          row.delta < 0 ? 'text-[#B45309]' : 'text-[#0F766E]'
+                                        }`}
+                                      >
+                                        ({formatSigned(row.delta)})
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td
+                                    className={`px-2 py-1.5 text-right font-mono-num font-semibold ${
+                                      row.diff === null
+                                        ? 'text-[#9CA3AF]'
+                                        : row.diff > 0
+                                          ? 'text-[#15803D]'
+                                          : row.diff < 0
+                                            ? 'text-[#B91C1C]'
+                                            : 'text-[#6B7280]'
+                                    }`}
+                                  >
+                                    {row.diff !== null ? formatSigned(row.diff) : '—'}
+                                  </td>
+                                  <td
+                                    className={`px-2 py-1.5 text-right font-mono-num font-semibold ${
+                                      regMatches ? 'text-[#15803D]' : 'text-[#B45309]'
+                                    }`}
+                                  >
+                                    {formatNumber(row.registered)} / {formatNumber(expectedForReg)}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
+                                    {row.ver.total === 0 ? (
+                                      <span className="text-[#9CA3AF]">—</span>
+                                    ) : (
+                                      <span
+                                        className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+                                          verComplete
+                                            ? 'bg-[#DCFCE7] text-[#15803D]'
+                                            : verHasFlag
+                                              ? 'bg-[#FEE2E2] text-[#B91C1C]'
+                                              : 'bg-[#F3F4F6] text-[#374151]'
+                                        }`}
+                                      >
+                                        {verComplete && <Check className="h-3 w-3" aria-hidden="true" />}
+                                        {formatNumber(row.ver.verified)}/{formatNumber(row.ver.total)}
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                          <tfoot>
+                            <tr className="border-t border-[#CBD5E1] bg-[#EFF6FF]/60 font-semibold text-[#111827]">
+                              <td className="px-2.5 py-2 whitespace-nowrap">รวมข้าราชการครูและผู้บริหาร (จ.18)</td>
+                              <td className="px-2 py-2 text-right font-mono-num">{formatNumber(coreCriteriaTotal)}</td>
+                              <td className="px-2 py-2 text-right font-mono-num">{formatNumber(coreActualTotal)}</td>
+                              <td className="px-2 py-2 text-right font-mono-num text-[#B45309]">{formatNumber(coreVacantTotal)}</td>
+                              <td className="px-2 py-2 text-right font-mono-num">{formatNumber(coreJ18Total)}</td>
+                              <td
+                                className={`px-2 py-2 text-right font-mono-num ${
+                                  coreDiff > 0
+                                    ? 'text-[#15803D]'
+                                    : coreDiff < 0
+                                      ? 'text-[#B91C1C]'
+                                      : 'text-[#6B7280]'
+                                }`}
+                              >
+                                {formatSigned(coreDiff)}
+                              </td>
+                              <td className="px-2 py-2 text-right font-mono-num text-[#1E3A8A]">
+                                {formatNumber(coreRegTotal)} / {formatNumber(coreJ18Total)}
+                              </td>
+                              <td className="px-2 py-2 text-right font-mono-num text-[#15803D]">
+                                {formatNumber(coreVer.verified)}/{formatNumber(coreVer.total)}
+                              </td>
+                            </tr>
+                          </tfoot>
+                        </table>
+                        {schoolNoteText && (
+                          <div className="border-t border-[#E5E7EB] bg-[#FFFBEB]/60 px-3 py-1.5 text-[11px] text-[#92400E]">
+                            <strong>หมายเหตุจากตารางอัตรากำลัง:</strong> {schoolNoteText}
                           </div>
-                          <div className={`mt-0.5 font-mono-num text-base font-bold ${valueTone}`}>
-                            {formatNumber(cell.reg)} / {formatNumber(effectiveTarget)}
-                          </div>
-                          <div className={`mt-0.5 text-[11px] font-medium ${valueTone}`}>
-                            {matched
-                              ? hasDelta
-                                ? 'ครบตามยอดหลังโอน'
-                                : 'ครบตามยอด'
-                              : shortage > 0
-                                ? `ขาด ${formatNumber(shortage)} เลขที่`
-                                : `เกิน ${formatNumber(over)} เลขที่`}
-                          </div>
-                          {changedByOverride && (
-                            <div className="mt-0.5 font-mono-num text-[10px] font-semibold text-[#1E3A8A]">
-                              ตารางปรับ: {formatNumber(cell.rawExp!)} → {formatNumber(cell.exp)}
-                            </div>
-                          )}
-                          {hasDelta && (
-                            <div
-                              className={`mt-0.5 font-mono-num text-[10px] font-semibold ${
-                                cell.delta < 0 ? 'text-[#B45309]' : 'text-[#0F766E]'
-                              }`}
-                            >
-                              เป้าหลังโอน: {formatNumber(afterTransferTarget)} ({formatSigned(cell.delta)})
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -2130,6 +2672,181 @@ export function PositionNumbersView({
                 })}
               </div>
 
+              {/* Verification Progress & Bulk Certification Toolbar */}
+              <div className="flex flex-col gap-2 rounded-md border border-[#E5E7EB] bg-[#F8FAFC] px-3 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#111827]">
+                      <ShieldCheck className="h-4 w-4 text-[#15803D]" aria-hidden="true" />
+                      <span>
+                        รับรองความถูกต้อง:{' '}
+                        <span className="font-mono-num text-[#15803D]">
+                          {formatNumber(scopeVerificationSummary.verified)} /{' '}
+                          {formatNumber(scopeVerificationSummary.total)}
+                        </span>
+                      </span>
+                    </span>
+                    {loadingVerifications && (
+                      <span className="text-[11px] text-[#6B7280]">กำลังโหลด...</span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPosStatusFilter((p) => (p === 'verified' ? 'all' : 'verified'))
+                      }
+                      className={`rounded border px-1.5 py-0.5 text-[11px] font-medium tabular-nums ${
+                        posStatusFilter === 'verified'
+                          ? 'border-[#15803D] bg-[#15803D] text-white'
+                          : 'border-[#86EFAC] bg-[#DCFCE7] text-[#15803D] hover:bg-[#BBF7D0]'
+                      }`}
+                    >
+                      รับรองแล้ว {formatNumber(scopeVerificationSummary.verified)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPosStatusFilter((p) => (p === 'unverified' ? 'all' : 'unverified'))
+                      }
+                      className={`rounded border px-1.5 py-0.5 text-[11px] font-medium tabular-nums ${
+                        posStatusFilter === 'unverified'
+                          ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white'
+                          : 'border-[#CBD5E1] bg-white text-[#374151] hover:bg-[#F3F4F6]'
+                      }`}
+                    >
+                      รอตรวจ {formatNumber(scopeVerificationSummary.pending)}
+                    </button>
+                    {scopeVerificationSummary.changed > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPosStatusFilter((p) =>
+                            p === 'verify_changed' ? 'all' : 'verify_changed'
+                          )
+                        }
+                        className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                          posStatusFilter === 'verify_changed'
+                            ? 'border-[#B45309] bg-[#B45309] text-white'
+                            : 'border-[#FCD34D] bg-[#FEF3C7] text-[#92400E]'
+                        }`}
+                      >
+                        ข้อมูลเปลี่ยน {formatNumber(scopeVerificationSummary.changed)}
+                      </button>
+                    )}
+                    {scopeVerificationSummary.issue > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPosStatusFilter((p) =>
+                            p === 'verify_issue' ? 'all' : 'verify_issue'
+                          )
+                        }
+                        className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                          posStatusFilter === 'verify_issue'
+                            ? 'border-[#B91C1C] bg-[#B91C1C] text-white'
+                            : 'border-[#FCA5A5] bg-[#FEE2E2] text-[#B91C1C]'
+                        }`}
+                      >
+                        ข้อสังเกต {formatNumber(scopeVerificationSummary.issue)}
+                      </button>
+                    )}
+                  </div>
+
+                  {isStaffAuthenticated && selectedSchoolItems.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={verifierName}
+                        onChange={(e) => setVerifierName(e.target.value)}
+                        placeholder="ชื่อผู้ตรวจสอบ (ไม่บังคับ)"
+                        className="h-7 w-40 rounded border border-[#D1D5DB] bg-white px-2 text-[11px] text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingVerification || scopeVerificationSummary.allCertified}
+                        onClick={() =>
+                          handleBulkVerifyScope(
+                            selectedSchoolCode === 'all' ? visibleItems : selectedSchoolItems,
+                            selectedSchoolCode === 'all'
+                              ? `รายการที่แสดง ${visibleItems.length} แถว`
+                              : selectedRecord?.school_name || DISTRICT_OFFICE_NAME
+                          )
+                        }
+                        className="inline-flex h-7 items-center gap-1 rounded bg-[#15803D] px-2.5 text-[11px] font-semibold text-white hover:bg-[#166534] disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {selectedSchoolCode === 'all'
+                            ? 'รับรองที่แสดงทั้งหมด'
+                            : 'รับรองทั้งโรงเรียน'}
+                        </span>
+                      </button>
+                      {scopeVerificationSummary.verified +
+                        scopeVerificationSummary.changed +
+                        scopeVerificationSummary.issue >
+                        0 &&
+                        (confirmClearVerifySchool ? (
+                          <span className="inline-flex items-center gap-1 text-[11px]">
+                            <button
+                              type="button"
+                              disabled={savingVerification}
+                              onClick={() =>
+                                handleClearVerifyForScope(
+                                  selectedSchoolCode === 'all' ? visibleItems : selectedSchoolItems,
+                                  selectedSchoolCode === 'all'
+                                    ? 'รายการที่แสดง'
+                                    : selectedRecord?.school_name || DISTRICT_OFFICE_NAME
+                                )
+                              }
+                              className="font-semibold text-[#B91C1C] hover:underline"
+                            >
+                              ยืนยันล้างรับรอง
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmClearVerifySchool(false)}
+                              className="text-[#6B7280]"
+                            >
+                              ยกเลิก
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={savingVerification}
+                            onClick={() => setConfirmClearVerifySchool(true)}
+                            className="h-7 rounded border border-[#D1D5DB] bg-white px-2 text-[11px] font-medium text-[#4B5563] hover:bg-[#F3F4F6] whitespace-nowrap"
+                          >
+                            ยกเลิกทั้งหมด
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                </div>
+
+                {scopeVerificationSummary.total > 0 && (
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
+                    <div
+                      className="h-full bg-[#15803D] transition-all duration-300"
+                      style={{
+                        width: `${Math.round(
+                          (scopeVerificationSummary.verified / scopeVerificationSummary.total) * 100
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                )}
+
+                {verificationNotice && (
+                  <div
+                    className={`text-[11px] font-semibold ${
+                      verificationNotice.kind === 'error' ? 'text-[#B91C1C]' : 'text-[#15803D]'
+                    }`}
+                  >
+                    {verificationNotice.message}
+                  </div>
+                )}
+              </div>
+
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                 <div className="relative flex-1">
                   <Search
@@ -2156,6 +2873,10 @@ export function PositionNumbersView({
                   <option value="transferred">ตัดโอนออกในงวดนี้</option>
                   <option value="incoming">รับโอนเข้าในงวดนี้</option>
                   <option value="placeholder">ยังเป็นเลขที่ชั่วคราว (โครง จ.18)</option>
+                  <option value="unverified">รอตรวจสอบ / ยังไม่รับรอง</option>
+                  <option value="verified">รับรองถูกต้องแล้ว</option>
+                  <option value="verify_changed">ข้อมูลเปลี่ยนหลังรับรอง</option>
+                  <option value="verify_issue">พบข้อสังเกต / ต้องแก้ไข</option>
                 </select>
               </div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#4B5563]">
@@ -2168,14 +2889,18 @@ export function PositionNumbersView({
                   <span>มีผู้ครอง</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-3 w-3 rounded border border-[#93C5FD] bg-[#DBEAFE]" aria-hidden="true" />
-                  <span>ตัดโอนออกแล้ว</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
                   <span className="h-3 w-3 rounded border-l-4 border border-[#6EE7B7] border-l-[#10B981] bg-[#ECFDF5]" aria-hidden="true" />
-                  <span>รับโอนเข้าแล้ว (แสดงควบคู่สถานะว่าง/มีผู้ครอง)</span>
+                  <span>รับโอนเข้า</span>
                 </span>
-                <span className="ml-auto text-[#6B7280]">แสดงเฉพาะเลขที่ตำแหน่ง (ไม่แสดงชื่อบุคคล)</span>
+                <span className="inline-flex items-center gap-1 text-[#15803D]">
+                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>รับรองแล้ว</span>
+                </span>
+                <span className="inline-flex items-center gap-1 text-[#B91C1C]">
+                  <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>ข้อสังเกต / ข้อมูลเปลี่ยน</span>
+                </span>
+                <span className="ml-auto text-[#6B7280]">ไม่แสดงชื่อบุคคล</span>
               </div>
             </div>
 
@@ -2290,15 +3015,16 @@ export function PositionNumbersView({
                 <table className="w-full table-auto border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-[#E5E7EB] bg-[#F8FAFC] text-[#374151]">
-                      <th className="w-9 px-2 py-2.5 font-semibold text-center">ที่</th>
-                      <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">เลขที่ / จ่ายตรง</th>
-                      <th className="px-2.5 py-2.5 font-semibold">ตำแหน่ง / อันดับ</th>
+                      <th className="w-8 px-1.5 py-2.5 font-semibold text-center">ที่</th>
+                      <th className="w-16 px-1.5 py-2.5 font-semibold text-center whitespace-nowrap">รับรอง</th>
+                      <th className="px-2 py-2.5 font-semibold whitespace-nowrap">เลขที่ / จ่ายตรง</th>
+                      <th className="px-2 py-2.5 font-semibold">ตำแหน่ง / อันดับ</th>
                       {selectedSchoolCode === 'all' && (
-                        <th className="px-2.5 py-2.5 font-semibold">โรงเรียน</th>
+                        <th className="px-2 py-2.5 font-semibold">โรงเรียน</th>
                       )}
-                      <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">สถานะ / ที่มา</th>
-                      <th className="px-2.5 py-2.5 font-semibold">หมายเหตุ / เงื่อนไข</th>
-                      <th className="px-2.5 py-2.5 font-semibold text-right whitespace-nowrap">จัดการ</th>
+                      <th className="px-2 py-2.5 font-semibold whitespace-nowrap">สถานะ / ที่มา</th>
+                      <th className="px-2 py-2.5 font-semibold">หมายเหตุ / เงื่อนไข</th>
+                      <th className="px-2 py-2.5 font-semibold text-right whitespace-nowrap">จัดการ</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E5E7EB]">
@@ -2308,12 +3034,17 @@ export function PositionNumbersView({
                       const txIn = findIncomingTransferForItem(incomingTransferLookup, item);
                       const transferType = mapPositionItemToTransferType(item);
                       const isPlaceholder = isPlaceholderPositionNo(item.positionNo);
+                      const verifyState = getPositionVerificationState(item, verifications);
+                      const verifyRec = verifications[item.id];
 
                       if (isEditing && editDraft) {
                         return (
                           <tr key={item.id} className="bg-[#EFF6FF]/60">
-                            <td className="px-2 py-2 text-center font-mono-num text-[#6B7280]">
+                            <td className="px-1.5 py-2 text-center font-mono-num text-[#6B7280]">
                               {idx + 1}
+                            </td>
+                            <td className="px-1.5 py-2 text-center text-[10px] text-[#6B7280]">
+                              {verifyState === 'verified' ? '✓' : '—'}
                             </td>
                             <td className="px-2 py-2 space-y-1">
                               <input
@@ -2503,10 +3234,78 @@ export function PositionNumbersView({
                                     : 'bg-white hover:bg-[#F8FAFC]'
                           }
                         >
-                          <td className="px-2 py-2 text-center font-mono-num text-[#6B7280] tabular-nums">
+                          <td className="px-1.5 py-2 text-center font-mono-num text-[#6B7280] tabular-nums">
                             {idx + 1}
                           </td>
-                          <td className="px-2.5 py-2 whitespace-nowrap">
+                          <td className="px-1.5 py-2 text-center align-middle">
+                            <div className="inline-flex flex-col items-center gap-0.5">
+                              <button
+                                type="button"
+                                disabled={savingVerification}
+                                onClick={() => handleToggleVerifyItem(item)}
+                                title={
+                                  verifyState === 'verified'
+                                    ? `รับรองแล้ว${verifyRec?.verifiedBy ? ` โดย ${verifyRec.verifiedBy}` : ''}${verifyRec?.verifiedAt ? ` (${new Date(verifyRec.verifiedAt).toLocaleString('th-TH')})` : ''} — กดเพื่อยกเลิก`
+                                    : verifyState === 'changed'
+                                      ? 'ข้อมูลเปลี่ยนหลังรับรอง — กดเพื่อรับรองซ้ำ'
+                                      : verifyState === 'issue'
+                                        ? `พบข้อสังเกต: ${verifyRec?.note || ''} — กดเพื่อรับรองว่าแก้ไขแล้ว`
+                                        : 'กดเพื่อรับรองความถูกต้อง'
+                                }
+                                className={`inline-flex h-6 w-6 items-center justify-center rounded-md border transition-colors ${
+                                  verifyState === 'verified'
+                                    ? 'border-[#15803D] bg-[#15803D] text-white hover:bg-[#166534]'
+                                    : verifyState === 'changed'
+                                      ? 'border-[#D97706] bg-[#FEF3C7] text-[#B45309] hover:bg-[#FDE68A]'
+                                      : verifyState === 'issue'
+                                        ? 'border-[#DC2626] bg-[#FEE2E2] text-[#B91C1C] hover:bg-[#FECACA]'
+                                        : 'border-[#CBD5E1] bg-white text-[#94A3B8] hover:border-[#15803D] hover:text-[#15803D]'
+                                }`}
+                              >
+                                {verifyState === 'verified' ? (
+                                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                ) : verifyState === 'changed' || verifyState === 'issue' ? (
+                                  <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                                ) : (
+                                  <Check className="h-3 w-3 opacity-35" aria-hidden="true" />
+                                )}
+                              </button>
+                              {isStaffAuthenticated && verifyState !== 'issue' && (
+                                <button
+                                  type="button"
+                                  disabled={savingVerification}
+                                  onClick={() =>
+                                    setIssueModal({
+                                      item,
+                                      note: verifyRec?.status === 'issue' ? verifyRec.note : '',
+                                    })
+                                  }
+                                  className="text-[9px] font-medium text-[#6B7280] hover:text-[#B91C1C] hover:underline leading-none"
+                                >
+                                  {verifyState === 'changed' ? 'เปลี่ยน' : 'แจ้ง'}
+                                </button>
+                              )}
+                              {verifyState === 'issue' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!isStaffAuthenticated) {
+                                      onRequireStaffAuth?.();
+                                      return;
+                                    }
+                                    setIssueModal({
+                                      item,
+                                      note: verifyRec?.note || '',
+                                    });
+                                  }}
+                                  className="text-[9px] font-semibold text-[#B91C1C] hover:underline leading-none"
+                                >
+                                  ดู/แก้
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-2 py-2 whitespace-nowrap">
                             <div
                               className={`font-mono-num font-bold leading-tight ${
                                 isPlaceholder ? 'text-[#B45309]' : 'text-[#111827]'
@@ -2602,6 +3401,21 @@ export function PositionNumbersView({
                               {txIn?.note && !(item.note ?? '').includes(txIn.note) && (
                                 <div className="rounded border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] leading-snug text-[#065F46]">
                                   เงื่อนไข: {txIn.note}
+                                </div>
+                              )}
+                              {verifyState === 'issue' && verifyRec?.note && (
+                                <div className="rounded border border-[#FCA5A5] bg-[#FEF2F2] px-1.5 py-0.5 text-[10px] leading-snug text-[#B91C1C]">
+                                  <strong>ข้อสังเกต:</strong> {verifyRec.note}
+                                </div>
+                              )}
+                              {verifyState === 'changed' && (
+                                <div className="rounded border border-[#FCD34D] bg-[#FFFBEB] px-1.5 py-0.5 text-[10px] leading-snug text-[#92400E]">
+                                  ข้อมูลเปลี่ยนหลังรับรอง กรุณากดรับรองซ้ำ
+                                </div>
+                              )}
+                              {verifyState === 'verified' && verifyRec?.verifiedBy && (
+                                <div className="text-[10px] text-[#15803D]">
+                                  รับรองโดย {verifyRec.verifiedBy}
                                 </div>
                               )}
                               {isStaffAuthenticated && (
@@ -3374,6 +4188,83 @@ export function PositionNumbersView({
                   </span>
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {issueModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111827]/40 p-4 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="แจ้งข้อสังเกตตำแหน่งเลขที่"
+          onClick={() => setIssueModal(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-lg border border-[#E5E7EB] bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#E5E7EB] px-4 py-3">
+              <div>
+                <h3 className="text-sm font-semibold text-[#111827]">
+                  แจ้งข้อสังเกตตำแหน่งเลขที่ {issueModal.item.positionNo}
+                </h3>
+                <p className="text-xs text-[#6B7280]">
+                  {issueModal.item.schoolName}
+                  {issueModal.item.directPayNo ? ` · จ่ายตรง ${issueModal.item.directPayNo}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIssueModal(null)}
+                aria-label="ปิด"
+                className="rounded p-1 text-[#6B7280] hover:bg-[#F3F4F6]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3 p-4 text-xs">
+              <label className="block space-y-1">
+                <span className="font-semibold text-[#374151]">
+                  ระบุข้อสังเกต / สิ่งที่ต้องแก้ไข
+                </span>
+                <textarea
+                  rows={3}
+                  autoFocus
+                  value={issueModal.note}
+                  onChange={(e) => setIssueModal({ ...issueModal, note: e.target.value })}
+                  placeholder="เช่น เลขที่จ่ายตรงไม่ตรงบัญชีถือจ่าย / รอคำสั่งย้าย / ต้องแก้สถานะเป็นตำแหน่งว่าง"
+                  className="w-full rounded-md border border-[#D1D5DB] px-2.5 py-2 text-xs text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="font-medium text-[#4B5563]">ผู้ตรวจสอบ (ไม่บังคับ)</span>
+                <input
+                  type="text"
+                  value={verifierName}
+                  onChange={(e) => setVerifierName(e.target.value)}
+                  placeholder="เช่น เจ้าหน้าที่บุคคล / กบค."
+                  className="h-8 w-full rounded-md border border-[#D1D5DB] px-2.5 text-xs text-[#111827] focus:border-[#1E3A8A] focus:outline-none"
+                />
+              </label>
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-[#E5E7EB] bg-[#F9FAFB] px-4 py-2.5">
+              <button
+                type="button"
+                onClick={() => setIssueModal(null)}
+                className="rounded-md border border-[#D1D5DB] bg-white px-3 py-1.5 text-xs font-medium text-[#374151] hover:bg-[#F3F4F6]"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={savingVerification || !issueModal.note.trim()}
+                onClick={handleSaveIssueNote}
+                className="rounded-md bg-[#B91C1C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#991B1B] disabled:opacity-50"
+              >
+                {savingVerification ? 'กำลังบันทึก...' : 'บันทึกข้อสังเกต'}
+              </button>
             </div>
           </div>
         </div>
