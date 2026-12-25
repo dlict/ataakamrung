@@ -186,6 +186,30 @@ export function parseSchoolStaffingCsv(csvText: string): ParsedCsvResult {
     throw new Error('ไม่พบรายการโรงเรียนที่ถูกต้องในไฟล์ CSV นี้');
   }
 
+  const corruptedCount = records.filter(
+    (r) =>
+      r.school_name.includes('??') ||
+      r.district.includes('??') ||
+      r.subdistrict.includes('??')
+  ).length;
+  if (corruptedCount > 0 && corruptedCount >= Math.max(1, Math.floor(records.length * 0.1))) {
+    throw new Error(
+      `ไฟล์ CSV นี้มีข้อความภาษาไทยกลายเป็นเครื่องหมาย "?" จำนวน ${corruptedCount} โรงเรียน (เกิดจากการบันทึกเป็น CSV ธรรมดาใน Excel) — กรุณาเปิดไฟล์ต้นฉบับใน Excel แล้วเลือก Save As เป็น "CSV UTF-8 (Comma delimited) (*.csv)" ก่อนอัปโหลดอีกครั้ง`
+    );
+  }
+
+  const corruptedCount = records.filter(
+    (r) =>
+      r.school_name.includes('??') ||
+      r.district.includes('??') ||
+      r.subdistrict.includes('??')
+  ).length;
+  if (corruptedCount > 0 && corruptedCount >= Math.max(1, Math.floor(records.length * 0.1))) {
+    throw new Error(
+      `ไฟล์ CSV นี้มีข้อความภาษาไทยกลายเป็นเครื่องหมาย "?" จำนวน ${corruptedCount} โรงเรียน (เกิดจากการบันทึกเป็น CSV ธรรมดาใน Excel) — กรุณาเปิดไฟล์ต้นฉบับใน Excel แล้วเลือก Save As เป็น "CSV UTF-8 (Comma delimited) (*.csv)" ก่อนอัปโหลดอีกครั้ง`
+    );
+  }
+
   return {
     records,
     summary: computeSummaryFromRecords(records),

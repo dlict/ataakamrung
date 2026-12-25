@@ -1920,7 +1920,7 @@ export function OverviewView({
                 รายการโรงเรียนที่ควรติดตาม
               </h2>
               <p className="mt-0.5 text-sm text-[#6B7280]">
-                คลิกที่แถวเพื่อดูรายละเอียดอัตรากำลังครบทุกตำแหน่งของโรงเรียน · เชื่อมโยงเรียลไทม์กับตารางอัตรากำลังและรายการตัดโอน
+                คำนวณขาด/เกินตามเกณฑ์ ก.ค.ศ. (จ.18 ถือจ่าย − เกณฑ์ · ไม่รวม พรก./อัตราจ้าง) · เชื่อมโยงเรียลไทม์กับตารางอัตรากำลังและรายการตัดโอน
               </p>
             </div>
 
@@ -2032,7 +2032,8 @@ export function OverviewView({
                     เกณฑ์ ก.ค.ศ.{roleFilter !== 'all' ? ` (${activeRoleShortLabel})` : ''}
                   </th>
                   <th className="px-3 py-3 text-right font-medium">
-                    ขาด/เกิน{roleFilter !== 'all' ? ` (${activeRoleShortLabel})` : ''}
+                    <div>ขาด/เกิน{roleFilter !== 'all' ? ` (${activeRoleShortLabel})` : ''}</div>
+                    <div className="text-[11px] font-normal text-[#9CA3AF]">ตาม ก.ค.ศ.</div>
                   </th>
                   <th className="hidden lg:table-cell px-3 py-3 font-medium">
                     {roleFilter === 'all' ? 'จำแนกตำแหน่ง (ผอ./รอง/ครู)' : `สถานะ${activeRoleShortLabel}`}
@@ -2167,10 +2168,17 @@ export function OverviewView({
                           m.diff
                         )}`}
                       >
-                        {formatSigned(m.diff)}
-                        <span className="ml-1 font-normal text-[13px]">
-                          ({formatPercent(m.diffPct)})
-                        </span>
+                        <div>
+                          {formatSigned(m.diff)}
+                          <span className="ml-1 font-normal text-[13px]">
+                            ({formatPercent(m.diffPct)})
+                          </span>
+                        </div>
+                        {m.vacant > 0 && (
+                          <div className="mt-0.5 text-[11px] font-normal text-[#6B7280] whitespace-nowrap">
+                            จ.18 {formatNumber(m.actual + m.vacant)} − {formatNumber(m.criteria)}
+                          </div>
+                        )}
                       </td>
                       <td className="hidden lg:table-cell px-3 py-3.5 text-[13px]">
                         {deficitText && (

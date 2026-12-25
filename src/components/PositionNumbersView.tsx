@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowRightLeft,
+  ArrowUp,
+  ArrowUpDown,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -25,6 +28,7 @@ import {
   buildTransferAdjustmentsMap,
   computeOverallSchool,
   TRANSFER_POSITION_LABELS,
+  type ComputedOverallSchool,
   type OverallSimulationOverride,
   type PositionTransfer,
   type TransferPositionType,
@@ -56,6 +60,7 @@ import {
   type PositionStatus,
   type PositionVerificationRecord,
   type SchoolPositionItem,
+  type SchoolPositionReconciliation,
 } from '../utils/positionNumbersModel';
 import { exportPositionNumbersExcel } from '../utils/positionNumbersExcelExport';
 
@@ -106,6 +111,81 @@ interface PositionNumbersViewProps {
 }
 
 type SchoolFilterMode = 'all' | 'surplus' | 'has_vacant' | 'incomplete_j18';
+type SchoolPositionRoleFilter = 'all' | 'director' | 'deputy' | 'teacher';
+
+const SCHOOL_ROLE_FILTER_OPTIONS: ReadonlyArray<{
+  id: SchoolPositionRoleFilter;
+  label: string;
+}> = [
+  { id: 'all', label: 'ทั้งหมด' },
+  { id: 'director', label: 'ผอ.' },
+  { id: 'deputy', label: 'รอง ผอ.' },
+  { id: 'teacher', label: 'ครู' },
+];
+
+function getSchoolRoleStatus(
+  role: SchoolPositionRoleFilter,
+  recon: SchoolPositionReconciliation,
+  comp: ComputedOverallSchool | undefined,
+  sItems: readonly SchoolPositionItem[]
+) {
+  if (role === 'director') {
+    const expected = recon.directorActual + recon.directorVacant;
+    const registered = recon.directorRegistered;
+    const vacant = recon.directorVacant;
+    const vacantReg = sItems.filter((x) => x.category === 'director' && x.status === 'vacant').length;
+    const diff = comp ? comp.actualDirector + comp.vacantDirector - comp.criteriaDirector : 0;
+    const hasCriteria = comp ? comp.criteriaDirector > 0 : false;
+    return { label: 'ผอ.', expected, registered, vacant, vacantReg, diff, hasAny: expected > 0 || registered > 0 || hasCriteria };
+  }
+  if (role === 'deputy') {
+    const expected = recon.deputyActual + recon.deputyVacant;
+    const registered = recon.deputyRegistered;
+    const vacant = recon.deputyVacant;
+    const vacantReg = sItems.filter((x) => x.category === 'deputy' && x.status === 'vacant').length;
+    const diff = comp ? comp.actualDeputy + comp.vacantDeputy - comp.criteriaDeputy : 0;
+    const hasCriteria = comp ? comp.criteriaDeputy > 0 : false;
+    return { label: 'รอง', expected, registered, vacant, vacantReg, diff, hasAny: expected > 0 || registered > 0 || hasCriteria };
+  }
+  if (role === 'teacher') {
+    const expected = recon.teacherOccupiedJ18 + recon.teacherVacantJ18;
+    const registered = recon.teacherOccupiedRegistered + recon.teacherVacantRegistered;
+    const vacant = recon.teacherVacantJ18;
+    const vacantReg = recon.teacherVacantRegistered;
+    const diff = comp ? comp.diffTeacher : 0;
+    const hasCriteria = comp ? comp.criteriaTeacher > 0 : false;
+    return { label: 'ครู', expected, registered, vacant, vacantReg, diff, hasAny: expected > 0 || registered > 0 || hasCriteria };
+  }
+  const expected = recon.totalExpectedCore;
+  const registered = recon.totalRegisteredCore;
+  const vacant = recon.teacherVacantJ18 + recon.directorVacant + recon.deputyVacant;
+  const vacantReg =
+    recon.teacherVacantRegistered +
+    sItems.filter((x) => (x.category === 'director' || x.category === 'deputy') && x.status === 'vacant').length;
+  const diff = comp ? comp.diffTeacher : 0;
+  return { label: 'ครู', expected, registered, vacant, vacantReg, diff, hasAny: true };
+}
+
+function matchesSchoolFilter(
+  mode: SchoolFilterMode,
+  role: SchoolPositionRoleFilter,
+  roleStatus: ReturnType<typeof getSchoolRoleStatus>,
+  comp: ComputedOverallSchool | undefined
+) {
+  if (mode === 'surplus') {
+    if (role === 'all') {
+      return Boolean(comp && (comp.diffTeacher > 0 || comp.diffAdmin > 0));
+    }
+    return roleStatus.diff > 0;
+  }
+  if (mode === 'has_vacant') {
+    return roleStatus.vacant > 0 || roleStatus.vacantReg > 0;
+  }
+  if (mode === 'incomplete_j18') {
+    return roleStatus.registered < roleStatus.expected;
+  }
+  return role === 'all' ? true : roleStatus.hasAny;
+}
 type PositionStatusFilter =
   | 'all'
   | 'occupied'
@@ -117,6 +197,16 @@ type PositionStatusFilter =
   | 'verified'
   | 'verify_changed'
   | 'verify_issue';
+
+type PositionSortKey =
+  | 'default'
+  | 'verify'
+  | 'positionNo'
+  | 'positionTitle'
+  | 'schoolName'
+  | 'status'
+  | 'note';
+type SortDirection = 'asc' | 'desc';
 
 function makeUuid(): string {
   return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -186,6 +276,7 @@ export function PositionNumbersView({
 }: PositionNumbersViewProps) {
   const [schoolSearch, setSchoolSearch] = useState('');
   const [schoolFilterMode, setSchoolFilterMode] = useState<SchoolFilterMode>('all');
+  const [schoolRoleFilter, setSchoolRoleFilter] = useState<SchoolPositionRoleFilter>('all');
   const [selectedSchoolCode, setSelectedSchoolCode] = useState<string>('all');
   const [syncingPending, setSyncingPending] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<{
@@ -197,11 +288,28 @@ export function PositionNumbersView({
   const [groupTab, setGroupTab] = useState<PositionCategoryGroup>('all');
   const [posSearch, setPosSearch] = useState('');
   const [posStatusFilter, setPosStatusFilter] = useState<PositionStatusFilter>('all');
+  const [posSortKey, setPosSortKey] = useState<PositionSortKey>('default');
+  const [posSortDir, setPosSortDir] = useState<SortDirection>('asc');
+
+  function handleTogglePosSort(key: Exclude<PositionSortKey, 'default'>) {
+    if (posSortKey !== key) {
+      setPosSortKey(key);
+      setPosSortDir('asc');
+      return;
+    }
+    if (posSortDir === 'asc') {
+      setPosSortDir('desc');
+      return;
+    }
+    setPosSortKey('default');
+    setPosSortDir('asc');
+  }
 
   useEffect(() => {
     if (!preferredSchoolCode) return;
     setSelectedSchoolCode(preferredSchoolCode);
     setSchoolFilterMode('all');
+    setSchoolRoleFilter('all');
     setSchoolSearch('');
     setGroupTab('all');
     setPosSearch('');
@@ -449,7 +557,7 @@ export function PositionNumbersView({
   );
 
   // School directory with reconciliation status (synced with live simOverrides)
-  const filteredSchoolsList = useMemo(() => {
+  const searchFilteredSchools = useMemo(() => {
     const q = schoolSearch.trim().toLowerCase();
     return records
       .map((rawRec) => {
@@ -473,21 +581,10 @@ export function PositionNumbersView({
           overrideDeltaVacant,
         };
       })
-      .filter(({ rec, recon, comp, vacantTotal }) => {
-        if (q) {
-          const hay = `${rec.school_code} ${rec.school_name} ${rec.district}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        if (schoolFilterMode === 'surplus') {
-          return Boolean(comp && (comp.diffTeacher > 0 || comp.diffAdmin > 0));
-        }
-        if (schoolFilterMode === 'has_vacant') {
-          return vacantTotal > 0 || recon.teacherVacantRegistered > 0;
-        }
-        if (schoolFilterMode === 'incomplete_j18') {
-          return recon.totalRegisteredCore < recon.totalExpectedCore;
-        }
-        return true;
+      .filter(({ rec }) => {
+        if (!q) return true;
+        const hay = `${rec.school_code} ${rec.school_name} ${rec.district}`.toLowerCase();
+        return hay.includes(q);
       });
   }, [
     records,
@@ -496,8 +593,49 @@ export function PositionNumbersView({
     computedByCode,
     simOverrides,
     schoolSearch,
-    schoolFilterMode,
   ]);
+
+  const schoolRoleCounts = useMemo(() => {
+    const countFor = (role: SchoolPositionRoleFilter) => {
+      let c = 0;
+      for (const entry of searchFilteredSchools) {
+        const status = getSchoolRoleStatus(role, entry.recon, entry.comp, entry.sItems);
+        if (matchesSchoolFilter(schoolFilterMode, role, status, entry.comp)) {
+          c += 1;
+        }
+      }
+      return c;
+    };
+    return {
+      all: countFor('all'),
+      director: countFor('director'),
+      deputy: countFor('deputy'),
+      teacher: countFor('teacher'),
+    };
+  }, [searchFilteredSchools, schoolFilterMode]);
+
+  const filteredSchoolsList = useMemo(
+    () =>
+      searchFilteredSchools
+        .map((entry) => ({
+          ...entry,
+          roleStatus: getSchoolRoleStatus(
+            schoolRoleFilter,
+            entry.recon,
+            entry.comp,
+            entry.sItems
+          ),
+        }))
+        .filter((entry) =>
+          matchesSchoolFilter(
+            schoolFilterMode,
+            schoolRoleFilter,
+            entry.roleStatus,
+            entry.comp
+          )
+        ),
+    [searchFilteredSchools, schoolFilterMode, schoolRoleFilter]
+  );
 
   const syncedMismatchSummary = useMemo(() => {
     let schoolsCount = 0;
@@ -1038,21 +1176,69 @@ export function PositionNumbersView({
         return true;
       })
       .sort((a, b) => {
-        const isDistA = a.unitType === 'district_office' || a.schoolCode === DISTRICT_OFFICE_CODE;
-        const isDistB = b.unitType === 'district_office' || b.schoolCode === DISTRICT_OFFICE_CODE;
-        const seqA = isDistA ? 0 : recordByCode.get(a.schoolCode)?.seq_no ?? 9999;
-        const seqB = isDistB ? 0 : recordByCode.get(b.schoolCode)?.seq_no ?? 9999;
-        if (seqA !== seqB) return seqA - seqB;
-        const catA = POSITION_CATEGORIES_ORDER.indexOf(a.category);
-        const catB = POSITION_CATEGORIES_ORDER.indexOf(b.category);
-        if (catA !== catB) return catA - catB;
-        return a.positionNo.localeCompare(b.positionNo, 'th', { numeric: true });
+        const defaultCompare = () => {
+          const isDistA = a.unitType === 'district_office' || a.schoolCode === DISTRICT_OFFICE_CODE;
+          const isDistB = b.unitType === 'district_office' || b.schoolCode === DISTRICT_OFFICE_CODE;
+          const seqA = isDistA ? 0 : recordByCode.get(a.schoolCode)?.seq_no ?? 9999;
+          const seqB = isDistB ? 0 : recordByCode.get(b.schoolCode)?.seq_no ?? 9999;
+          if (seqA !== seqB) return seqA - seqB;
+          const catA = POSITION_CATEGORIES_ORDER.indexOf(a.category);
+          const catB = POSITION_CATEGORIES_ORDER.indexOf(b.category);
+          if (catA !== catB) return catA - catB;
+          return a.positionNo.localeCompare(b.positionNo, 'th', { numeric: true });
+        };
+
+        if (posSortKey === 'default') return defaultCompare();
+
+        const dir = posSortDir === 'asc' ? 1 : -1;
+        let cmp = 0;
+
+        if (posSortKey === 'verify') {
+          const rank: Record<string, number> = {
+            issue: 0,
+            changed: 1,
+            pending: 2,
+            verified: 3,
+          };
+          const va = rank[getPositionVerificationState(a, verifications)] ?? 2;
+          const vb = rank[getPositionVerificationState(b, verifications)] ?? 2;
+          cmp = (va - vb) * dir;
+        } else if (posSortKey === 'positionNo') {
+          cmp =
+            a.positionNo.localeCompare(b.positionNo, 'th', { numeric: true }) * dir ||
+            (a.directPayNo ?? '').localeCompare(b.directPayNo ?? '', 'th', { numeric: true }) * dir;
+        } else if (posSortKey === 'positionTitle') {
+          const ta = `${a.academicRank ?? ''} ${a.positionTitle} ${a.majorSubject}`.trim();
+          const tb = `${b.academicRank ?? ''} ${b.positionTitle} ${b.majorSubject}`.trim();
+          cmp = ta.localeCompare(tb, 'th', { numeric: true }) * dir;
+        } else if (posSortKey === 'schoolName') {
+          cmp = a.schoolName.localeCompare(b.schoolName, 'th', { numeric: true }) * dir;
+        } else if (posSortKey === 'status') {
+          const getStatusText = (item: SchoolPositionItem) => {
+            const base = item.status === 'vacant' ? 'ตำแหน่งว่าง' : 'มีผู้ครอง';
+            const txIn = findIncomingTransferForItem(incomingTransferLookup, item);
+            const txOut = findOutgoingTransferForItem(outgoingTransferLookup, item);
+            const extra = txOut ? `โอนออก ${txOut.toSchoolName}` : txIn ? `รับโอน ${txIn.fromSchoolName}` : '';
+            return `${base} ${extra}`.trim();
+          };
+          cmp = getStatusText(a).localeCompare(getStatusText(b), 'th', { numeric: true }) * dir;
+        } else if (posSortKey === 'note') {
+          const na = (a.note ?? '').trim();
+          const nb = (b.note ?? '').trim();
+          if (!na && nb) return 1;
+          if (na && !nb) return -1;
+          cmp = na.localeCompare(nb, 'th', { numeric: true }) * dir;
+        }
+
+        return cmp !== 0 ? cmp : defaultCompare();
       });
   }, [
     selectedSchoolItems,
     groupTab,
     posSearch,
     posStatusFilter,
+    posSortKey,
+    posSortDir,
     outgoingTransferLookup,
     incomingTransferLookup,
     recordByCode,
@@ -1894,7 +2080,17 @@ export function PositionNumbersView({
                 [
                   { id: 'all', label: 'ทั้งหมด' },
                   { id: 'surplus', label: 'เกินเกณฑ์' },
-                  { id: 'has_vacant', label: 'มีครูว่าง' },
+                  {
+                    id: 'has_vacant',
+                    label:
+                      schoolRoleFilter === 'director'
+                        ? 'มีผอ.ว่าง'
+                        : schoolRoleFilter === 'deputy'
+                          ? 'มีรองฯว่าง'
+                          : schoolRoleFilter === 'teacher'
+                            ? 'มีครูว่าง'
+                            : 'มีตำแหน่งว่าง',
+                  },
                   { id: 'incomplete_j18', label: 'ยังไม่ครบ จ.18' },
                 ] as const
               ).map((f) => (
@@ -1911,6 +2107,40 @@ export function PositionNumbersView({
                   {f.label}
                 </button>
               ))}
+            </div>
+
+            <div
+              role="group"
+              aria-label="กรองตามตำแหน่งของสถานศึกษา"
+              className="flex flex-wrap items-center gap-1"
+            >
+              <span className="mr-0.5 text-[11px] font-medium text-[#6B7280]">ตำแหน่ง:</span>
+              {SCHOOL_ROLE_FILTER_OPTIONS.map((opt) => {
+                const active = schoolRoleFilter === opt.id;
+                const count = schoolRoleCounts[opt.id];
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSchoolRoleFilter(opt.id)}
+                    className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                        : 'border-[#D1D5DB] bg-white text-[#374151] hover:border-[#0F766E]/60 hover:bg-[#F0FDFA] hover:text-[#0F766E]'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    <span
+                      className={`font-mono-num text-[10px] ${
+                        active ? 'text-[#CCFBF1]' : 'text-[#6B7280]'
+                      }`}
+                    >
+                      ({formatNumber(count)})
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -1972,14 +2202,24 @@ export function PositionNumbersView({
               </button>
             )}
 
-            {filteredSchoolsList.map(({ rec, recon, comp, hasOverride, vacantTotal, overrideDeltaVacant }) => {
+            {filteredSchoolsList.map(({ rec, recon, comp, hasOverride, overrideDeltaVacant, roleStatus }) => {
               const isSelected = selectedSchoolCode === rec.school_code;
               const isComplete =
-                recon.totalExpectedCore > 0 && recon.totalRegisteredCore === recon.totalExpectedCore;
-              const isMissingVac = recon.teacherVacantRegistered < recon.teacherVacantJ18;
+                roleStatus.expected > 0 && roleStatus.registered === roleStatus.expected;
+              const isMissingVac =
+                schoolRoleFilter === 'all'
+                  ? recon.teacherVacantRegistered < recon.teacherVacantJ18
+                  : roleStatus.vacantReg < roleStatus.vacant;
               const adj = transferAdjMap.get(rec.school_code);
               const outQty = adj?.outCount ?? 0;
               const inQty = adj?.inCount ?? 0;
+              const vacantBreakdownTitle = [
+                recon.directorVacant > 0 ? `ผอ. ${recon.directorVacant}` : '',
+                recon.deputyVacant > 0 ? `รอง ${recon.deputyVacant}` : '',
+                recon.teacherVacantJ18 > 0 ? `ครู ${recon.teacherVacantJ18}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ');
               return (
                 <button
                   key={rec.school_code}
@@ -2012,19 +2252,22 @@ export function PositionNumbersView({
                         {comp && (
                           <span
                             className={`font-semibold ${
-                              comp.diffTeacher > 0
+                              roleStatus.diff > 0
                                 ? 'text-[#15803D]'
-                                : comp.diffTeacher < 0
+                                : roleStatus.diff < 0
                                   ? 'text-[#B91C1C]'
                                   : 'text-[#6B7280]'
                             }`}
                           >
-                            ครู {formatSigned(comp.diffTeacher)}
+                            {roleStatus.label} {formatSigned(roleStatus.diff)}
                           </span>
                         )}
-                        {vacantTotal > 0 && (
-                          <span className="rounded bg-[#FDE68A] px-1.5 py-0.5 font-bold text-[#78350F]">
-                            ว่าง {formatNumber(vacantTotal)}
+                        {roleStatus.vacant > 0 && (
+                          <span
+                            title={schoolRoleFilter === 'all' ? vacantBreakdownTitle : undefined}
+                            className="rounded bg-[#FDE68A] px-1.5 py-0.5 font-bold text-[#78350F]"
+                          >
+                            ว่าง{schoolRoleFilter !== 'all' ? ` ${roleStatus.label}` : ''} {formatNumber(roleStatus.vacant)}
                           </span>
                         )}
                         {hasOverride && overrideDeltaVacant !== 0 && (
@@ -2076,14 +2319,14 @@ export function PositionNumbersView({
                         className={`inline-block rounded px-1.5 py-0.5 font-bold ${
                           isComplete
                             ? 'bg-[#DCFCE7] text-[#15803D]'
-                            : recon.totalRegisteredCore > 0
+                            : roleStatus.registered > 0
                               ? isMissingVac
                                 ? 'bg-[#FDE68A] text-[#78350F]'
                                 : 'bg-[#DBEAFE] text-[#1E3A8A]'
                               : 'bg-[#F3F4F6] text-[#6B7280]'
                         }`}
                       >
-                        {formatNumber(recon.totalRegisteredCore)}/{formatNumber(recon.totalExpectedCore)}
+                        {formatNumber(roleStatus.registered)}/{formatNumber(roleStatus.expected)}
                       </span>
                     </div>
                   </div>
@@ -3016,14 +3259,85 @@ export function PositionNumbersView({
                   <thead>
                     <tr className="border-b border-[#E5E7EB] bg-[#F8FAFC] text-[#374151]">
                       <th className="w-8 px-1.5 py-2.5 font-semibold text-center">ที่</th>
-                      <th className="w-16 px-1.5 py-2.5 font-semibold text-center whitespace-nowrap">รับรอง</th>
-                      <th className="px-2 py-2.5 font-semibold whitespace-nowrap">เลขที่ / จ่ายตรง</th>
-                      <th className="px-2 py-2.5 font-semibold">ตำแหน่ง / อันดับ</th>
-                      {selectedSchoolCode === 'all' && (
-                        <th className="px-2 py-2.5 font-semibold">โรงเรียน</th>
-                      )}
-                      <th className="px-2 py-2.5 font-semibold whitespace-nowrap">สถานะ / ที่มา</th>
-                      <th className="px-2 py-2.5 font-semibold">หมายเหตุ / เงื่อนไข</th>
+                      {(
+                        [
+                          {
+                            key: 'verify' as const,
+                            label: 'รับรอง',
+                            thClass: 'w-16 px-1.5 py-2.5 text-center whitespace-nowrap',
+                            btnClass: 'justify-center',
+                          },
+                          {
+                            key: 'positionNo' as const,
+                            label: 'เลขที่ / จ่ายตรง',
+                            thClass: 'px-2 py-2.5 whitespace-nowrap',
+                            btnClass: 'justify-start',
+                          },
+                          {
+                            key: 'positionTitle' as const,
+                            label: 'ตำแหน่ง / อันดับ',
+                            thClass: 'px-2 py-2.5',
+                            btnClass: 'justify-start',
+                          },
+                          ...(selectedSchoolCode === 'all'
+                            ? [
+                                {
+                                  key: 'schoolName' as const,
+                                  label: 'โรงเรียน',
+                                  thClass: 'px-2 py-2.5',
+                                  btnClass: 'justify-start',
+                                },
+                              ]
+                            : []),
+                          {
+                            key: 'status' as const,
+                            label: 'สถานะ / ที่มา',
+                            thClass: 'px-2 py-2.5 whitespace-nowrap',
+                            btnClass: 'justify-start',
+                          },
+                          {
+                            key: 'note' as const,
+                            label: 'หมายเหตุ / เงื่อนไข',
+                            thClass: 'px-2 py-2.5',
+                            btnClass: 'justify-start',
+                          },
+                        ] as const
+                      ).map((col) => {
+                        const isActive = posSortKey === col.key;
+                        return (
+                          <th
+                            key={col.key}
+                            aria-sort={
+                              isActive
+                                ? posSortDir === 'asc'
+                                  ? 'ascending'
+                                  : 'descending'
+                                : 'none'
+                            }
+                            className={`${col.thClass} font-semibold`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePosSort(col.key)}
+                              title={`คลิกเพื่อเรียงตาม "${col.label}" (น้อย→มาก / มาก→น้อย / ค่าเริ่มต้น)`}
+                              className={`inline-flex w-full items-center gap-1 rounded px-0.5 py-0.5 transition-colors hover:text-[#1E3A8A] ${col.btnClass} ${
+                                isActive ? 'text-[#1E3A8A]' : 'text-[#374151]'
+                              }`}
+                            >
+                              <span>{col.label}</span>
+                              {isActive ? (
+                                posSortDir === 'asc' ? (
+                                  <ArrowUp className="h-3 w-3 shrink-0 text-[#1E3A8A]" aria-hidden="true" />
+                                ) : (
+                                  <ArrowDown className="h-3 w-3 shrink-0 text-[#1E3A8A]" aria-hidden="true" />
+                                )
+                              ) : (
+                                <ArrowUpDown className="h-3 w-3 shrink-0 text-[#9CA3AF]" aria-hidden="true" />
+                              )}
+                            </button>
+                          </th>
+                        );
+                      })}
                       <th className="px-2 py-2.5 font-semibold text-right whitespace-nowrap">จัดการ</th>
                     </tr>
                   </thead>

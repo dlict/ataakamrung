@@ -1913,7 +1913,121 @@ export function createApiApp(): Express {
         throw new Error(error.message);
       }
 
-      res.json({ mode: 'supabase', records: data ?? [] });
+      const rows = (data ?? []) as Array<Record<string, unknown>>;
+      const hasQuestionMarkCorruption = rows.some((row) => {
+        const sName = String(row.school_name ?? '');
+        const dist = String(row.district ?? '');
+        return sName.includes('??') || dist.includes('??');
+      });
+
+      if (hasQuestionMarkCorruption) {
+        try {
+          const { data: periodsData } = await client
+            .from('report_periods')
+            .select('id, buddhist_year, month_number')
+            .neq('id', id)
+            .order('buddhist_year', { ascending: false })
+            .order('month_number', { ascending: false })
+            .limit(12);
+
+          let refMap: Map<string, Record<string, unknown>> | null = null;
+          let refLabel = '';
+          for (const candidate of periodsData ?? []) {
+            const { data: refRows } = await client
+              .from('school_staffing_records')
+              .select(
+                'school_code, school_name, location_raw, subdistrict, district, province, school_size, school_type, project_name, special_feature'
+              )
+              .eq('period_id', candidate.id)
+              .range(0, 4999);
+            if (!refRows || refRows.length === 0) continue;
+            const refCorrupted = refRows.some(
+              (rr) =>
+                String(rr.school_name ?? '').includes('??') ||
+                String(rr.district ?? '').includes('??')
+            );
+            if (!refCorrupted) {
+              refMap = new Map(
+                refRows.map((rr) => [String(rr.school_code ?? ''), rr as Record<string, unknown>])
+              );
+              refLabel = `${candidate.buddhist_year}/${candidate.month_number}`;
+              break;
+            }
+          }
+
+          if (refMap && refMap.size > 0) {
+            const textFields = [
+              'school_name',
+              'location_raw',
+              'subdistrict',
+              'district',
+              'province',
+              'school_type',
+              'project_name',
+              'special_feature',
+            ] as const;
+
+            const updates: Array<{ id: string; patch: Record<string, string> }> = [];
+            for (const row of rows) {
+              const code = String(row.school_code ?? '');
+              const rowId = String(row.id ?? '');
+              const ref = refMap.get(code);
+              if (!ref || !rowId) continue;
+
+              const patch: Record<string, string> = {};
+              for (const field of textFields) {
+                const curVal = String(row[field] ?? '');
+                const refVal = String(ref[field] ?? '');
+                if (curVal.includes('?') && refVal && !refVal.includes('?') && curVal.length === refVal.length) {
+                  patch[field] = refVal;
+                  row[field] = refVal;
+                }
+              }
+
+              const curSize = String(row.school_size ?? '');
+              if (curSize.includes('?')) {
+                const studentsCount = Number(row.students_count ?? 0);
+                const derivedSize =
+                  studentsCount >= 720
+                    ? 'ขนาดใหญ่'
+                    : studentsCount >= 120
+                      ? 'ขนาดกลาง'
+                      : 'ขนาดเล็ก';
+                patch.school_size = derivedSize;
+                row.school_size = derivedSize;
+              }
+
+              if (Object.keys(patch).length > 0) {
+                updates.push({ id: rowId, patch });
+              }
+            }
+
+            if (updates.length > 0) {
+              for (let i = 0; i < updates.length; i += 25) {
+                await Promise.all(
+                  updates.slice(i, i + 25).map((u) =>
+                    client
+                      .from('school_staffing_records')
+                      .update(u.patch)
+                      .eq('id', u.id)
+                  )
+                );
+              }
+              await writeActivityLog(client, {
+                period_id: id,
+                action_type: 'period_text_repair',
+                target_scope: 'periods',
+                summary: `กู้คืนชื่อโรงเรียนและข้อความภาษาไทยที่เสียหายเป็น "?" อัตโนมัติ (${updates.length} โรงเรียน) โดยอ้างอิงจากงวด ${refLabel}`,
+                details: { repairedCount: updates.length, referencePeriod: refLabel },
+              });
+            }
+          }
+        } catch (repairErr) {
+          console.error('Failed to auto-repair corrupted Thai text fields:', repairErr);
+        }
+      }
+
+      res.json({ mode: 'supabase', records: rows });
     } catch (err) {
       res.status(500).json({
         error: safeErrorMessage(err, 'ไม่สามารถโหลดข้อมูลโรงเรียนได้'),
@@ -1961,6 +2075,32 @@ export function createApiApp(): Express {
 
       if (records.length === 0) {
         res.status(400).json({ error: 'ไม่พบรายการโรงเรียนที่สามารถบันทึกได้' });
+        return;
+      }
+
+      const corruptedCount = records.filter(
+        (r) =>
+          r.school_name.includes('??') ||
+          r.district.includes('??') ||
+          r.subdistrict.includes('??')
+      ).length;
+      if (corruptedCount > 0 && corruptedCount >= Math.max(1, Math.floor(records.length * 0.1))) {
+        res.status(400).json({
+          error: `ไฟล์ CSV นี้มีข้อความภาษาไทยกลายเป็นเครื่องหมาย "?" จำนวน ${corruptedCount} โรงเรียน (เกิดจากการบันทึกเป็น CSV ธรรมดาใน Excel) — กรุณาบันทึกไฟล์ใหม่เป็น "CSV UTF-8 (Comma delimited) (*.csv)" แล้วอัปโหลดอีกครั้ง`,
+        });
+        return;
+      }
+
+      const corruptedCount = records.filter(
+        (r) =>
+          r.school_name.includes('??') ||
+          r.district.includes('??') ||
+          r.subdistrict.includes('??')
+      ).length;
+      if (corruptedCount > 0 && corruptedCount >= Math.max(1, Math.floor(records.length * 0.1))) {
+        res.status(400).json({
+          error: `ไฟล์ CSV นี้มีข้อความภาษาไทยกลายเป็นเครื่องหมาย "?" จำนวน ${corruptedCount} โรงเรียน (เกิดจากการบันทึกเป็น CSV ธรรมดาใน Excel) — กรุณาบันทึกไฟล์ใหม่เป็น "CSV UTF-8 (Comma delimited) (*.csv)" แล้วอัปโหลดอีกครั้ง`,
+        });
         return;
       }
 
